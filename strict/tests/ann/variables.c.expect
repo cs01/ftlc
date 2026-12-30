@@ -1,0 +1,41 @@
+3: global table: [0] __counted_by(count) -> global count
+4: global first: [0] _Nullable
+4: global third: [0] _Nullable; [1] _Nonnull
+5: global seen: [0] _Null_unspecified
+7: global elems: [0] _Nonnull
+8: global fp: [0] _Nullable; param 0 {[0] __counted_by(n) -> param 1}
+9: global grid: [0] _Nullable
+10: global text: [array] __null_terminated
+12: struct mutex: _Capability("mutex")
+13: global hits: _Guarded_by(lock) -> global lock
+14: function locals: param 0 in {[0] _Nullable}
+15: local p: [0] _Nullable
+15: local q: [0] __single
+17: local r: [0] __indexable
+18: local s: [0] __bidi_indexable
+19: local t: [0] __unsafe_indexable
+20: local u: [0] __counted_by(4) -> 4
+21: local v: [0] __terminated_by(0) -> 0
+22: local w: [0] _Unchecked
+23: global kept: [0] _Nullable
+24: global table: [0] __counted_by(count) -> global count
+25: local i: [0] _Nonnull
+27: local of_vla: [0] _Nullable
+28: local x: [0] _Nullable
+29: type name int*: [0] _Nonnull
+29: local y: [0] _Nonnull
+33: function casts: param 0 p {[0] _Nullable}
+34: local deep: [1] _Nullable
+34: type name int**: [1] _Nullable
+35: type name int*: [0] _Nonnull
+36: value __unsafe_forge_single:
+37: value __unsafe_forge_bidi_indexable: 4 * sizeof *q
+38: value __unsafe_forge_null_terminated:
+39: value __null_terminated_to_indexable:
+40: value __unsafe_null_terminated_to_indexable:
+41: value __unsafe_null_terminated_from_indexable:
+42: value _Take:
+43: type name int*[]: [0] _Nonnull
+46: function slice: param 0 out {[0] __counted_by(n) -> param 1}
+47: local from: [0] __counted_by(from_n) -> local from_n
+exit 0

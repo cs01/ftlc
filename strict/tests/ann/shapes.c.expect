@@ -1,0 +1,56 @@
+4: function rows: returns {[0] _Nullable}; param 0 z {[0] _Nullable}
+5: global a1: [0] _Nullable
+6: global e1: [0] _Nullable
+7: global e2: [0] _Nonnull
+8: global anon: [0] _Nullable
+9: global tagged: [0] _Nonnull
+10: global cv: [0] _Nullable
+11: global ext: [0] _Nullable
+12: global al: [0] _Nullable
+13: global tl: [0] _Nullable
+14: function va: returns {[0] _Nullable}; param 3 r {[0] _Nonnull}; param 4 {[0] _Nullable}
+15: function both: param 0 {param 0 {[0] _Nullable}}; param 2 {param 0 {[0] _Nonnull}}
+16: field __anon_struct.q: [0] _Nullable
+16: function proto: param 0 t {[0] _Nullable}
+17: function cc: returns {[0] _Nullable}
+18: global at: [0] _Nullable
+19: function sib: returns {[0] _Nonnull}; param 0 p {[0] _Nonnull}
+20: global atom: [0] _Nullable
+21: type name int*: [0] _Nullable
+21: global atom2: [0] _Nullable
+22: type name int*: [0] _Nullable
+22: global ty: [0] _Nullable
+22: global typ: [0] _Nonnull; [1] _Nullable
+23: global bi: [0] _Nullable
+24: global cplx: [0] _Nullable
+25: global rs: [0] _Nullable
+26: type name int*[4]: [0] _Nullable
+26: type name int*: [0] _Nonnull
+27: function uses: param 0 v {[0] _Nullable}
+28: local x: [0] _Nullable
+29: local fp: param 0 {[0] _Nullable}
+29: type name int (*)(int*): param 0 {[0] _Nullable}
+30: local in_switch: [0] _Nullable
+32: field loc.p: [0] __counted_by(k) -> field k
+33: local it: [0] _Nullable
+34: local deep: [0] _Nonnull; [1] _Nullable
+34: type name int*: [0] _Nullable
+35: type name int*: [0] _Nullable
+37: local q: [0] _Nullable
+39: local z1: [0] _Nullable
+39: local z3: [0] _Nonnull
+40: global ext: [0] _Nullable
+41: function late: param 0 q {[0] __counted_by(c) -> param 1}
+43: unsafe statement: on this line
+44: unsafe statement: on this line
+45: unsafe statement: on this line
+46: unsafe statement: on this line
+46: unsafe block: on this line
+27: body uses: 0 reads or writes through a pointer inside __unsafe, 0 outside
+51: field pk.p: [0] _Nullable
+53: field u.a: [0] _Nullable
+53: field __anon_struct.s: [0] __counted_by(n) -> field n
+53: field u.s from an unnamed member: [0] __counted_by(n) -> field n
+54: field self.next: [0] _Nullable
+54: field self.op: [0] _Nonnull; param 0 me {[0] _Nonnull}; param 1 d {[0] __counted_by(n) -> param 2}
+exit 0

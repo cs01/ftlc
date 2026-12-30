@@ -1,0 +1,29 @@
+3: function whole: __unsafe
+3: body whole: 1 reads or writes through a pointer inside __unsafe, 0 outside
+3: unsafe declaration: on this line
+4: function both: __unsafe _No_bounds_checks
+4: body both: 1 reads or writes through a pointer inside __unsafe, 0 outside
+4: unsafe declaration: on this line
+5: global cell: __unsafe
+5: unsafe declaration: on this line
+6: function declared: __unsafe
+6: unsafe declaration: on this line
+8: unsafe block: on this line
+8: body block: 1 reads or writes through a pointer inside __unsafe, 1 outside
+10: unsafe statement: on this line
+11: unsafe statement: on this line
+9: body statement: 2 reads or writes through a pointer inside __unsafe, 0 outside
+14: local a: __unsafe
+14: unsafe declaration: on this line
+13: body declaration: 1 reads or writes through a pointer inside __unsafe, 1 outside
+19: unsafe statement: on this line
+20: unsafe block: on this line
+21: unsafe block: on this line
+18: body branches: 3 reads or writes through a pointer inside __unsafe, 2 outside
+24: unsafe block: on this line
+24: body in_macro: 1 reads or writes through a pointer inside __unsafe, 1 outside
+25: unsafe block: on this line
+25: body in_expression: 1 reads or writes through a pointer inside __unsafe, 1 outside
+28: unsafe block: to line 30
+27: body long_block: 1 reads or writes through a pointer inside __unsafe, 0 outside
+exit 0

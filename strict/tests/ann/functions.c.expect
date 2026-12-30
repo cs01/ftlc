@@ -1,0 +1,30 @@
+3: function sum: param 0 v {[0] __counted_by(n) -> param 1}
+4: function unnamed: param 0 {[0] __null_terminated}; param 1 {[0] _Nullable}; param 2 {[0] _Nullable; [1] _Nonnull}
+5: function after: param 0 v {[0] __counted_by(n) -> param 1}; param 2 q {[0] _Noescape}
+6: function arrays: param 0 v {[0] __counted_by(n) -> param 1}; param 2 w {[1] _Nullable}
+7: function alloc: returns {[0] __sized_by_or_null(size) -> param 0}
+8: function maybe_ints: returns {[0] __counted_by_or_null(n) -> param 0}
+9: function calloc2: returns {[0] __sized_by_or_null(count * size) -> param 0, param 1}
+10: function grab: returns {[0] _Nullable _In_pool _Zeroed}
+11: function last_error: returns {[0] _Until_next_call}
+12: function get: __bounds_proven _Pre(0 <= i && i < n) -> param 2, param 1; param 0 p {[0] __counted_by(n) -> param 1}
+13: function get2: _Pre(0 <= i) -> param 2 _Pre(i < n) -> param 2, param 1
+12: function get: __bounds_proven _Pre(0 <= i && i < n) -> param 2, param 1; param 0 q {[0] __counted_by(n) -> param 1}
+16: function slow: __bounds_unproven
+17: function end: param 0 b {[0] __ended_by(e) -> param 1}
+18: function take: param 0 p {[0] _Owned _Send}
+19: function take_by: param 0 p {[0] _Owned_by(take)}
+20: function empty: param 0 p {[0] _Empties; [1] _Owned _Nullable}
+21: function reset: param 0 pool {[0] _Resets_pool}
+22: function child: returns {[0] _Nullable _In_pool_of(pool) -> param 0}; param 1 parent {[0] _In_pool_of(pool) -> param 0}
+23: function callback: param 0 cmp {[0] _Nonnull; param 0 {[0] _Nonnull}; param 1 b {[0] _Nullable}}; param 1 visit {param 0 {[0] _Nullable}}
+24: function pick: returns {[0] _Nonnull; returns {[0] _Nullable}; param 0 b {[0] __single}}; param 0 a {[0] _Nullable}
+25: function qsort2: param 0 base {[0] __sized_by(n *size) -> param 1, param 2}; param 3 {[0] _Nonnull; param 0 {[0] _Nonnull}}
+26: struct mutex: _Capability("mutex")
+27: function lock_it: _Acquires(m) -> param 0
+28: function unlock_it: _Releases(m) -> param 0
+29: function bump: _Requires(&lock) -> global lock
+30: function variadic: param 0 fmt {[0] __null_terminated}
+31: function inside: param 0 p {[0] _Nullable}
+32: function after_attribute: param 0 p {[0] _Noescape}; param 1 q {[0] _Nullable}; param 2 r {[0] _Nonnull}
+exit 0

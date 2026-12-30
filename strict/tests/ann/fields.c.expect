@@ -1,0 +1,32 @@
+2: field buf.p: [0] __counted_by(cap) -> field cap _Nullable
+3: field tail.data: [array] __counted_by(n) -> field n
+4: field rows.data: [0] _Nullable; [array] __counted_by(n) -> field n
+5: field node.next: [0] _Owned _Nullable
+5: field node.name: [0] _Static
+6: field list.items: [0] _Nullable; [1] _Nonnull
+6: field list.last: [0] _Nullable
+7: field cb.run: [0] _Nullable; param 0 p {[0] __counted_by(n) -> param 1}
+8: field pooled.pool: [0] _Owned
+8: field pooled.data: [0] _Nullable _In_pool_of(pool) -> field pool
+8: field pooled.q: [0] _In_pool
+9: field __anon_struct.p: [0] __counted_by(n) -> field n
+9: field __anon_struct.a: [0] _Nullable
+9: field outer.p from an unnamed member: [0] __counted_by(n) -> field n
+9: field outer.a from an unnamed member: [0] _Nullable
+10: field __anon_struct.p: [0] __counted_by(n) -> field n
+11: field two.a: [0] __counted_by(n) -> field n
+11: field two.b: [0] _Nullable
+12: field span.p: [0] __counted_by(n) -> field n
+12: struct span: _View
+13: struct late: _Private
+14: struct mutex: _Capability("mutex")
+15: field __anon_struct.r: _When(0) -> 0
+15: field __anon_struct.w: _When(1, 2) -> constant
+15: union __anon_struct: _Tagged_by(kind) -> field kind
+15: field shape.r from an unnamed member: _When(0) -> 0
+15: field shape.w from an unnamed member: _When(1, 2) -> constant
+16: field guarded.hits: _Guarded_by(m) -> field m
+16: field guarded.p: _Pt_guarded_by(m) -> field m; [0] _Nullable
+17: field ends.end: [0] _Nonnull
+17: field ends.at: [0] __ended_by(end) -> field end
+exit 0

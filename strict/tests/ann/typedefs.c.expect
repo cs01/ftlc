@@ -1,0 +1,19 @@
+1: typedef string: [0] __null_terminated
+2: typedef maybe: [0] __null_terminated _Nullable
+3: typedef row: [0] _Nullable
+4: typedef fn_t: param 0 p {[0] _Nullable}; param 1 q {[0] __counted_by(n) -> param 2}
+5: typedef handler: [0] _Nonnull; param 0 p {[0] _Nullable}; param 1 q {[0] __counted_by(n) -> param 2}
+6: typedef cb_t: param 0 s {[0] _Noescape}
+8: global g: [0] __null_terminated
+9: global h: [0] __null_terminated _Nullable
+9: global hs: [1] __null_terminated _Nullable
+10: global r: [0] _Nullable
+11: function take: param 0 s {[0] __null_terminated}; param 1 m {[0] __null_terminated _Nullable}; param 2 decayed {[1] _Nullable}; param 3 f {param 0 p {[0] _Nullable}; param 1 q {[0] __counted_by(n) -> param 2}}; param 4 hp {[0] _Nullable; [1] _Nonnull; param 0 p {[0] _Nullable}; param 1 q {[0] __counted_by(n) -> param 2}}
+12: function open_it: returns {[0] _Owned}
+13: function use: param 0 h {[0] __single}; param 1 k {[0] _Nullable}
+14: function both: returns {[0] __null_terminated _Nullable}; param 0 cb {param 0 s {[0] _Noescape}}
+15: function shadow: param 0 q {[0] _Nonnull}
+16: typedef string: [0] _Nonnull
+17: local s: [0] _Nonnull
+21: global again: [0] __null_terminated
+exit 0
