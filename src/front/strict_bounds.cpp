@@ -3186,7 +3186,10 @@ struct Parser::StrictBounds {
         }
         if (!t->is_ptr() || t->base->kind == TypeKind::Func) return v;
         const StrictType* rt = c.type ? &c.type->ret : nullptr;
-        const Said s = said(rt, 0, t);
+        Said s = said(rt, 0, t);
+        // The C library's own headers don't say it, the standard does: these return a string or null.
+        static constexpr StringView strings[] = {"getenv", "strdup", "strndup", "strerror", "strsignal", "setlocale", "ctime", "asctime", "gai_strerror"};
+        if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && among(c.name, strings)) s.kind = Ptr::Terminated;
         v.p = declared(s, t, in, 0);
         v.p.type = rt, v.p.level = 0;
         if (c.pointer) return v;

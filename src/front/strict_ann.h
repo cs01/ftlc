@@ -90,6 +90,8 @@ const AnnInfo& ann_info(Ann a);
 Ann ann_token(u32 sym);
 // The one '__attribute__((name))' means, or Ann::Count.
 Ann ann_attribute(u32 sym);
+// Turns the attributes Safe C's own macros expand to into the tokens above.
+void ann_attributes(LexResult& lx, usize from);
 
 // One annotation as written, with what its argument names.
 struct StrictNote {

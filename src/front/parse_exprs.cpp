@@ -1564,6 +1564,7 @@ Expr* Parser::unary_full() {
         case Tok::AmpAmp:
             if (label_fn_ && peek(1).kind == Tok::Ident) {
                 next();
+                if (strict_rules) strict_refuse(loc, "--strict has no rule for the address of a label: use a 'switch'");
                 u32 sym = label_sym(next().sym);
                 if (label_fn_ == fn_) body_label_uses_.push_back({sym, loc});
                 auto& ls = label_fn_->rare.own().label_addrs;
@@ -2035,7 +2036,10 @@ Expr* Parser::finish_compound_literal(Type* t, Expr* list, const CompoundLiteral
     if ((!fn_ || syntax.is_static || static_init_) && !cxx()) {
         Var* g = new_global("__ftl_clit" + std::to_string(global_serial_++), t);
         Expr* c = check_init(t, list);
-        if (strict_safe) [[unlikely]] strict_null_list(list, c), strict_null_static(nullptr, t, c, loc);
+        if (strict_safe) [[unlikely]] {
+            strict_null_list(list, c), strict_null_static(nullptr, t, c, loc);
+            if (!soft_depth && !in_runtime()) strict_own_literal(nullptr, syntax.is_const, c, loc);
+        }
         write_const(g, t, c, 0);
         g->has_init = true;
         g->is_const = syntax.is_const;

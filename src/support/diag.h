@@ -22,6 +22,8 @@ bool diag_source_line(u32 line, StringView* out);
 void diag_count_proven_safe();
 [[nodiscard]] bool diag_line_in_header(u32 line);
 [[nodiscard]] bool diag_line_in_system_header(u32 line);
+void diag_add_legacy_file(String f);
+[[nodiscard]] bool diag_line_in_legacy_file(u32 line);
 void diag_set_system_dirs(Vec<String> dirs);
 void diag_set_quiet_files(Vec<String> files);
 void diag_set_late(bool on);

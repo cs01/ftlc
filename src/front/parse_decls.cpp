@@ -1675,6 +1675,7 @@ Type* Parser::struct_spec() {
                     d += peek(j).kind == Tok::LParen ? 1 : peek(j).kind == Tok::RParen ? -1 : 0;
             }
         }
+        if (strict_rules && !anon && strict_restates(st->sd)) return strict_restated_body(st, name), st;
         if (st->sd->complete && st->sd->def_pos && st->sd->def_pos >= user_start_ && !anon && class_redefined(st, name_at)) return st;
         st->sd->def_pos = u32(pos_), st->sd->def_unit = u32(tu_count_);
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
@@ -2488,6 +2489,8 @@ bool Parser::knr_definition(usize open) {
         usize brace = p;
         while (t[brace].kind != Tok::LBrace && t[brace].kind != Tok::Eof) ++brace;
         if (t[p].kind != Tok::LBrace) strict_knr(open, brace);
+        if (t[p].kind != Tok::LBrace && t[brace].kind == Tok::LBrace && strict_refuses(t[open].loc()))
+            error(t[open ? open - 1 : 0].loc(), "this definition gives its parameters no types where callers see them: declare them inside the parentheses");
     }
     auto ends = [](Tok x) { return x == Tok::Eof || x == Tok::LBrace || x == Tok::RBrace; };
     while (t[p].kind != Tok::LBrace) {
@@ -6557,6 +6560,7 @@ void Parser::top_level() {
                 else if (n == "char32_t") ty = char32_type;
                 else if (n == "wchar_t") ty = wchar_type;
             }
+            if (strict_rules) ty = strict_restated_typedef(name, ty, dloc);
             declare(name, EntryKind::Type, typedef_type(ty), c_decl_const_ ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             bool cv = ty->fn_const || (cxx() && last_vol_qual_);
@@ -6697,7 +6701,10 @@ void Parser::top_level() {
             {
                 LexResult::AttrRec a = lx_.attrs.empty() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
                 Override alias(decl_alias_, a.fn & FnAttr::Weak ? 0 : a.alias);
+                // Declaring a name the runtime also has can parse the runtime, which has declarations of its own.
+                const StrictDecl* const noted = strict_.pending;
                 f = declare_func(decl_name, ty, dloc, params);
+                strict_.pending = const_cast<StrictDecl*>(noted);
             }
             if (strict_rules) [[unlikely]] strict_function(f, ds.from);
             if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, f, nullptr, &params);
@@ -6837,8 +6844,8 @@ void Parser::top_level() {
                                          : ds.is_const && !((spec_cv_ | ty->cv) & Type::cv_volatile))
                         && !declared_extern()));
             global_var(name, ty, ds, dloc);
-            if (strict_.pending) [[unlikely]]
-                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g);
+            if (strict_.on) [[unlikely]]
+                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g), strict_own_global(g, dloc);
             decl_internal_ = false;
             if (const Entry* e = lookup(name); gcv && cxx() && e && e->kind == EntryKind::Var)
                 static_cast<Var*>(e->p)->cv = gcv;

@@ -456,6 +456,7 @@ void parse_fmt_length(StringView f, usize& i, FmtDirective& d);
 void parse_fmt_directive(StringView f, usize& i, FmtDirective& d);
 
 struct ConstEval;
+struct OwnRules;
 struct GenericLambda {
     struct Cap {
         u32 name, field;
@@ -570,6 +571,11 @@ static_assert(std::is_trivially_copyable_v<ParseState> && std::is_trivially_copy
 
 class Parser : TokenCursor, ParseState, SoftState {
     friend struct ConstEval;
+    friend struct OwnRules;
+    friend struct OwnLower;
+    friend struct OwnFlow;
+    friend struct LibCheck;
+    friend struct CallbackWalk;
     friend struct Loader;
     friend struct ViewMaker;
 
@@ -593,7 +599,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         mark_member_name(S_npos);
         scopes_.emplace_back();
         lazy_decl_end_ = min(lx.runtime_end, user_start);
-        strict_.on = !lx.strict_recs.empty();
+        strict_.on = strict_safe;
         if (strict_safe && !toks_.empty()) strict_.last_line = toks_[toks_.size() - 1].line;
         if (!lx.plugin_attrs.empty()) sym_derive_mark_ = interner().intern("__ftl_derive");
         if (!lx.plugins_used.empty() || sym_derive_mark_) sym_support_mark_ = interner().intern("__ftl_support");
@@ -2168,6 +2174,27 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_bounds_static(const Var* v, const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc);
     void strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before);
     void strict_own_function(Func* f, Stmt* body);
+    // What the C library does behind a call (strict_lib.cpp).
+    void strict_library_function(Func* f, Stmt* body);
+    void strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
+    void strict_library_definition(const Func* f, SrcLoc loc);
+    void strict_out_argument(const Expr* a, StringView name);
+    // A types file writes a library struct again, with annotations.
+    void strict_library_global(const Var* v, const Expr* init, SrcLoc loc);
+    void strict_callback_function(Func* f, Stmt* body);
+    void strict_callback_global(const Expr* init);
+    bool strict_callback_cast(const Expr* e, Type* to, SrcLoc loc, const String& text);
+    void strict_callback_end();
+    bool strict_restates(const StructDef* sd) const;
+    void strict_restated_body(Type* st, u32 name);
+    Type* strict_restated_typedef(u32 name, Type* t, SrcLoc loc);
+    bool strict_adopt(Type* was, Type* now, const String& name, SrcLoc loc);
+    OwnRules& strict_own();
+    OwnRules* strict_own_ = nullptr;
+    // One declaration of a variable that lives as long as the program.
+    void strict_own_global(const Var* v, SrcLoc loc);
+    void strict_own_literal(const Var* v, bool is_const, const Expr* init, SrcLoc loc);
+    void strict_own_end();
 
     // Constructs with no safe use, refused where they are parsed (strict_ban.cpp).
     bool strict_refuses(SrcLoc loc) const;
@@ -2200,6 +2227,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
     void strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr*>& args, SrcLoc loc);
     void strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc);
+    bool strict_va_list(const Expr* fmt);
     void strict_init(const Type* ty, const Expr* list);
     void strict_forged(const Expr* e, const StrictNote& n, usize at);
     void strict_builtins();

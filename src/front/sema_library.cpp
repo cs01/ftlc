@@ -3891,6 +3891,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         return pun(deref(cast(p, ptr(t)), loc));
     }
     if (name == "__builtin_bit_cast" && peek(1).kind == Tok::LParen) {
+        if (strict_rules) strict_refuse(loc, "--strict has no rule for '__builtin_bit_cast', which can make up a pointer or a bool: copy the bytes with 'memcpy'");
         next();
         expect(Tok::LParen);
         Type* t = type_name();
@@ -4122,6 +4123,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 if (Expr* e = overflow_i128(op, x, y, r->ty->base, r, loc)) return e;
             if (!r->ty->is_ptr() || !r->ty->base->is_integer())
                 fatal(loc, "overflow builtin: result must be a pointer to integer");
+            if (strict_rules) strict_out_argument(r, name);
             Type* rt = r->ty->base;
             if (Expr* e = overflow_same_type(op, x, y, rt, r, loc)) return e;
             auto sgn = [&](Expr* e) {

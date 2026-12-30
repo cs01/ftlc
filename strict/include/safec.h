@@ -53,6 +53,7 @@
 #define _View __ftl_ann_view
 #define _Private __ftl_ann_private
 #define _Take(lv) __ftl_ann_take (__safec_take(lv))
+#define __builtin_safec_take(lv) __ftl_ann_take (__safec_take(lv))
 #define _Nonnull __ftl_ann_nonnull
 #define _Nullable __ftl_ann_nullable
 #define _Null_unspecified __ftl_ann_null_unspecified

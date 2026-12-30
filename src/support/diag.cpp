@@ -397,7 +397,24 @@ static bool line_in_quiet_file(u32 line) {
     map_line(line, &f, &l, false);
     return any_of(quiet_files, [&](const String& q) { return q == f; });
 }
+// Headers marked '#pragma clang safe_c legacy', and what they include: trusted as system headers are.
+static std::atomic<bool> strict_legacy{false};
+static Vec<String> legacy_files;
+static std::mutex legacy_mutex;
+void diag_add_legacy_file(String f) {
+    std::lock_guard lock(legacy_mutex);
+    legacy_files.push_back(std::move(f)), strict_legacy = true;
+}
+bool diag_line_in_legacy_file(u32 line) {
+    if (!strict_legacy) return false;
+    const char* f;
+    u32 l;
+    map_line(line, &f, &l, false);
+    std::lock_guard lock(legacy_mutex);
+    return any_of(legacy_files, [&](const String& x) { return x == f; });
+}
 bool diag_line_in_system_header(u32 line) {
+    if (strict_legacy && diag_line_in_legacy_file(line)) return true;
     if (system_dirs.empty()) return false;
     const char* f;
     u32 l;

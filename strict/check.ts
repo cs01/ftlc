@@ -30,12 +30,12 @@ for (const name of readdirSync(tests).filter(f => /^safe-c-.*\.c$/.test(f) && fi
       expected.add(!at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1));
     }
   });
-  list.push({name, expected, optional, skip, bounds: /-fsafe-c-bounds=proven/.test(runs) ? "proven" : "runtime"});
+  list.push({name, expected, optional, skip, bounds: (/-fsafe-c-bounds=proven/.test(runs) ? "proven" : "runtime") + (/safe-c-ownership=true/.test(runs) || /%clang(?!_cc1)/.test(runs) ? "" : " --strict-own=off")});
 }
 const run = list.filter(t => !t.skip);
 // One container for the whole run: starting one per file would cost more than the checks.
 // Results come back on stdout: files written to the mount right after a previous run's may not be seen.
-const sh = `mkdir /tmp/o; cd /w && xargs -P 8 -L1 sh -c 'FTLC_NOCACHE=1 timeout 20 build/ftlc --strict --strict-bounds=$1 -ferror-limit=0 -fsyntax-only -I strict/include -I /t -I /t/Inputs -include strict/include/safec.h --diagnostics-format=json /t/$0 > /tmp/o/$0.json 2>&1; echo "@@$0 $?" > /tmp/o/$0.rc'; cd /tmp/o && for f in *.rc; do cat $f "\${f%.rc}.json"; echo; done`;
+const sh = `mkdir /tmp/o; cd /w && xargs -P 8 -L1 sh -c 'FTLC_NOCACHE=1 timeout 20 build/ftlc --strict --strict-bounds=$1 $2 -ferror-limit=0 -fsyntax-only -I strict/include -I /t -I /t/Inputs -include strict/include/safec.h --diagnostics-format=json /t/$0 > /tmp/o/$0.json 2>&1; echo "@@$0 $?" > /tmp/o/$0.rc'; cd /tmp/o && for f in *.rc; do cat $f "\${f%.rc}.json"; echo; done`;
 const r = spawnSync("podman", ["run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-v", `${tests}:/t:ro`, "ftlc-llvm", "bash", "-c", sh], {encoding: "utf8", maxBuffer: 1 << 28, input: run.map(t => `${t.name} ${t.bounds}`).join("\n") + "\n"});
 if (r.status !== 0) console.error(r.stderr.slice(0, 2000));
 

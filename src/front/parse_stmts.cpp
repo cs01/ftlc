@@ -1974,7 +1974,7 @@ Stmt* Parser::local_decl() {
             if (!cxx() && g->ty->kind == TypeKind::Array && g->ty->count < 0 && ty->kind == TypeKind::Array
                 && ty->count >= 0)
                 g->ty = ty, g->data().resize(max<usize>(g->cdata().size(), ty->size));
-            if (strict_.pending) [[unlikely]] strict_declared(EntryKind::Var, g);
+            if (strict_.on) [[unlikely]] strict_declared(EntryKind::Var, g), strict_own_global(g, dloc);
             if (const Entry* e = lookup(name); !e || e->p != g || e->depth != depth())
                 declare(name, EntryKind::Var, g, 0, dloc);
         } else if (at_load()) {
@@ -4192,7 +4192,10 @@ Stmt* Parser::statement_inner() {
             next();
             Stmt* s = mk_stmt(StmtKind::Goto, loc);
             if (accept(Tok::Star))
+            {
+                if (strict_rules) strict_refuse(loc, "--strict has no rule for a jump to a computed address: use a 'switch'");
                 s->expr = rvalue(expression());
+            }
             else s->label = label_sym(expect(Tok::Ident).sym), body_label_uses_.push_back({u32(s->label), loc});
             expect(Tok::Semi);
             if (s->expr || (live_.empty() && !cxx() && in_runtime())) return s;
@@ -4478,6 +4481,15 @@ void Parser::warn_discarded(Expr* e, SrcLoc loc, usize from) {
     bool unchecked = wall_ && warn_on(Warn::UncheckedResult);
     while (e->kind == ExprKind::Comma && e->a && e->b)
         e = e->b->kind == ExprKind::Var && e->a->kind == ExprKind::Call ? e->a : e->b;
+    if (strict_rules && !cxx() && e->kind == ExprKind::Call && e->fn && e->fn->ty && strict_refuses(loc)) {
+        const StringView n = interner().name(e->fn->name);
+        const Type* t = e->fn->hidden && !e->args().empty() && e->args()[0]->ty->is_ptr() ? e->args()[0]->ty->base : e->fn->ty->base;
+        if (t->kind == TypeKind::Void) return;
+        if ((e->fn->attrs & FnAttr::NoDiscard) || (t->is_class() && t->sd && t->sd->nodiscard) || n == "malloc" || n == "calloc" || n == "realloc"
+            || n == "reallocf" || n == "aligned_alloc")
+            return error(loc, "the result of '{}' is thrown away, and its declaration says it must be looked at: use it, or cast the call to '(void)'",
+                         String(n));
+    }
     auto attach = [&] {
         if (diag_quiet()) return;
         if (pos_ > from)
@@ -4575,7 +4587,8 @@ bool Parser::declares_condition() const {
 }
 
 Expr* Parser::condition_or_decl(Stmt* s, bool decl_only) {
-    if (!cxx()) return expression();
+    // C2y also declares a variable before the test. Only --strict accepts it, as Safe C does.
+    if (!cxx() && !(strict_rules && starts_decl())) return expression();
     bool has_semi = false, init = false;
     for (usize k = pos_; !decl_only; k = top_next(k)) {
         Tok t = toks_[k].kind;

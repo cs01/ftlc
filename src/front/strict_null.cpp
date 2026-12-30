@@ -98,6 +98,7 @@ bool null_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); 
 bool never_returns(const Func* f) {
     if (f->attrs & FnAttr::NoReturn) return true;
     StringView n = interner().name(f->name);
+    if (f->runtime && (n == "abort" || n == "exit" || n == "_exit" || n == "_Exit" || n == "quick_exit")) return true;
     return n == "__builtin_trap" || n == "__builtin_unreachable";
 }
 
@@ -598,6 +599,8 @@ struct Parser::StrictNull {
         return v;
     }
 
+    // Owners whose address went to an owner out parameter: the ownership check says when to test them again.
+    UnorderedSet<u32> given_out;
     // _Take(lv) reads the pointer through the address of lv and leaves null there.
     NullValue take(const Expr* e) {
         const Expr* lv = nullptr;
@@ -622,7 +625,7 @@ struct Parser::StrictNull {
         if (declared(lv) != MayBeNull)
             report(e->loc, "'_Take' leaves null behind, so {} must be declared '_Nullable'", named(lv));
         store_forgets(lv, at);
-        if (followed(at)) st.set(at, MayBeNull);
+        if (followed(at)) st.set(at, given_out.contains(at) ? v.null : MayBeNull);
         NullValue out;
         out.null = v.null;
         return out;
@@ -938,7 +941,7 @@ struct Parser::StrictNull {
             {"atoll", 1},   {"atof", 1},    {"strtol", 1},  {"strtoul", 1},  {"strtoll", 1}, {"strtoull", 1}, {"strtod", 1},
             {"strtof", 1},  {"strtold", 1}, {"getenv", 1},  {"setenv", 3},   {"unsetenv", 1}, {"opendir", 1}, {"closedir", 1},
             {"readdir", 1}, {"open", 1},    {"access", 1},  {"unlink", 1},   {"rmdir", 1},   {"mkdir", 1},    {"chdir", 1},
-            {"stat", 3},    {"lstat", 3},   {"fstat", 2},
+            {"stat", 3},    {"lstat", 3},   {"fstat", 2},   {"mktime", 1}, {"timegm", 1},
         };
         auto r = find(rows, n, &Row::name);
         return r != std::end(rows) && i < 32 && (r->mask >> i & 1);
@@ -1008,6 +1011,8 @@ struct Parser::StrictNull {
             if (v.place && wrote_nonnull(param(c, i))) st.set(v.place, NonNull);
             const u32 x = pointed(v, t);
             if (!x || ((t->pcv | t->base->cv) & Type::cv_const)) return;
+            // An owner out parameter: the ownership check asks for the test after the call.
+            if (const StrictType* a = param(c, i); a && a->levels.size() > 1 && (a->levels[1].has(Ann::Owned) || a->levels[1].has(Ann::OwnedBy))) return void(given_out.insert(x));
             const bool may_be_null = written(param(c, i), 1) == MayBeNull;
             forget(x);
             st.set(x, may_be_null ? MayBeNull : NonNull);
@@ -1223,6 +1228,9 @@ void Parser::strict_null_list(const Expr* written, const Expr* checked) {
 // A variable that lives as long as the program, or a compound literal like one
 // (v is null). Its initializer is a constant, so there is no flow to follow.
 void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc) {
+    if (v && strict_safe && !soft_depth && !in_runtime()) strict_own_literal(v, v->is_const, init, loc);
+    if (v && strict_safe) strict_library_global(v, init, loc);
+    if (strict_safe) strict_callback_global(init);
     if (!strict_safe || soft_depth || in_runtime() || strict_.unsafe_depth || (fn_ && strict_unsafe(fn_))
         || diag_line_in_system_header(loc.line))
         return;

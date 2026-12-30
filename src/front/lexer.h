@@ -437,6 +437,8 @@ extern bool strict_safe;
 extern bool strict_bounds_runtime;
 // --strict-dump: print what was recorded for each annotated declaration.
 extern bool strict_dump;
+// Off with --strict-own=off: the ownership, lifetime and thread rules of front/strict_own.cpp.
+extern bool strict_ownership;
 // Whether the rules of front/strict_ban.cpp run: not under --strict-dump, which shows the annotations of code that breaks them.
 extern bool strict_rules;
 // --strict -fsyntax-only: inline assembly this target can't compile is not an error of its own.

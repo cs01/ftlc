@@ -2755,8 +2755,12 @@ Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         return comma(l->a, compound_assign(op, l->b, r, loc));
     if (cxx()) l = lvalue_node(l);
     if (!l->is_lvalue() || (cxx() && l->xvalue && l->ty->is_scalar())) fatal(loc, "expression is not assignable");
-    if (l->ty->atomic && !cxx())
+    if (l->ty->atomic && !cxx()) {
+        if (strict_rules && !soft_depth && !in_runtime() && fn_ && !strict_unsafe(fn_) && !diag_line_in_system_header(loc.line))
+            error(loc, "an assignment like '+=' to an '_Atomic' variable has no rule in --strict: use 'atomic_fetch_add' or one like it, or a small "
+                       "function annotated '__unsafe'");
         if (Expr* a = atomic_rmw(op, l, r, false, loc)) return a;
+    }
     Expr* pre = nullptr;
     Expr* lv = bind_once(l, pre, loc);
     Expr* a = assign(lv, binary(op, lv, r, loc));

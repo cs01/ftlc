@@ -18,7 +18,7 @@ const suites = [
 ].filter(s => !only || s.id == only);
 
 // One compile whose verdicts a test states: a whole test file, or one part of a split-file test.
-type Unit = {id: string; suite: string; test: string; part: string; expected: Set<number>; flags: string; proven: boolean};
+type Unit = {id: string; suite: string; test: string; part: string; expected: Set<number>; flags: string; proven: boolean; own: boolean};
 const units: Unit[] = [];
 const skipped = new Map<string, number>();
 const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
@@ -69,9 +69,9 @@ for (const s of suites) {
       const part = input == "%s" ? "" : input.slice(3);
       if (seen.has(part)) continue;
       seen.add(part);
-      const dirs = [...r.matchAll(/(?:-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `-I ${x[1] == "%t" ? "@T@" : "@S@"}${x[2] ?? ""}`).join(" ");
+      const dirs = [...r.matchAll(/(?:-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[0].startsWith("-isystem") ? "-isystem" : "-I"} ${x[1] == "%t" ? "@T@" : "@S@"}${x[2] ?? ""}`).join(" ");
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
-        expected: expectedLines(part ? parts.get(part)! : lines), flags: dirs, proven: /-fsafe-c-bounds=proven/.test(r)});
+        expected: expectedLines(part ? parts.get(part)! : lines), flags: dirs, own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r)});
     }
   }
 }
@@ -93,7 +93,7 @@ units.forEach((u, i) => {
   if (u.part) script.push(`split /t/${u.test} ${T}`);
   const src = u.part ? `${T}/${u.part}` : `/t/${u.test}`;
   const bounds = u.proven ? "" : "--strict-bounds=runtime";
-  script.push(`one ${i} ${src} ${bounds} -I ${S} -I ${S}/Inputs ${u.flags.replaceAll("@T@", T).replaceAll("@S@", S)} &`);
+  script.push(`one ${i} ${src} ${bounds} ${u.own ? "" : "--strict-own=off"} -I ${S} -I ${S}/Inputs ${u.flags.replaceAll("@T@", T).replaceAll("@S@", S)} &`);
   if (i % 8 == 7) script.push("wait");
 });
 script.push("wait", `for i in $(seq 0 ${units.length - 1}); do echo "@@$i $(cat /tmp/o/$i.rc)"; cat /tmp/o/$i; done`);

@@ -9,6 +9,7 @@
 // inside __unsafe is read off the tokens there (covered_by_unsafe).
 
 #include "front/parser_impl.h"
+#include "front/strict_own.h"
 
 namespace Ftl {
 
@@ -139,7 +140,7 @@ static bool unsafe_ahead(const Vec<Token>& t, usize k) {
 
 void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next) {
     const Vec<Token>& t = lx.tokens;
-    if (diag_line_in_system_header(t[a].line)) return;
+    const bool system = diag_line_in_system_header(t[a].line);
     for (usize k = a; k < b;) {
         usize e = k;
         for (int d = 0; e < b && !(d == 0 && t[e].kind == Tok::Comma); ++e) d += nesting(t[e].kind);
@@ -152,11 +153,14 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
         SrcLoc loc = t[at].loc();
         auto unsafe = [&] { return unsafe_ahead(t, next) || covered_by_unsafe(t, lx.strict_recs, from, w, false) || unsafe_at(lx.strict_recs, w); };
 
+        // Of the library's, only what says who frees what a function makes or takes.
+        if (system && n != "malloc" && !n.starts_with("ownership_") && n != "callback") continue;
         // Kept for the rules on whole declarations, next to the annotations.
         LexResult::StrictRec rec;
         rec.at = u32(w), rec.kind = u8(Ann::Count), rec.used = true, rec.loc = loc;
         rec.args.insert(rec.args.end(), t.begin() + isize(at), t.begin() + isize(e));
         lx.strict_recs.push_back(std::move(rec));
+        if (system) continue;
 
         // Another way to write __unsafe.
         if (n == "suppress" && at + 2 < e && t[at + 2].kind == Tok::StrLit && lx.strings[usize(t[at + 2].ival)].starts_with("safe-c")) {
@@ -695,6 +699,7 @@ void Parser::strict_function(Func* f, usize from) {
             loc = toks_[k].loc();
             break;
         }
+    strict_own().declare(f, from, d);
     if (diag_line_in_system_header(loc.line)) return;
     const String name(interner().name(f->name));
     const bool body = is(Tok::LBrace), in_unsafe = unsafe_at(lx_.strict_recs, from);
@@ -750,6 +755,8 @@ void Parser::strict_function(Func* f, usize from) {
                      "'_Owned'");
     if (body && !in_unsafe && compiler_calls(name))
         error(loc, "the compiler calls '{}' itself, so this definition would replace part of its checks: give the function another name", name);
+    else if (body && !in_unsafe)
+        strict_library_definition(f, loc);
 
     was.bits |= now.bits, was.defined |= body;
     if (!was.def.line) was.def = loc;
@@ -856,6 +863,13 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
         }
     strict_.frames.back().names.back().second->loc = loc;
     if (diag_line_in_system_header(loc.line)) return;
+    strict_own().members_.push_back({sd, name, loc});
+    const Type* in = t;
+    while (in->kind == TypeKind::Array) in = in->base;
+    if (in->is_struct())
+        if (auto it = strict_ban().flexible.find(in->sd); it != strict_ban().flexible.end() && it->second.count)
+            error(loc, "'{}' ends in an array whose length is a field, and inside another struct that length is not checked: keep a pointer to it",
+                  Types::display(in));
     if (d) strict_places(*d, 'm');
     if (sd->is_union) {
         // Freed through one member, it is still an owner through the other.
@@ -1191,7 +1205,24 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                           "compiler takes pointers to them as never pointing at the same memory: copy the member to a variable");
     }
 
-    const bool string = !cxx() && string_literal_type(src);
+    // What these find is in what they were given to search.
+    auto found_in_const = [&](const Expr* c) {
+        while (c->kind == ExprKind::Cast && c->a->ty->is_ptr()) c = c->a;
+        if (cxx() || c->kind != ExprKind::Call || !c->fn) return false;
+        const StringView n = name_of(c->fn);
+        const usize i = n == "bsearch" ? 1 : one_of(n, {"strchr", "strrchr", "strstr", "strpbrk", "memchr", "wcschr", "wcsrchr", "wcsstr", "wcspbrk", "wmemchr"}) ? 0 : 9;
+        if (i >= c->args().size()) return false;
+        const Expr* a = c->args()[i];
+        const Type* last = nullptr;
+        for (;; a = a->a) {
+            if (a->ty->is_ptr()) last = a->ty;
+            if (a->kind != ExprKind::Cast || !(a->a->ty->is_ptr() || a->a->ty->kind == TypeKind::Array)) break;
+        }
+        if (a->kind == ExprKind::Str || string_literal_type(a)) return true;
+        if (a->kind == ExprKind::AddrOf || a->ty->kind == TypeKind::Array) return c_const_obj(a->kind == ExprKind::AddrOf ? a->a : a);
+        return last && (last->const_pointee || (last->pcv & Type::cv_const));
+    };
+    const bool string = !cxx() && (string_literal_type(src) || found_in_const(src));
     const bool from_const = from->const_pointee || (from->pcv & Type::cv_const) || string || (at && c_const_obj(at));
     if (from_const && !(to->const_pointee || (to->pcv & Type::cv_const)) && tb->kind != TypeKind::Func)
         return refuse("this removes 'const' from the memory pointed to, which must not change: make the new pointer point to const, or "
@@ -1275,6 +1306,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
             return pr && (pr->bits & PromAllocSize);
         };
         if (fresh(fresh, src)) return true;
+        if (why.empty() && strict_callback_cast(bare, to, loc, wrong)) return true;
         return refuse(why.empty() ? wrong : why);
     }
 
@@ -1333,6 +1365,17 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     if (e->kind == ExprKind::Comma) return strict_fn_convert(to, e->b);
     const Type* t = e->kind == ExprKind::FuncRef ? e->fn->ty : e->ty->kind == TypeKind::Ptr ? e->ty->base : e->ty;
     if (t->kind != TypeKind::Func || null_ptr_const(e)) return;
+    if (const Func* f = cxx() ? nullptr : strict_named(e)) {
+        const StrictDecl* d = strict_ann(f);
+        const StringView n = name_of(f);
+        bool named = d && (d->own.has(Ann::Requires) || d->own.has(Ann::Acquires) || d->own.has(Ann::Releases));
+        if ((f->runtime || diag_line_in_system_header(f->loc.line)) && !one_of(n, {"malloc", "calloc", "free", "realloc"}))
+            named |= t->variadic || one_of(n, {"longjmp", "_longjmp", "siglongjmp", "setjmp", "_setjmp"})
+                || std::ranges::any_of(t->params, [](const Type* p) { return p->is_ptr(); });
+        if (named)
+            return error(e->loc, "'{}' is checked only when it is called by name: call it inside a function of your own and use that one's "
+                                 "address", String(n));
+    }
     const StrictPlace p = strict_place(e);
     static const StrictFn none;
     const StrictFn &src = p.t && p.t->fn ? *p.t->fn : none, &dst = to && to->fn ? *to->fn : none;
@@ -1340,7 +1383,9 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     auto nullable = [](const StrictType& x) { return !x.levels.empty() && x.levels[0].has(Ann::Nullable); };
     auto kinds = [](const StrictType& x, usize k) {
         u64 set = 0;
-        for (Ann a : {Ann::Owned, Ann::OwnedBy, Ann::Static, Ann::Unchecked, Ann::Empties, Ann::InPool, Ann::InPoolOf, Ann::ResetsPool})
+        for (Ann a : {Ann::Owned, Ann::OwnedBy, Ann::Static, Ann::Unchecked, Ann::Empties, Ann::InPool, Ann::InPoolOf, Ann::ResetsPool,
+                      Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::Indexable, Ann::BidiIndexable,
+                      Ann::UnsafeIndexable})
             if (k < x.levels.size()) set |= x.levels[k].set & u64{1} << u32(a);
         return set;
     };
@@ -1421,6 +1466,7 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     if (soft_depth || in_runtime() || f->cls) return;
     const StringView n = interner().name(f->name);
     if (n.starts_with("__ftl") || n.find('<') != StringView::npos) return;
+    strict_library_call(f, args, loc);
     // Reading the tokens for __unsafe costs more than the rules, so it is asked last.
     auto refuse = [&](const Expr* at, const String& text) {
         const SrcLoc l = at && at->loc.line ? at->loc : loc;
@@ -1458,8 +1504,11 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const bool moves = one_of(n, {"free", "realloc", "reallocf", "qsort", "qsort_r", "qsort_b", "mergesort", "heapsort"});
     const bool copies = one_of(n, {"memcpy", "memmove", "mempcpy"}), fills = one_of(n, {"memset", "bzero", "explicit_bzero"});
     // The 'void *' of a function that also takes a callback is what the callback gets.
-    const bool callback = std::ranges::any_of(ps, [](const Type* t) { return t->is_ptr() && t->base->kind == TypeKind::Func; });
-    for (usize i = 0; !moves && !callback && i < args.size() && i < ps.size(); ++i) {
+    const bool callback = strict_own().callback(f)
+        || (n != "memcpy" && !strict_own().mine(f)
+            && std::ranges::any_of(ps, [](const Type* t) { return t->is_ptr() && t->base->kind == TypeKind::Func; }));
+    const bool frees = strict_own().any_decl(f, [](const OwnFnDecl& d) { return !d.takes.empty(); });
+    for (usize i = 0; !moves && !frees && !callback && i < args.size() && i < ps.size(); ++i) {
         if (!writes_void(ps[i])) continue;
         Type* t = holds(args[i]);
         if (!t || null_ptr_const(args[i])) continue;
@@ -1524,23 +1573,59 @@ void Parser::strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr
     }
 }
 
+// Whether a 'va_list' goes on from a function whose callers' arguments were checked, once and unchanged.
+bool Parser::strict_va_list(const Expr* fmt) {
+    auto own = fn_ ? format_attr_.find(fn_) : format_attr_.end();
+    const usize k = own == format_attr_.end() || !(own->second & 0xff) ? 0 : own->second >> 8 & 0xff;
+    while (fmt->kind == ExprKind::Cast) fmt = fmt->a;
+    if (!k || k > fn_->params.size() || fmt->kind != ExprKind::Var || fmt->var != fn_->params[k - 1]) return false;
+    usize open = pos_;
+    for (usize j = pos_, d = 0; j-- > user_start_;) {
+        const Tok t = toks_[j].kind;
+        if (closes(t)) {
+            if (t == Tok::RBrace && !d) {
+                const usize o = opener(j, user_start_);
+                if (o == SIZE_MAX) break;
+                j = o;
+            }
+        } else if (t == Tok::LBrace) open = j;
+        else if (t == Tok::Semi && open < pos_ && toks_[j].line < fn_->loc.line) break;
+        if (toks_[j].line < fn_->loc.line) break;
+    }
+    u32 uses = 0;
+    for (usize j = open, end = closer(open); j < end; ++j) {
+        const Token& t = toks_[j];
+        if (t.kind == Tok::KwFor || t.kind == Tok::KwWhile || t.kind == Tok::KwDo || t.kind == Tok::KwGoto) return false;
+        if (t.kind != Tok::Ident) continue;
+        const StringView n = interner().name(t.sym);
+        if ((n.contains("va_end") || n.contains("va_copy")) && j < pos_) return false;
+        uses += one_of(n, {"vprintf", "vfprintf", "vsprintf", "vsnprintf", "vdprintf", "vasprintf", "vsyslog"});
+        const bool step = toks_[j + 1].kind == Tok::PlusPlus || toks_[j + 1].kind == Tok::MinusMinus || toks_[j - 1].kind == Tok::PlusPlus
+            || toks_[j - 1].kind == Tok::MinusMinus || toks_[j + 1].kind == Tok::Assign;
+        if (t.sym == fmt->var->name && step) return false;
+    }
+    return uses <= 1;
+}
+
 void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc) {
     if (fmt >= args.size() || !strict_refuses(loc)) return;
+    if (first == SIZE_MAX && !scan && !cxx() && !strict_va_list(args[fmt]))
+        return error(loc, "{}", "nothing checks these arguments against the format: pass them on once, outside any loop and before 'va_end', from a "
+                     "function annotated '__attribute__((format(printf, n, m)))' that gives its own format unchanged");
     const Expr* lit = args[fmt];
     auto strip = [](const Expr* e) {
         while (e->a && (e->kind == ExprKind::Cast || (e->kind == ExprKind::AddrOf && e->a->ty->kind == TypeKind::Array))) e = e->a;
         return e;
     };
-    auto literal = [&](auto& self, const Expr* e) -> bool {
+    auto literal = [&](const Expr* e) {
         e = strip(e);
-        if (e->kind == ExprKind::Cond) return self(self, e->b) && self(self, e->c);
         if (e->kind == ExprKind::Str) return true;
         // A function annotated with 'format' may pass its own format on: its callers were checked.
         auto own = fn_ ? format_attr_.find(fn_) : format_attr_.end();
         const usize k = own == format_attr_.end() ? 0 : own->second >> 8 & 0xff;
         return k && k <= fn_->params.size() && e->kind == ExprKind::Var && e->var == fn_->params[k - 1] && !e->var->written;
     };
-    if (!literal(literal, lit))
+    if (!literal(lit))
         return error(lit->loc.line ? lit->loc : loc, "{}", "this format is not a string literal, so its conversions can't be checked against the "
                      "arguments: write the format as a literal, and pass text with \"%s\"");
     lit = strip(lit);
@@ -1705,10 +1790,13 @@ void Parser::strict_builtins() {
         const Token& t = toks_[k];
         if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen) continue;
         const StringView n = interner().name(t.sym);
-        if (!n.starts_with("__") && n != "va_arg") continue;
-        const bool sync = n.starts_with("__atomic_") || n.starts_with("__sync_");
+        if (!n.starts_with("__") && n != "va_arg" && n != "atomic_init") continue;
+        const bool sync = n.starts_with("__atomic_")
+            || (n.starts_with("__sync_") && (n.contains("_and_") || n.contains("compare_and_swap") || n == "__sync_lock_release" || n == "__sync_swap"));
         String why;
-        if (n == "va_arg" || n == "__builtin_va_arg") {
+        if (n == "atomic_init") {
+            why = "it is not an atomic operation, so another thread's access races with it: assign the variable, or use 'atomic_store'";
+        } else if (n == "va_arg" || n == "__builtin_va_arg") {
             why = "nothing checks how many arguments there are or their types: pass an array and its length";
         } else if (sync && n.find("fence") == StringView::npos && n != "__sync_synchronize" && !n.ends_with("lock_free")) {
             why = "it accesses memory without any check: use the '_Atomic' type and the functions of <stdatomic.h>";
@@ -2189,7 +2277,8 @@ void Parser::strict_ban_function(Func* f, Stmt* body) {
     b.run(body);
     strict_promise_body(f, body);
     const Type* r = f->ty->base;
-    if ((f->attrs & FnAttr::NoReturn) && falls_through(body) && pos_)
+    const bool ends = (f->attrs & FnAttr::NoReturn) || (!cxx() && one_of(name_of(f), {"exit", "_exit", "_Exit", "abort", "quick_exit"}) && !f->is_static);
+    if (ends && falls_through(body) && pos_)
         error(toks_[pos_ - 1].loc(), "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
                                      "function that never returns, such as 'abort', on every path", String(name_of(f)));
     else if (r->kind != TypeKind::Void && name_of(f) != "main" && falls_through(body) && pos_)
