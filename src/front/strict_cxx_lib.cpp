@@ -1,0 +1,324 @@
+// MIT License, see LICENSE
+// --strict on C++ input: what is known of the standard library, which the
+// declarations in its headers do not say. The same facts Safe C++ loads from
+// safecxx-std.apinotes and lists in SemaSafeCXX.cpp.
+
+#include "front/strict_cxx_facts.h"
+
+namespace Ftl {
+
+// One class a line: name, kind (CxxLibClass), then its members by effect:
+// r reads, k keeps elements, i invalidates, a allowed, b banned.
+static constexpr StringView cxx_lib_table = R"(
+function o b:target
+move_only_function ?
+any o a:has_value,reset b:emplace
+exception_ptr o
+shared_ptr o r:operator*,operator->,operator[] i:operator=,reset a:get,use_count
+weak_ptr o a:expired,lock,use_count
+enable_shared_from_this o a:shared_from_this,weak_from_this
+atomic o
+lock_guard v
+unique_lock v a:owns_lock b:lock,unlock,try_lock,release,mutex
+scoped_lock v
+shared_lock v
+vector o r:at,front,back,begin,end,rbegin,rend,cbegin,cend,data,operator[] i:insert,emplace,emplace_back,push_back,insert_range,append_range,erase,clear,reserve,resize,shrink_to_fit,assign,assign_range,operator=,pop_back,swap a:size,empty,capacity,crbegin,crend,max_size
+basic_string o r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[],find i:insert,push_back,append,replace,replace_with_range,insert_range,append_range,pop_back,erase,clear,reserve,resize,shrink_to_fit,swap,assign,assign_range,operator=,operator+= b:resize_and_overwrite a:size,length,empty,c_str,compare,find_first_of,rfind,substr,starts_with,ends_with,contains,find_last_of,find_first_not_of,find_last_not_of,max_size,capacity
+deque o r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[] k:push_back,push_front,emplace_back,emplace_front,append_range,prepend_range i:insert,emplace,insert_range,erase,clear,resize,shrink_to_fit,assign,assign_range,operator=,pop_front,pop_back,swap a:size,empty,max_size
+list o r:front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend k:push_back,push_front,emplace_back,emplace_front,insert,emplace,insert_range,append_range,prepend_range,splice,reverse,sort,merge a:size,empty,pop_front,pop_back,swap,max_size i:clear,erase
+forward_list o r:front,begin,end,cbegin,cend k:push_front,emplace_front,insert_after,emplace_after,insert_range_after,prepend_range,splice_after,reverse,sort,merge a:max_size
+set o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge i:clear,operator=,erase,extract a:size,empty,count,contains,max_size,key_comp,value_comp
+multiset o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge i:clear,operator= a:count,contains,max_size,key_comp,value_comp,size,empty
+map o r:at,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge i:clear,operator=,operator[],extract,erase,insert_or_assign a:size,empty,contains,count,max_size,key_comp,value_comp
+multimap o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge i:clear,operator= a:count,contains,max_size,key_comp,value_comp,size,empty
+unordered_set o r:begin,end,cbegin,cend,find,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge,rehash,reserve,max_load_factor i:clear,operator= a:count,contains,max_size,size,empty,bucket_count,max_bucket_count,bucket_size,bucket,load_factor
+unordered_multiset o r:begin,end,cbegin,cend,find,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge,rehash,reserve,max_load_factor i:clear,operator= a:count,contains,max_size
+unordered_map o r:at,begin,end,cbegin,cend,find,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge,rehash,reserve,max_load_factor i:clear,operator=,operator[] a:size,empty,count,contains,max_size,bucket_count,max_bucket_count,bucket_size,bucket,load_factor
+unordered_multimap o r:begin,end,cbegin,cend,find,equal_range k:insert,emplace,emplace_hint,try_emplace,insert_range,merge,rehash,reserve,max_load_factor i:clear,operator= a:count,contains,max_size
+flat_set o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range i:insert,emplace,emplace_hint,try_emplace,insert_or_assign,insert_range,merge,extract,erase,clear,replace,operator= a:count,contains,max_size,key_comp,value_comp
+flat_multiset o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range i:insert,emplace,emplace_hint,try_emplace,insert_or_assign,insert_range,merge,extract,erase,clear,replace,operator= a:count,contains,max_size,key_comp,value_comp
+flat_map o r:at,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range i:insert,emplace,emplace_hint,try_emplace,insert_or_assign,insert_range,merge,extract,erase,clear,replace,operator=,operator[] a:count,contains,max_size,key_comp,value_comp
+flat_multimap o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bound,upper_bound,equal_range i:insert,emplace,emplace_hint,try_emplace,insert_or_assign,insert_range,merge,extract,erase,clear,replace,operator= a:count,contains,max_size,key_comp,value_comp
+priority_queue o i:push,emplace,push_range,pop,operator= a:size,empty,top
+unique_ptr o r:operator*,operator->,operator[] i:reset,operator=,swap,release a:get
+array o r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[] i:fill a:size,empty,max_size
+optional o r:value,operator*,operator-> i:emplace,operator=,swap,value_or a:has_value
+expected o r:value,operator*,operator-> i:error,value_or,operator= a:has_value
+span ? r:front,back,begin,end,rbegin,rend,data,operator[] i:operator= a:size,empty,first,last,subspan,size_bytes
+basic_string_view ? r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[],find a:size,empty,substr,remove_prefix,compare,remove_suffix,length,max_size,starts_with,ends_with,contains,rfind,find_first_of,find_last_of,find_first_not_of,find_last_not_of
+queue o r:front,back i:emplace,pop,push a:size,empty
+valarray o r:operator[]
+bitset o r:operator[] i:set a:size,count,any,all,none,test,to_string,to_ulong,to_ullong
+__bounded_iter ? r:operator*,operator-> i:operator++,operator--,operator+=,operator=
+__static_bounded_iter ? r:operator*,operator-> i:operator++
+__wrap_iter ? r:operator*,operator->
+__map_iterator ? r:operator*,operator-> i:operator++
+__map_const_iterator ? r:operator*,operator-> i:operator++
+__tree_iterator ? r:operator*,operator->
+__tree_const_iterator ? r:operator*,operator-> i:operator--
+__deque_iterator ? r:operator*,operator-> i:operator++
+reverse_iterator ? r:operator*,operator->
+initializer_list ? r:begin,end a:size
+__set_node_handle_specifics ? r:value
+__basic_node_handle o a:empty
+__map_node_handle_specifics ? a:mapped
+stack o a:size,empty,top,pop,emplace i:push
+pair o
+tuple o
+variant o a:emplace,index,valueless_by_exception
+unexpected o
+__optional_destruct_base o a:reset
+__optional_storage_base o a:has_value
+in_place_t o
+in_place_index_t o
+nullopt_t o
+strong_ordering o
+weak_ordering o
+integral_constant o
+__bind o
+exception o a:what
+logic_error o a:what
+runtime_error o a:what
+invalid_argument o
+out_of_range o
+length_error o
+range_error o
+bad_cast o
+bad_any_cast o
+bad_optional_access o
+error_category o a:message
+error_code w a:message,value
+error_condition w a:message,value
+system_error w
+mutex o b:lock,unlock,try_lock,native_handle
+shared_mutex o
+condition_variable o a:notify_one,notify_all,wait,wait_for,wait_until
+condition_variable_any o a:notify_one,notify_all,wait,wait_for,wait_until
+thread o a:join,joinable
+jthread o a:join,joinable,get_id,hardware_concurrency,swap b:detach,native_handle
+__thread_id o
+stop_token o a:stop_requested,stop_possible
+future o
+__atomic_base o a:load,is_lock_free,store,fetch_add,fetch_sub,exchange
+complex o a:real,imag
+slice o
+slice_array n
+mask_array n
+indirect_array n
+locale o a:classic,name b:global
+ctype n a:toupper,tolower,is
+numpunct o
+ios_base o b:register_callback,iword,pword,sync_with_stdio a:flags,precision,setf,width
+failure w
+basic_ios o b:rdbuf,tie,set_rdbuf,init,move,swap a:eof,fail,good,bad,fill,imbue,clear,rdstate
+basic_istream o b:swap a:read,get,peek
+basic_ostream o b:swap a:write,flush,put
+basic_streambuf n
+basic_filebuf o
+basic_ifstream o a:is_open,close,rdbuf
+basic_ofstream o a:is_open,close
+basic_fstream o a:is_open,close
+basic_stringstream o a:str,view
+basic_istringstream o a:str
+basic_ostringstream o a:str
+__iom_t5 o
+__iom_t6 o
+basic_format_string n
+char_traits o a:eof,length,to_char_type,to_int_type,eq,lt,eq_int_type,not_eof
+numeric_limits ? a:min,max,lowest,epsilon,infinity,quiet_NaN,signaling_NaN,denorm_min,round_error
+reference_wrapper ? a:get
+source_location o a:current,file_name,function_name,line,column
+__impl o
+coroutine_handle n a:address,from_address b:destroy,resume,from_promise
+suspend_always ? a:await_ready,await_suspend,await_resume
+suspend_never ? a:await_ready,await_suspend,await_resume
+__insert_return_type o
+__bind_back_t o
+mersenne_twister_engine o a:min,max
+linear_congruential_engine o
+subtract_with_carry_engine o
+discard_block_engine o
+shuffle_order_engine o
+independent_bits_engine o
+random_device o a:min,max,entropy
+uniform_int_distribution o a:a,b,min,max
+uniform_real_distribution o a:a,b,min,max
+normal_distribution o a:mean,stddev,min,max
+bernoulli_distribution o
+basic_regex o
+match_results n
+sub_match n
+bad_function_call o
+bad_expected_access o
+domain_error o
+overflow_error o
+underflow_error o
+bad_alloc o
+bad_weak_ptr o
+bad_variant_access o
+basic_iostream o b:swap
+partial_ordering o
+allocator o
+default_delete o
+less o
+greater o
+less_equal o
+greater_equal o
+equal_to o
+not_equal_to o
+hash o
+plus o
+minus o
+multiplies o
+identity o
+ratio o
+monostate o
+in_place_type_t o
+unexpect_t o
+default_sentinel_t o
+unreachable_sentinel_t o
+path o r:begin,end i:operator=,operator/=,assign a:empty,extension,filename,native,parent_path,string,stem,has_root_name,has_root_directory,has_root_path,has_relative_path,has_parent_path,has_filename,has_stem,has_extension,is_absolute,is_relative,root_name,root_directory,root_path,relative_path,lexically_normal,lexically_relative,lexically_proximate,generic_string,wstring,u8string,u16string,u32string,generic_wstring,generic_u8string,generic_u16string,generic_u32string
+iterator ? r:operator*,operator-> i:operator++
+directory_iterator o r:operator*,operator-> i:operator++
+recursive_directory_iterator o r:operator*,operator-> i:operator++
+directory_entry o a:path,is_regular_file,is_directory,is_symlink,exists,file_size,status,symlink_status,is_block_file,is_character_file,is_fifo,is_socket,is_other,hard_link_count,last_write_time
+file_status o a:type,permissions
+space_info o
+filesystem_error w
+transform_view ? r:begin,end
+__iterator ? r:operator* i:operator++
+take_view ? r:begin,end
+in_fun_result o
+in_in_result o
+in_out_result o
+__pipeable o
+memory_resource o
+polymorphic_allocator v
+monotonic_buffer_resource v i:release
+unsynchronized_pool_resource v i:release
+synchronized_pool_resource v i:release
+duration o a:count,zero,min,max
+time_point o a:time_since_epoch,min,max
+steady_clock ? a:now
+system_clock ? a:now,to_time_t
+year o a:is_leap,ok,min,max
+month o a:ok
+day o a:ok
+year_month o a:year,month,ok
+year_month_day o a:ok,year,month,day
+month_day o a:month,day,ok
+__value_func o
+safe ?
+guarded ?
+task ?
+)";
+
+static constexpr StringView cxx_lib_types = R"(
+function enable_shared_from_this bad_function_call any bad_any_cast jthread stop_token mutex scoped_lock 
+lock_guard unique_lock atomic condition_variable condition_variable_any basic_string basic_string_view 
+basic_format_string char_traits allocator polymorphic_allocator memory_resource monotonic_buffer_resource 
+unsynchronized_pool_resource synchronized_pool_resource vector array span unique_ptr default_delete 
+shared_ptr weak_ptr optional nullopt_t expected unexpected unexpect_t bad_expected_access source_location 
+variant monostate pair tuple map set multimap multiset unordered_map unordered_set deque list queue stack 
+priority_queue less greater less_equal greater_equal equal_to not_equal_to hash plus minus multiplies 
+identity exception runtime_error logic_error invalid_argument out_of_range length_error domain_error 
+range_error overflow_error underflow_error bad_alloc bad_weak_ptr bad_variant_access bad_optional_access 
+bad_cast failure exception_ptr basic_ostream basic_istream basic_iostream basic_ostringstream 
+basic_istringstream basic_stringstream basic_ifstream basic_ofstream basic_fstream path directory_entry 
+file_status space_info filesystem_error error_code error_condition error_category system_error basic_ios 
+ios_base locale duration time_point year month day year_month month_day year_month_day steady_clock 
+system_clock high_resolution_clock ratio numeric_limits initializer_list bitset complex 
+mersenne_twister_engine uniform_int_distribution uniform_real_distribution normal_distribution random_device 
+in_place_t in_place_type_t in_place_index_t integral_constant reverse_iterator move_iterator 
+back_insert_iterator ostream_iterator directory_iterator recursive_directory_iterator insert_return_type 
+strong_ordering weak_ordering partial_ordering
+)";
+
+static constexpr StringView cxx_lib_functions = R"(
+move forward swap exchange as_const min max minmax clamp make_pair make_tuple make_optional make_unique 
+make_shared any_cast get get_if holds_alternative visit to_string stoi stol stoll stoul stoull stof stod 
+stold getline size ssize empty begin end cbegin cend rbegin rend hash gcd lcm midpoint cmp_less cmp_equal 
+cmp_not_equal cmp_greater cmp_less_equal cmp_greater_equal in_range to_integer get_default_resource 
+new_delete_resource dynamic_pointer_cast sleep_for sleep_until yield get_id format print println sort 
+stable_sort partial_sort nth_element find find_if find_if_not count count_if any_of all_of none_of for_each 
+transform copy copy_if fill generate reverse iter_swap rotate unique remove remove_if replace replace_if 
+accumulate reduce iota min_element max_element minmax_element lower_bound upper_bound equal_range 
+binary_search is_sorted erase erase_if equal mismatch contains fold_left adjacent_find is_sorted_until 
+is_partitioned partition_point partition stable_partition find_end find_first_of is_permutation make_heap 
+is_heap rotate_copy reverse_copy remove_copy remove_copy_if replace_copy replace_copy_if unique_copy merge 
+set_union set_intersection set_difference set_symmetric_difference lexicographical_compare includes shuffle 
+abs labs llabs fabs sqrt cbrt pow exp exp2 log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh 
+hypot floor ceil round lround llround trunc fmod remainder fmin fmax copysign nextafter nexttoward fma ldexp 
+isnan isinf isfinite signbit isnormal fpclassify isgreater isgreaterequal isless islessequal islessgreater 
+isunordered nearbyint rint scalbn scalbln lerp isalpha isdigit isalnum isspace isupper islower isxdigit 
+ispunct isprint iscntrl toupper tolower conj arg norm proj has_single_bit popcount countl_zero countr_zero 
+countl_one countr_one bit_width bit_floor rotl rotr bit_cast as_bytes printf fprintf puts putchar fputs 
+strlen strcmp strtol strtoll strtoul strtoull strtod strtof atoi atol atoll atof abort time clock exists 
+is_directory is_regular_file file_size create_directory create_directories remove_all rename 
+temp_directory_path copy_file is_empty absolute status symlink_status is_symlink last_write_time read_symlink 
+canonical weakly_canonical relative proximate getenv socket setsockopt bind connect listen accept close 
+shutdown htons htonl ntohs ntohl inet_pton send recv read write getsockopt getpeername getsockname inet_ntop 
+poll fcntl signal fflush __error __errno_location generic_category system_category make_error_code 
+make_error_condition __builtin_constant_p _OSSwapInt16 _OSSwapInt32 __bswap_16 __bswap_32 __builtin_bswap16 
+__builtin_bswap32 __uint16_identity __uint32_identity _Exit current_exception rethrow_exception 
+uncaught_exceptions make_exception_ptr throw_with_nested rethrow_if_nested __builtin_expect __assert_rtn 
+__assert_fail __assert is_constant_evaluated __builtin_is_constant_evaluated back_inserter front_inserter 
+inserter endl flush setprecision setw setfill boolalpha fixed hex dec
+)";
+
+static StringView cxx_word(StringView& s, StringView ends) {
+    usize b = 0;
+    while (b < s.size() && ends.find(s[b]) != StringView::npos) ++b;
+    usize e = b;
+    while (e < s.size() && ends.find(s[e]) == StringView::npos) ++e;
+    StringView w = s.substr(b, e - b);
+    s.remove_prefix(e);
+    return w;
+}
+
+static StringMap<CxxLibClass> cxx_read_classes() {
+    StringMap<CxxLibClass> out;
+    for (StringView rest = cxx_lib_table; !rest.empty();) {
+        StringView line = cxx_word(rest, "\n"), name = cxx_word(line, " "), kind = cxx_word(line, " ");
+        if (name.empty() || kind.empty()) continue;
+        CxxLibClass& c = out[String(name)];
+        c.kind = kind[0];
+        for (StringView g = cxx_word(line, " "); !g.empty(); g = cxx_word(line, " ")) {
+            CxxEffect e = g[0] == 'r' ? CxxEffect::Reads : g[0] == 'k' ? CxxEffect::Keeps : g[0] == 'i' ? CxxEffect::Invalidates
+                : g[0] == 'b' ? CxxEffect::Banned : CxxEffect::Allowed;
+            g.remove_prefix(2);
+            for (StringView m = cxx_word(g, ","); !m.empty(); m = cxx_word(g, ",")) c.members[interner().intern(m)] = e;
+        }
+    }
+    return out;
+}
+
+static UnorderedSet<u32> cxx_read_names(StringView list) {
+    UnorderedSet<u32> out;
+    for (StringView n = cxx_word(list, " \n"); !n.empty(); n = cxx_word(list, " \n")) out.insert(interner().intern(n));
+    return out;
+}
+
+const CxxLibClass* cxx_lib_class(StringView name) {
+    static thread_local const StringMap<CxxLibClass> table = cxx_read_classes();
+    auto it = table.find(String(name));
+    return it == table.end() ? nullptr : &it->second;
+}
+
+bool cxx_lib_type_listed(StringView name) {
+    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_types);
+    return cxx_reserved(name) || names.contains(interner().intern(name));
+}
+
+bool cxx_lib_function_listed(StringView name) {
+    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_functions);
+    return names.contains(interner().intern(name));
+}
+
+String cxx_plain_name(String s) {
+    for (StringView from : {StringView("__ftl_own_std"), StringView("__1::")})
+        for (usize at; (at = s.find(from)) != String::npos;) s.replace(at, from.size(), from[2] == 'f' ? "std" : "");
+    return s;
+}
+
+}

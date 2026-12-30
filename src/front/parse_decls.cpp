@@ -5268,7 +5268,7 @@ u32 Parser::declared_operator(usize p) const {
 }
 
 void Parser::file_scope_asm() {
-    if (strict_rules && strict_file_asm()) return;
+    if ((strict_rules || strict_cxx) && strict_file_asm()) return;
     SrcLoc loc = next().loc();
     expect(Tok::LParen);
     String text;
@@ -7201,6 +7201,7 @@ Stmt* Parser::function_block(u32 fn_depth) {
             }
         if (diag_error_events() != diag_errs) fn_->body_errors = true;
         if (strict_safe) strict_index_unsafe(fn_, b), strict_check_function(fn_, b);
+        if (strict_cxx && !fn_->is_ctor) strict_cxx_function(fn_, b);
         finish_function_warnings(fn_, b, diag_body_start, diag_errs);
     }
     bool nrvo = nrvo_var_ && nrvo_ok_;

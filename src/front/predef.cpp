@@ -107,6 +107,8 @@ LexOptions lex_options;
 bool x87_long_double = false;
 bool c_before_c23 = false;
 bool strict_safe = false;
+bool strict_cxx = false;
+bool strict_apinotes = false;
 bool strict_bounds_runtime = false;
 bool strict_dump = false;
 bool strict_ownership = true;

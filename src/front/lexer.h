@@ -433,6 +433,10 @@ extern bool x87_long_double;
 extern bool c_before_c23;
 // --strict: refuse code that is not proven memory safe (front/strict.cpp).
 extern bool strict_safe;
+// --strict on C++ input: Safe C++'s rules (front/strict_cxx.cpp). Safe C's are off then: strict_safe and strict_rules are false.
+extern bool strict_cxx;
+// -fapinotes with it: read what an APINotes.apinotes next to a library's headers says of its classes.
+extern bool strict_apinotes;
 // --strict-bounds=runtime: only functions annotated __bounds_proven prove every index.
 extern bool strict_bounds_runtime;
 // --strict-dump: print what was recorded for each annotated declaration.
@@ -449,6 +453,11 @@ struct Token;
 // The list's names and arguments are t[a, b); the token after it is t[next].
 void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next);
 void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, bool names_register);
+// --strict on C++ input, before that: a unit with a standard library of its own does not get the built-in one.
+void strict_cxx_library(LexResult& lx, usize from);
+// After it: read the attributes, and refuse what is refused by how it is written (front/strict_cxx_ban.cpp).
+void strict_cxx_facts(LexResult& lx, usize from);
+void strict_cxx_tokens(LexResult& lx, usize from);
 void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body);
 extern i64 c_stdc_version;
 extern bool gnu89_inline;

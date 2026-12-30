@@ -599,7 +599,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         mark_member_name(S_npos);
         scopes_.emplace_back();
         lazy_decl_end_ = min(lx.runtime_end, user_start);
-        strict_.on = strict_safe;
+        strict_.on = !strict_cxx && strict_safe;
         if (strict_safe && !toks_.empty()) strict_.last_line = toks_[toks_.size() - 1].line;
         if (!lx.plugin_attrs.empty()) sym_derive_mark_ = interner().intern("__ftl_derive");
         if (!lx.plugins_used.empty() || sym_derive_mark_) sym_support_mark_ = interner().intern("__ftl_support");
@@ -2195,6 +2195,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_own_global(const Var* v, SrcLoc loc);
     void strict_own_literal(const Var* v, bool is_const, const Expr* init, SrcLoc loc);
     void strict_own_end();
+#include "front/strict_cxx.h"
 
     // Constructs with no safe use, refused where they are parsed (strict_ban.cpp).
     bool strict_refuses(SrcLoc loc) const;

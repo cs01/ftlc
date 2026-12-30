@@ -10,6 +10,7 @@
 
 #include "front/parser_impl.h"
 #include "front/strict_own.h"
+#include "front/strict_cxx_facts.h"
 
 namespace Ftl {
 
@@ -95,10 +96,14 @@ static bool covered_by_unsafe(const Vec<Token>& t, const Vec<LexResult::StrictRe
     return false;
 }
 
+bool strict_covered(const LexResult& lx, usize from, usize at) {
+    return covered_by_unsafe(lx.tokens, lx.strict_recs, from, at, false) || unsafe_at(lx.strict_recs, at);
+}
+
 // Whether the parser's current code is checked: written by the user, not in a
 // system header, not tried speculatively, and not inside __unsafe.
 bool Parser::strict_refuses(SrcLoc loc) const {
-    return strict_rules && !soft_depth && !in_runtime() && !diag_line_in_system_header(loc.line)
+    return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && !diag_line_in_system_header(loc.line)
         && !covered_by_unsafe(toks_, lx_.strict_recs, user_start_, pos_, true);
 }
 
@@ -124,6 +129,23 @@ static constexpr StringView no_rule[] = {
 };
 
 // The declaration an attribute stands in may say __unsafe after it.
+// Attributes Safe C++ checks itself, or that promise nothing about memory. It refuses any other one, and __unsafe allows it.
+static constexpr StringView cxx_rule[] = {
+    "Owner", "Pointer", "lifetime", "lifetimes", "lifetime_params", "lifetimebound", "lifetime_capture_by", "lifetime_capture_by_this",
+    "reinitializes", "unsafe_buffer_usage", "trusted_interface", "safe_cxx_effect", "thread_access", "noreturn", "_Noreturn",
+    "no_unique_address", "require_constant_initialization", "constinit", "annotate", "annotate_type", "unused", "maybe_unused", "used", "retain", "deprecated",
+    "unavailable", "availability", "format", "analyzer_noreturn", "nodiscard", "warn_unused_result", "alloc_size", "ownership_returns",
+    "ownership_takes", "ownership_holds", "noescape", "capability", "lockable", "scoped_lockable", "guarded_by", "pt_guarded_by",
+    "acquire_capability", "acquire_shared_capability", "release_capability", "release_shared_capability", "release_generic_capability",
+    "try_acquire_capability", "try_acquire_shared_capability", "requires_capability", "requires_shared_capability",
+    "exclusive_locks_required", "shared_locks_required", "exclusive_lock_function", "shared_lock_function", "unlock_function",
+    "exclusive_trylock_function", "shared_trylock_function", "locks_excluded", "acquired_before", "acquired_after", "cleanup", "aligned", "packed", "visibility",
+    "always_inline", "noinline", "cold", "hot", "gnu_inline", "flatten", "minsize", "nothrow", "nodebug", "enum_extensibility",
+    "flag_enum", "overloadable", "suppress", "fallthrough", "likely", "unlikely", "assume", "mode", "counted_by", "counted_by_or_null",
+    "sized_by", "sized_by_or_null", "cdecl", "error", "warning", "nonstring", "no_instrument_function", "no_profile_instrument_function",
+    "patchable_function_entry", "callback", "carries_dependency", "indeterminate", "NSObject", "type_visibility", "internal_linkage",
+};
+
 static bool unsafe_ahead(const Vec<Token>& t, usize k) {
     for (; k + 1 < t.size(); ++k) {
         Tok kd = t[k].kind;
@@ -140,6 +162,7 @@ static bool unsafe_ahead(const Vec<Token>& t, usize k) {
 
 void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next) {
     const Vec<Token>& t = lx.tokens;
+    // Safe C++ believes what a trusted header's attributes say, so they are kept too.
     const bool system = diag_line_in_system_header(t[a].line);
     for (usize k = a; k < b;) {
         usize e = k;
@@ -154,7 +177,7 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
         auto unsafe = [&] { return unsafe_ahead(t, next) || covered_by_unsafe(t, lx.strict_recs, from, w, false) || unsafe_at(lx.strict_recs, w); };
 
         // Of the library's, only what says who frees what a function makes or takes.
-        if (system && n != "malloc" && !n.starts_with("ownership_") && n != "callback") continue;
+        if (system && !strict_cxx && n != "malloc" && !n.starts_with("ownership_") && n != "callback") continue;
         // Kept for the rules on whole declarations, next to the annotations.
         LexResult::StrictRec rec;
         rec.at = u32(w), rec.kind = u8(Ann::Count), rec.used = true, rec.loc = loc;
@@ -185,7 +208,13 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
             if (!unsafe())
                 error(loc, "'{}' can switch off a check or break what the checks rely on: remove it, or annotate the declaration "
                            "'__unsafe' if you have checked it yourself", written);
-        } else if (std::ranges::contains(no_rule, n)) {
+        } else if (strict_cxx && one_of(n, {"nonnull", "pure", "const", "malloc", "leaf"})) {
+            if (!unsafe()) error(loc, "'{}' is believed by the optimizer and nothing checks it: remove it", written);
+        } else if (strict_cxx && one_of(n, {"trusted_interface", "safe_cxx_effect"})) {
+            if (!unsafe()) error(loc, "'{}' is a claim about a library and checked code may not make it: remove it", written);
+        } else if (strict_cxx && n == "lifetimes" && at + 2 < e && t[at + 2].kind != Tok::Ident && t[at + 2].kind != Tok::KwReturn) {
+            error(loc, "'lifetimes' takes 'name = parameter'");
+        } else if (strict_cxx ? !std::ranges::contains(cxx_rule, n) : std::ranges::contains(no_rule, n)) {
             if (!unsafe()) error(loc, "--strict has no rules for the attribute '{}': remove it", written);
         } else if (n == "aligned") {
             usize s = decl_start(t, from, w);

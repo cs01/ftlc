@@ -1,0 +1,568 @@
+// MIT License, see LICENSE
+// --strict on C++ input: what is refused by how it is written, and the reading
+// of attributes and annotations into the tables of strict_cxx_facts.h. Both
+// work on the tokens, so a template is covered once, instantiated or not.
+
+#include "front/strict_ann.h"
+#include "front/strict_cxx_facts.h"
+
+namespace Ftl {
+
+thread_local CxxUnit cxx_unit;
+
+static bool cxx_one_of(StringView s, InitList<StringView> l) { return std::ranges::contains(l, s); }
+
+// Whether a token can end an operand, so that '&', '*' or '^' after it is binary.
+static bool cxx_ends_operand(const Token& t) {
+    switch (t.kind) {
+        case Tok::Ident: return !cxx_one_of(interner().name(t.sym), {"co_return", "co_yield", "co_await", "throw", "and", "or", "not"});
+        case Tok::IntLit: case Tok::FloatLit: case Tok::CharLit: case Tok::StrLit: case Tok::RParen: case Tok::RBrack: case Tok::RBrace:
+        case Tok::Gt: case Tok::PlusPlus: case Tok::MinusMinus: return true;
+        default: return t.kind >= Tok::KwInt && t.kind != Tok::KwReturn && t.kind != Tok::KwCase && t.kind != Tok::KwElse
+            && t.kind != Tok::KwDo && t.kind < Tok::EmbedLit;
+    }
+}
+
+struct CxxTokens {
+    LexResult& lx;
+    const Vec<Token>& t;
+    usize from;
+    UnorderedMap<usize, u32> fn_of_name; // name token -> index into cxx_unit.fns
+
+    bool is(usize i, StringView s) const { return i < t.size() && t[i].kind == Tok::Ident && interner().name(t[i].sym) == s; }
+    Tok kind(usize i) const { return i < t.size() ? t[i].kind : Tok::Eof; }
+    bool class_key(usize i) const { return kind(i) == Tok::KwStruct || kind(i) == Tok::KwClass || is(i, "union"); }
+
+    usize close(usize open) const {
+        usize k = open;
+        for (int d = 0; k < t.size(); ++k)
+            if ((d += nesting(t[k].kind)) == 0) break;
+        return min(k, t.size() - 1);
+    }
+    usize open(usize close) const {
+        usize k = close;
+        for (int d = 0; k > from; --k)
+            if ((d += nesting(t[k].kind)) == 0) break;
+        return k;
+    }
+    // Past the '<...>' that starts at i, or i when it is not one.
+    usize past_angles(usize i) const {
+        if (kind(i) != Tok::Lt) return i;
+        for (int d = 0, n = 0; i < t.size(); ++i, ++n) {
+            if (opens(t[i].kind)) {
+                i = close(i);
+                continue;
+            }
+            if (t[i].kind == Tok::Semi || t[i].kind == Tok::LBrace) return i;
+            if ((d += angle_nesting(t[i].kind)) <= 0) return i + 1;
+        }
+        return i;
+    }
+
+    struct Name {
+        usize at = 0;
+        char what = 0; // 'c' class, 'f' function, 'v' variable, 0 not found
+    };
+    // The name the declaration starting at i declares.
+    Name declared(usize i) const {
+        usize last = 0;
+        for (; i < t.size(); ++i) {
+            if (is(i, "template")  || kind(i) == Tok::KwTemplate) {
+                i = past_angles(i + 1) - 1;
+                continue;
+            }
+            if (cxx_one_of(t[i].kind == Tok::Ident ? interner().name(t[i].sym) : "", {"alignas", "decltype", "explicit", "requires"})
+                && kind(i + 1) == Tok::LParen) {
+                i = close(i + 1);
+                continue;
+            }
+            if (class_key(i) || t[i].kind == Tok::KwEnum) {
+                usize k = i + 1;
+                while (is(k, "alignas") || class_key(k)) k = is(k, "alignas") ? close(k + 1) + 1 : k + 1;
+                usize n = k;
+                while (kind(n) == Tok::Ident && kind(n + 1) == Tok::ColonColon) n += 2;
+                usize after = past_angles(n + 1);
+                while (kind(after) == Tok::ColonColon && kind(after + 1) == Tok::Ident) n = after + 1, after = past_angles(n + 1);
+                if (Tok a = kind(is(after, "final") ? after + 1 : after); kind(n) == Tok::Ident && (a == Tok::LBrace || a == Tok::Colon || a == Tok::Semi))
+                    return {n, 'c'};
+                last = n, i = max(after, i + 1) - 1;
+                continue;
+            }
+            if (t[i].kind == Tok::Ident && t[i].sym == S_operator) return {i, 'f'};
+            if (t[i].kind == Tok::Ident) {
+                if (kind(i + 1) == Tok::LParen) return {i, 'f'};
+                last = i;
+                if (usize a = past_angles(i + 1); a != i + 1) {
+                    if (kind(a) == Tok::LParen) return {i, 'f'};
+                    i = a - 1;
+                }
+                continue;
+            }
+            if (Tok k = t[i].kind; k == Tok::Semi || k == Tok::Assign || k == Tok::LBrace || k == Tok::RBrace || k == Tok::Comma
+                || k == Tok::RParen || k == Tok::Colon || k == Tok::LParen)
+                break;
+        }
+        return {last, last ? 'v' : '\0'};
+    }
+
+    usize params_open(usize name) const {
+        usize p = name + 1;
+        if (t[name].kind == Tok::Ident && t[name].sym == S_operator) {
+            if (kind(p) == Tok::LParen && kind(p + 1) == Tok::RParen) p += 2;
+            while (p < t.size() && t[p].kind != Tok::LParen) ++p;
+        }
+        return past_angles(p);
+    }
+    // The top-level pieces of a parameter list.
+    template <class F>
+    void each_param(usize open, usize close, F f) const {
+        usize b = open + 1;
+        int i = 0;
+        for (usize k = b; k <= close; ++k) {
+            if (k < close && t[k].kind == Tok::Lt && k && t[k - 1].kind == Tok::Ident) {
+                usize a = past_angles(k);
+                k = (a <= close && a > k ? a : k + 1) - 1;
+                continue;
+            }
+            if (k < close && opens(t[k].kind)) {
+                k = this->close(k);
+                continue;
+            }
+            if (k == close || t[k].kind == Tok::Comma) {
+                if (k > b) f(i++, b, k);
+                b = k + 1;
+            }
+        }
+    }
+    CxxFnFacts& fn(usize name) {
+        auto [it, made] = fn_of_name.try_emplace(name, u32(cxx_unit.fns.size()));
+        if (!made) return cxx_unit.fns[it->second];
+        CxxFnFacts& f = cxx_unit.fns.emplace_back();
+        cxx_unit.fn_at[CxxUnit::key(t[name].loc())] = it->second;
+        // A function whose result is a reference is placed at the '&'.
+        usize amp = name;
+        while (amp > from + 2 && t[amp - 1].kind == Tok::ColonColon && t[amp - 2].kind == Tok::Ident) amp -= 2;
+        while (amp > from + 1 && (t[amp - 1].kind == Tok::Amp || t[amp - 1].kind == Tok::AmpAmp || t[amp - 1].kind == Tok::Star))
+            cxx_unit.fn_at[CxxUnit::key(t[--amp].loc())] = it->second;
+        usize o = params_open(name);
+        if (kind(o) != Tok::LParen) return f;
+        usize c = close(o);
+        each_param(o, c, [&](int, usize b, usize e) {
+            u32 n = 0;
+            SrcLoc at = t[b].loc();
+            for (usize k = b; k < e && t[k].kind != Tok::Assign; ++k)
+                if (t[k].kind == Tok::Ident && k > b) n = t[k].sym, at = t[k].loc();
+            f.params.push_back(n);
+            f.param_locs.push_back(at);
+        });
+        // A member function's place is the token its declarator stops at.
+        for (usize k = c + 1; k < t.size() && k < c + 24; ++k) {
+            cxx_unit.fn_at.try_emplace(CxxUnit::key(t[k].loc()), it->second);
+            if (Tok q = t[k].kind; q == Tok::LBrace || q == Tok::Semi || q == Tok::Assign || q == Tok::Colon) break;
+        }
+        return f;
+    }
+    // The function whose parameter list i is in and which parameter, or -1.
+    int param_at(usize i, usize* name) const {
+        int commas = 0, angles = 0;
+        for (usize k = i; k > from;) {
+            --k;
+            if (closes(t[k].kind)) {
+                k = open(k);
+                continue;
+            }
+            if (t[k].kind == Tok::Gt) ++angles;
+            if (t[k].kind == Tok::Lt && angles) --angles;
+            if (t[k].kind == Tok::Comma && !angles) ++commas;
+            if (t[k].kind == Tok::Semi || t[k].kind == Tok::LBrace || t[k].kind == Tok::LBrack) return -1;
+            if (t[k].kind != Tok::LParen) continue;
+            usize n = k - 1;
+            if (t[n].kind == Tok::Gt) return -1;
+            if (n > from && t[n].kind == Tok::RParen && n > 2 && t[n - 2].kind == Tok::Ident && t[n - 2].sym == S_operator) n -= 2;
+            else
+                for (usize b = 1; b < 3 && n > from; ++b)
+                    if (t[n - b].kind == Tok::Ident && t[n - b].sym == S_operator) n -= b;
+            if (t[n].kind != Tok::Ident && t[n].kind != Tok::RBrack) return -1;
+            *name = n;
+            return commas;
+        }
+        return -1;
+    }
+
+    // ---- What one attribute says
+
+    static StringView attr_name(const LexResult::StrictRec& r) {
+        if (r.args.empty() || r.args[0].kind != Tok::Ident) return "";
+        StringView n = interner().name(r.args[0].sym);
+        return n.size() > 4 && n.starts_with("__") && n.ends_with("__") ? n.substr(2, n.size() - 4) : n;
+    }
+    static u32 word(const Token& x) { return x.kind == Tok::Ident ? x.sym : x.kind == Tok::KwReturn ? interner().intern("return") : 0; }
+
+    void attach(const LexResult::StrictRec& r, const String& cls, bool code) {
+        const usize at = r.at;
+        const Ann a = Ann(r.kind);
+        const StringView n = a == Ann::Count ? attr_name(r) : StringView();
+        const bool marks = a == Ann::Count || a == Ann::Unsafe;
+        if (a == Ann::Pre) {
+            usize b = at;
+            while (b > from && !(t[b - 1].kind == Tok::Semi || t[b - 1].kind == Tok::RBrace || t[b - 1].kind == Tok::LBrace)) --b;
+            Name d = declared(b);
+            if (d.what != 'f') return;
+            fn(d.at).pre = true;
+            if (kind(b) != Tok::KwExtern && !diag_line_in_system_header(t[b].line)) error(r.loc, "nothing proves a '_Pre' for C++: check the condition in the body, or take a type that cannot break it");
+            return;
+        }
+        // On a class: between its key and its name.
+        if (marks && at > from && (class_key(at - 1) || (a == Ann::Unsafe && class_key(at)))) {
+            Name c = declared(class_key(at) ? at : at - 1);
+            if (!c.at) return;
+            CxxClassFacts& f = cxx_unit.classes[(cls.empty() ? cls : cls + "::") + String(interner().name(t[c.at].sym))];
+            if (a == Ann::Unsafe) f.unsafe = true;
+            if (n == "Owner") f.owner = true;
+            if (n == "Pointer") f.view = true;
+            if (n == "trusted_interface") f.trusted = true;
+            if (n == "lifetime_params")
+                for (usize k = 1; k < r.args.size(); ++k)
+                    if (u32 w = word(r.args[k])) f.lifetimes.push_back(w);
+            return;
+        }
+        usize name = 0;
+        if (int p = param_at(at, &name); p >= 0) {
+            if (code && t[name].kind != Tok::RBrack && a == Ann::Count) return;
+            CxxFnFacts& f = fn(name);
+            if (a == Ann::Nullable) f.nullable_params |= u64{2} << min(p, 62);
+            if (n == "lifetimebound") f.bound |= u64{2} << min(p, 62);
+            if (n == "lifetime_capture_by_this") f.stores.push_back({p, u32(S_this)});
+            if (n == "lifetime_capture_by")
+                for (usize k = 1; k < r.args.size(); ++k)
+                    if (u32 w = word(r.args[k])) f.stores.push_back({p, w});
+            return;
+        }
+        if (n == "lifetimebound") {
+            usize k = at;
+            while (k > from && t[k - 1].kind != Tok::RParen && t[k - 1].kind != Tok::Semi && t[k - 1].kind != Tok::RBrace) --k;
+            if (k <= from || t[k - 1].kind != Tok::RParen) return;
+            usize o = open(k - 1);
+            for (usize b = 1; b < 4 && o > from + b; ++b)
+                if (t[o - b].kind == Tok::Ident && (b == 1 || t[o - b].sym == S_operator)) return void(fn(o - b).bound |= 1);
+            return;
+        }
+        Name d = declared(at);
+        if (!d.at) return;
+        if (a == Ann::Nullable || a == Ann::Nonnull) {
+            if (d.what == 'f' && !code) (a == Ann::Nullable ? fn(d.at).nullable : fn(d.at).nonnull) = true;
+            else if (a == Ann::Nullable && !cls.empty() && !code) cxx_unit.classes[cls].nullable_fields.insert(t[d.at].sym);
+            else if (a == Ann::Nullable) cxx_unit.nullable_vars.insert(CxxUnit::key(t[d.at].loc()));
+            return;
+        }
+        if (n == "lifetime" && r.args.size() > 2) {
+            if (!cls.empty() && d.what == 'v') cxx_unit.classes[cls].field_lifetime[t[d.at].sym] = word(r.args[2]);
+            return;
+        }
+        if (d.what != 'f' || code || !marks) return;
+        CxxFnFacts& f = fn(d.at);
+        if (a == Ann::Unsafe) f.unsafe = true;
+        if (n == "unsafe_buffer_usage") f.buffer = true;
+        if (n == "trusted_interface") f.trusted = true;
+        // [[clang::suppress("safe-cxx")]] is what __unsafe means, in a header that has no macro for it.
+        if (n == "suppress" && r.args.size() > 2 && r.args[2].kind == Tok::StrLit && lx.strings[usize(r.args[2].ival)] == "safe-cxx") f.unsafe = true;
+        if (n == "reinitializes") f.reinit = true;
+        if (n == "safe_cxx_effect" && r.args.size() > 2) {
+            StringView e = interner().name(word(r.args[2]));
+            f.effect = e == "reads" ? CxxEffect::Reads : e == "invalidates" ? CxxEffect::Invalidates : CxxEffect::Keeps;
+        }
+        if (n == "lifetimes")
+            for (usize k = 2; k + 2 < r.args.size(); ++k)
+                if (r.args[k + 1].kind == Tok::Assign) f.binds.push_back({word(r.args[k]), word(r.args[k + 2])});
+    }
+
+    // ---- Scopes
+
+    struct Scope {
+        char kind; // 'n' namespace, 'c' class, 'x' anything else
+        String path;
+    };
+    bool customizable(StringView n) const {
+        return cxx_one_of(n, {"hash", "formatter", "tuple_size", "tuple_element", "common_type", "basic_common_reference",
+                              "is_error_code_enum", "is_error_condition_enum"});
+    }
+    Scope scope(usize stmt, usize brace, const Scope& in) const {
+        String at = in.path.empty() ? String() : in.path + "::";
+        if (kind(stmt) == Tok::KwNamespace || (is(stmt, "inline") && kind(stmt + 1) == Tok::KwNamespace)
+            || (kind(stmt) == Tok::KwInline && kind(stmt + 1) == Tok::KwNamespace)) {
+            const bool inl = kind(stmt) != Tok::KwNamespace;
+            String p = in.path;
+            for (usize k = stmt; k < brace; ++k)
+                if (t[k].kind == Tok::Ident && !is(k, "inline") && !(inl && is(k, "__1"))) p += (p.empty() ? "" : "::") + String(interner().name(t[k].sym));
+            return {'n', cxx_plain_name(p)};
+        }
+        if (kind(stmt) == Tok::KwExtern && kind(stmt + 1) == Tok::StrLit && brace == stmt + 2) return {'n', in.path};
+        if (Name d = declared(stmt); d.what == 'c' && d.at < brace) return {'c', at + String(interner().name(t[d.at].sym))};
+        return {'x', in.path};
+    }
+    bool posing(const Scope& s) const {
+        if (s.kind != 'n' || s.path.empty()) return false;
+        if (s.path == "std" || s.path.starts_with("std::")) return true;
+        for (StringView r = s.path; !r.empty();) {
+            usize e = r.find("::");
+            if (cxx_reserved(r.substr(0, e))) return true;
+            r = e == StringView::npos ? StringView() : r.substr(e + 2);
+        }
+        return false;
+    }
+
+    void facts() {
+        Vec<Scope> in{{'n', {}}};
+        usize stmt = from, r = 0;
+        while (r < lx.strict_recs.size() && lx.strict_recs[r].at < from) ++r;
+        int parens = 0;
+        for (usize i = from; i < t.size(); ++i) {
+            for (; r < lx.strict_recs.size() && lx.strict_recs[r].at == i; ++r) {
+                bool code = in.back().kind == 'x';
+                if (lx.strict_recs[r].kind == u8(Ann::Unsafe)) {
+                    usize e = i;
+                    while (e + 1 < t.size() && t[e].kind != Tok::Semi && t[e].kind != Tok::LBrace) e = opens(t[e].kind) ? close(e) + 1 : e + 1;
+                    if (t[e].kind == Tok::LBrace) e = close(e);
+                    // An __unsafe class's functions are checked one by one.
+                    if (!class_key(i) && !(i > from && class_key(i - 1))) cxx_unit.unsafe.push_back({CxxUnit::key(t[i].loc()), CxxUnit::key(t[e].loc())});
+                }
+                attach(lx.strict_recs[r], in.back().kind == 'n' || in.back().kind == 'c' ? in.back().path : String(), code);
+            }
+            const Tok k = t[i].kind;
+            if (i == stmt && k != Tok::KwNamespace && !is(i, "inline") && k != Tok::RBrace && k != Tok::Semi && posing(in.back())
+                && !diag_line_in_system_header(t[i].line) && !(k == Tok::KwExtern && kind(i + 1) == Tok::StrLit))
+                if (Name d = declared(i); d.at && !customizable(interner().name(t[d.at].sym)))
+                    error(t[d.at].loc(), in.back().path.starts_with("std") ? "a declaration in namespace std would be trusted as the library's own: "
+                                                                            "declare it in a namespace of your own"
+                                                                          : "names starting with __ or _ and a capital are the library's, and calls into "
+                                                                            "them are trusted: give the namespace another name");
+            if (i == stmt && k == Tok::KwTemplate && !diag_line_in_system_header(t[i].line))
+                if (Name d = declared(i); d.what == 'c' && d.at > 2 && t[d.at - 1].kind == Tok::ColonColon && kind(d.at + 1) == Tok::Lt) {
+                    usize b = d.at;
+                    while (b > 1 && t[b - 1].kind == Tok::ColonColon && t[b - 2].kind == Tok::Ident) b -= 2;
+                    if (cxx_plain_name(String(interner().name(t[b].sym))) == "std" && !customizable(interner().name(t[d.at].sym)))
+                        error(t[d.at].loc(), "a specialization of a library class would be trusted as the library's own: write a class of your own");
+                }
+            if (k == Tok::LParen || k == Tok::LBrack) ++parens;
+            if ((k == Tok::RParen || k == Tok::RBrack) && parens) --parens;
+            if (k == Tok::LBrace) {
+                in.push_back(scope(stmt, i, in.back()));
+                if (const String& c = in.back().path; in.back().kind == 'c' && c.ends_with("::promise_type")) cxx_unit.coroutine_types.insert(c.substr(0, c.size() - 14));
+                if (const String& c = in.back().path; in.back().kind == 'c' && c.starts_with("std::") && diag_line_in_system_header(t[i].line)) cxx_unit.own_std.insert(c.substr(5));
+                stmt = i + 1;
+            } else if (k == Tok::RBrace) {
+                if (in.size() > 1) in.pop_back();
+                stmt = i + 1;
+            } else if (k == Tok::Semi && !parens) stmt = i + 1;
+            else if (k == Tok::Colon && in.back().kind == 'c' && i > stmt && (is(i - 1, "public") || is(i - 1, "private") || is(i - 1, "protected")))
+                stmt = i + 1;
+        }
+    }
+
+    // ---- Constructs refused wherever they stand
+
+    static const char* word_banned(StringView n) {
+        static constexpr struct { StringView name; const char* text; } table[] = {
+            {"goto", "'goto' is not checked: use a loop with break or continue, or return"},
+            {"_Generic", "'_Generic' is not checked: use overloads or 'if constexpr'"},
+            {"__builtin_choose_expr", "'__builtin_choose_expr' is not checked: use 'if constexpr'"},
+            {"typeid", "'typeid' is not checked: use a virtual function"},
+            {"__builtin_offsetof", "'offsetof' is not checked: name the member"},
+            {"offsetof", "'offsetof' is not checked: name the member"},
+            {"__array_rank", "this trait is not checked: use std::rank"},
+            {"__array_extent", "this trait is not checked: use std::extent"},
+            {"__is_lvalue_expr", "this trait is not checked: remove it"},
+            {"__is_rvalue_expr", "this trait is not checked: remove it"},
+            {"__builtin_LINE", "a source location builtin is not checked: use std::source_location"},
+            {"__builtin_COLUMN", "a source location builtin is not checked: use std::source_location"},
+            {"__builtin_FILE", "a source location builtin is not checked: use std::source_location"},
+            {"__builtin_FUNCTION", "a source location builtin is not checked: use std::source_location"},
+            {"__builtin_shufflevector", "vector builtins are not checked: use std::array"},
+            {"__builtin_convertvector", "vector builtins are not checked: use std::array"},
+            {"__builtin_va_arg", "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"},
+            {"va_arg", "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"},
+            {"reinterpret_cast", "'reinterpret_cast' reads memory as a type it does not hold: use std::bit_cast on values"},
+            {"const_cast", "'const_cast' lets code write an object others hold as const: pass a non-const reference instead"},
+            {"new", "a pointer from 'new' could be freed twice or used after it is freed: use std::make_unique, or a container"},
+            {"delete", "'delete' could free an object twice or while it is in use: keep it in a std::unique_ptr"},
+            {"union", "nothing records which member of a union is live: use std::variant"},
+        };
+        for (auto& [name, text] : table)
+            if (n == name) return text;
+        if (n.starts_with("__atomic_") || n.starts_with("__c11_atomic_") || n.starts_with("__sync_"))
+            return "atomic builtins are not checked: use std::atomic";
+        return nullptr;
+    }
+
+    // True when the '{' at i holds statements, not an initializer list.
+    bool has_statement(usize i) const {
+        for (usize k = i + 1, e = close(i); k < e; ++k) {
+            if (t[k].kind == Tok::Semi) return true;
+            if (opens(t[k].kind)) k = close(k);
+        }
+        return false;
+    }
+
+    void bans() {
+        auto covered = [&](usize i) { return strict_covered(lx, from, i); };
+        u32 line = 0;
+        bool system = false;
+        UnorderedMap<u32, const char*> words;
+        for (usize i = from; i < t.size(); ++i) {
+            if (t[i].line != line) line = t[i].line, system = diag_line_in_system_header(line);
+            if (system) continue;
+            auto refuse = [&](usize at, const char* text) {
+                if (!covered(at)) error(t[at].loc(), text);
+            };
+            const Tok k = t[i].kind, p = i > from ? t[i - 1].kind : Tok::Semi, n = kind(i + 1);
+            const bool starts = i == from || !cxx_ends_operand(t[i - 1]);
+            // These run nothing.
+            if (n == Tok::LParen && (k == Tok::KwSizeof || k == Tok::KwNoexcept || is(i, "decltype") || is(i, "alignof"))) {
+                usize e = close(i + 1);
+                bool body = false;
+                for (usize j = i + 2; j < e; ++j) body |= t[j].kind == Tok::LBrace;
+                if (!body) i = e;
+                continue;
+            }
+            if (k == Tok::Ident && t[i].sym == S_requires) {
+                usize b = n == Tok::LParen ? close(i + 1) + 1 : i + 1;
+                if (kind(b) == Tok::LBrace) i = close(b);
+                continue;
+            }
+            if (k == Tok::Ident) {
+                auto [it, made] = words.try_emplace(t[i].sym, nullptr);
+                if (made) it->second = word_banned(interner().name(t[i].sym));
+                if (const char* text = it->second) {
+                    const bool op = i > from && t[i - 1].kind == Tok::Ident && t[i - 1].sym == S_operator;
+                    if (op) refuse(i, "an allocation function of our own is trusted for memory it may not have: remove it");
+                    else if (p != Tok::Dot && p != Tok::Arrow && p != Tok::ColonColon
+                             && !(t[i].sym == S_delete && p == Tok::Assign) && !(t[i].sym == S_union && n == Tok::Semi))
+                        refuse(i, text);
+                }
+                // A label.
+                if (n == Tok::Colon && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::Colon)
+                    && !cxx_one_of(interner().name(t[i].sym), {"public", "private", "protected", "default"}))
+                    refuse(i, "a label is not checked: use a loop with break or continue, or return");
+                if (t[i].sym == S_mutable && p != Tok::RParen)
+                    refuse(i, "code that shares the object as const could see a 'mutable' field change: make the method non-const, or use std::atomic");
+                if (t[i].sym == S_catch && n == Tok::LParen) {
+                    usize e = close(i + 1);
+                    bool cst = false, ref = false;
+                    for (usize j = i + 2; j < e; ++j) cst |= t[j].kind == Tok::KwConst, ref |= t[j].kind == Tok::Amp;
+                    if (ref && !cst) refuse(i + 2, "the exception may still be held elsewhere: catch it by const reference");
+                }
+                if (cxx_plain_name(String(interner().name(t[i].sym))) == "std" && n == Tok::ColonColon && p != Tok::ColonColon) library_name(i, refuse);
+            }
+            if (k == Tok::LParen && n == Tok::LBrace && (starts || p == Tok::RParen) && has_statement(i + 1))
+                refuse(i, "a statement expression is not checked: use a lambda called in place");
+            if (k == Tok::Question && n == Tok::Colon) refuse(i, "'?:' without a middle operand is not checked: write 'a ? a : b'");
+            if (k == Tok::Caret && starts && (n == Tok::LBrace || n == Tok::LParen)) refuse(i, "a block is not checked: use a lambda");
+            if (k == Tok::Caret && n == Tok::Caret) refuse(i, "reflection is not checked: remove it"), ++i;
+            if (k == Tok::AmpAmp && n == Tok::Ident && (starts && p != Tok::LParen && p != Tok::Comma && (p < Tok::KwInt || p == Tok::KwReturn)))
+                refuse(i, "the address of a label is not checked: use a switch");
+            if (k == Tok::Ellipsis && n == Tok::LBrack && p == Tok::Ident && kind(i + 2) != Tok::LBrack)
+                refuse(i, "indexing a pack is not checked: use std::get on a tuple");
+            if (k == Tok::RParen && n == Tok::LBrace) {
+                usize o = this->open(i);
+                if (const Tok b = o > from ? t[o - 1].kind : Tok::Semi; b == Tok::KwReturn || b == Tok::Assign)
+                    if (kind(o + 1) != Tok::RParen && kind(o + 1) != Tok::LBrace) refuse(o, "a compound literal is not checked: use a braced temporary, T{...}");
+            }
+            if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
+                refuse(i, "a designator into a member that is already set replaces part of it: initialize each member once");
+            if (k == Tok::KwGoto) refuse(i, word_banned("goto"));
+            if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, "an expansion statement is not checked: use a loop or a fold");
+        }
+    }
+
+    // std::ranges::f(...) is an object whose operator() runs, so the call itself names nothing.
+    template <class R>
+    void library_name(usize i, R refuse) {
+        usize k = i + 2;
+        bool ranges = false;
+        while (kind(k) == Tok::Ident && kind(k + 1) == Tok::ColonColon) ranges |= is(k, "ranges"), k += 2;
+        if (kind(k) != Tok::Ident) return;
+        StringView n = interner().name(t[k].sym);
+        if (ranges && kind(k + 1) == Tok::LParen && !cxx_lib_function_listed(n) && !cxx_one_of(n, {"advance", "distance", "next", "prev"}))
+            refuse(i, "this library algorithm is not on the list of ones known to be safe: use a loop, or a listed algorithm");
+        // An awaited suspend_always hands nothing to anyone.
+        if (const bool awaited = i > from && is(i - 1, "co_await"); k == i + 2 && !awaited && n != "byte"
+            && ((cxx_unit.own_std.contains(String(n)) && !cxx_lib_class(n) && !cxx_lib_type_listed(n) && !cxx_lib_function_listed(n) && !customizable(n)) || cxx_one_of(n, {"coroutine_handle", "suspend_always", "suspend_never", "noop_coroutine", "move_only_function", "copyable_function"})))
+            refuse(i, "this library class is not on the list of ones known to be safe: use a listed class, or one of your own");
+        if (is(i + 2, "execution") && cxx_one_of(n, {"seq", "par", "par_unseq", "unseq"}))
+            refuse(i, "a parallel algorithm runs the callable on several threads at once: leave out the execution policy");
+    }
+};
+
+static bool cxx_sign(Tok k) {
+    return k == Tok::Plus || k == Tok::Minus || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::PlusPlus || k == Tok::MinusMinus;
+}
+
+// The part of an API notes file that says what classes and functions are. It
+// is YAML: one key to a line, nested by indentation.
+static void cxx_read_notes(const String& path) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return;
+    String text;
+    char buf[4096];
+    for (usize n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+    std::fclose(f);
+    struct Level { usize indent; String key, name; };
+    Vec<Level> in;
+    for (usize at = 0; at < text.size();) {
+        usize end = min(text.find('\n', at), text.size()), i = at;
+        while (i < end && (text[i] == ' ' || text[i] == '-')) ++i;
+        String line = text.substr(i, end - i);
+        const usize indent = i - at, colon = line.find(':');
+        at = end + 1;
+        if (line.empty() || line[0] == '#' || colon == String::npos) continue;
+        String key = line.substr(0, colon), value = colon + 2 < line.size() ? line.substr(colon + 2) : String();
+        while (!in.empty() && in.back().indent + (key == "Name") > indent) in.pop_back();
+        if (value.empty()) {
+            if (!in.empty() && in.back().indent == indent) in.back().key = key;
+            else in.push_back({indent, key, {}});
+            continue;
+        }
+        if (key == "Name") {
+            if (indent) in.push_back({indent, {}, value});
+            continue;
+        }
+        String full;
+        bool cls = false;
+        for (usize k = 0; k < in.size(); ++k)
+            if (!in[k].name.empty()) full += (full.empty() ? "" : "::") + in[k].name, cls = k && in[k - 1].key == "Tags";
+        if (full.starts_with("std::") || full.empty()) continue;
+        if (cls) cxx_unit.classes[full].noted = true;
+        if (key == "SafeCXXEffect") cxx_unit.noted[full].effect = value == "invalidates" ? CxxEffect::Invalidates : value == "reads" ? CxxEffect::Reads : CxxEffect::Unknown;
+        else if (cls && key == "SafeCXXKind") cxx_unit.classes[full].owner |= value == "owner", cxx_unit.classes[full].view |= value == "view";
+        else if (key == "TrustedInterface" && value == "true") (cls ? cxx_unit.classes[full].trusted : cxx_unit.noted[full].trusted) = true;
+        else if (cls && key == "ThreadAccess") cxx_unit.classes[full].shareable |= value == "shareable";
+    }
+}
+
+void strict_cxx_facts(LexResult& lx, usize from) {
+    cxx_unit = {};
+    for (usize i = from; i < lx.tokens.size(); ++i) {
+        const u64 k = CxxUnit::key(lx.tokens[i].loc());
+        cxx_unit.sites.insert(k);
+        if (lx.tokens[i].kind == Tok::Ident) cxx_unit.names[k] = lx.tokens[i].sym;
+        if (cxx_sign(lx.tokens[i].kind)) cxx_unit.signs.insert(k);
+    }
+    if (strict_apinotes) {
+        UnorderedSet<String> dirs;
+        const char* last = nullptr;
+        for (usize i = from; i < lx.tokens.size(); ++i) {
+            const char* f;
+            u32 l;
+            map_line(lx.tokens[i].line, &f, &l, false);
+            if (f == last) continue;
+            last = f;
+            const String dir = String(f).substr(0, String(f).rfind('/') + 1);
+            if (dirs.insert(dir).second) cxx_read_notes(dir + "APINotes.apinotes");
+        }
+    }
+    CxxTokens{lx, lx.tokens, from, {}}.facts();
+}
+
+void strict_cxx_tokens(LexResult& lx, usize from) { CxxTokens{lx, lx.tokens, from, {}}.bans(); }
+
+}

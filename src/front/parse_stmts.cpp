@@ -288,7 +288,7 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     }
     expect(Tok::RParen);
     expect(Tok::Semi);
-    if (strict_rules && !strict_asm(tmpl, outs, ins, clobbers, labels, loc)) return mk_stmt(StmtKind::Empty, loc);
+    if ((strict_rules || strict_cxx) && !strict_asm(tmpl, outs, ins, clobbers, labels, loc)) return mk_stmt(StmtKind::Empty, loc);
     for (Operand& o : ins)
         for (usize b; (b = o.con.find('[')) != String::npos;) {
             usize e = o.con.find(']', b), k = 0;
@@ -1116,6 +1116,7 @@ Stmt* Parser::naked_body(Func* f) {
         expect(Tok::Semi);
         text += "\n";
     }
+    if (strict_cxx && diag_error_events()) return block_of({}, loc);
     if constexpr (!target_is_x64) fatal(loc, "naked functions for target {} are not supported by FTLC yet",
                                         target_name());
     String out;

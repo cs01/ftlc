@@ -1,0 +1,93 @@
+// MIT License, see LICENSE
+#pragma once
+// --strict on C++ input: what the declarations say (their attributes and
+// annotations) and what is known of the standard library.
+
+#include "front/lexer.h"
+#include "front/ast.h"
+
+namespace Ftl {
+
+// What one member function does to the object it is called on.
+enum class CxxEffect : u8 {
+    Unknown,
+    Allowed,     // may change the object unless it is const
+    Reads,       // hands out or reads elements, changes nothing
+    Keeps,       // adds elements, destroys and moves none
+    Invalidates, // ends every borrow into the object
+    Banned,
+};
+
+struct CxxFnFacts {
+    bool unsafe = false, nullable = false, nonnull = false, buffer = false, trusted = false, reinit = false;
+    bool pre = false; // a _Pre, which nothing proves for C++
+    CxxEffect effect = CxxEffect::Unknown;
+    u64 bound = 0;              // [[clang::lifetimebound]]: bit 0 is 'this', bit i + 1 parameter i
+    u64 nullable_params = 0;    // bit i + 1: parameter i is _Nullable
+    Vec<Pair<u32, u32>> binds;  // [[clang::lifetimes(name = parameter)]], as symbols
+    Vec<Pair<int, u32>> stores; // parameter i, [[clang::lifetime_capture_by(name)]]; S_this for ..._by_this
+    Vec<u32> params;            // the parameters' names
+    Vec<SrcLoc> param_locs;
+};
+
+struct CxxClassFacts {
+    bool owner = false, view = false, unsafe = false, trusted = false, shareable = false, noted = false;
+    Vec<u32> lifetimes; // [[clang::lifetime_params(...)]]
+    UnorderedMap<u32, u32> field_lifetime;
+    UnorderedSet<u32> nullable_fields;
+};
+
+struct CxxUnit {
+    Vec<CxxFnFacts> fns;
+    UnorderedMap<u64, u32> fn_at; // into fns, by the place of the name and of the token after the declarator
+    // Where the unit's own tokens stand. The built-in library's code is expanded into
+    // function bodies, and its lines are counted from 1 like the unit's.
+    UnorderedSet<u64> sites;    // the unit's own token positions: built-in library code can have the same line and column
+    UnorderedMap<u64, u32> names; // the word at each
+    UnorderedSet<u64> signs; // of + and -, written in the unit
+    // Uses of a class as a range, checked once its begin() and end() are parsed.
+    struct Range {
+        SrcLoc at;
+        const StructDef* sd;
+        bool loop;
+    };
+    Vec<Range> ranges;
+    Vec<Pair<SrcLoc, const Func*>> unseen; // calls whose result is judged by type unless the function's body is checked
+    UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
+    UnorderedSet<String> coroutine_types; // classes with a promise_type
+    UnorderedSet<String> own_std; // the classes the unit's own standard headers declare
+    StringMap<CxxFnFacts> noted; // by qualified name, from API notes
+    StringMap<CxxClassFacts> classes;  // by qualified name, see cxx_plain_name
+    Vec<Pair<u64, u64>> unsafe;        // from key to key, what __unsafe covers
+    bool in_unsafe(SrcLoc l) const {
+        return std::ranges::any_of(unsafe, [&](auto& r) { return r.first <= key(l) && key(l) <= r.second; });
+    }
+    UnorderedSet<u64> nullable_vars;   // by the place of the name
+    const CxxFnFacts* fn(SrcLoc l) const {
+        auto it = fn_at.find(key(l));
+        return it == fn_at.end() ? nullptr : &fns[it->second];
+    }
+    static u64 key(SrcLoc l) { return u64{l.line} << 32 | l.col; }
+};
+extern thread_local CxxUnit cxx_unit;
+
+struct CxxLibClass {
+    char kind = '?'; // o owns what it holds, n holds a borrow, v a view, w a view of what never changes, ? nothing known
+    UnorderedMap<u32, CxxEffect> members;
+};
+const CxxLibClass* cxx_lib_class(StringView name);
+bool cxx_lib_type_listed(StringView name);
+bool cxx_lib_function_listed(StringView name);
+inline bool cxx_reserved(StringView n) { return n.starts_with("__") || (n.size() > 1 && n[0] == '_' && n[1] >= 'A' && n[1] <= 'Z'); }
+
+// A qualified name with the unit's own library back under its real name and inline namespaces left out.
+String cxx_plain_name(String s);
+
+// Whether tokens[at] is inside __unsafe (strict_ban.cpp).
+bool strict_covered(const LexResult& lx, usize from, usize at);
+
+// Constructs that are refused by how they are written.
+void strict_cxx_tokens(LexResult& lx, usize from);
+void strict_cxx_facts(LexResult& lx, usize from);
+
+}

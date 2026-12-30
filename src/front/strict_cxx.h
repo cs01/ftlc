@@ -1,0 +1,16 @@
+// MIT License, see LICENSE
+// --strict on C++ input: the part of Parser declared for Safe C++'s rules
+// (included inside the class by parser_impl.h).
+
+    // Methods nothing calls are checked too.
+    bool strict_cxx_unused();
+    void strict_cxx_function(Func* f, Stmt* body);
+    void strict_cxx_dump(const Func* f, const Stmt* body) const;
+    friend struct CxxTypes;
+    friend struct CxxFlow;
+    friend struct CxxRules;
+    void strict_cxx_globals();
+    void strict_cxx_moved(const Expr* v);
+    void strict_cxx_address(const Expr* e, usize amp);
+    void strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc);
+    void strict_cxx_binary(ExprKind op, const Expr* l, const Expr* r, SrcLoc loc);

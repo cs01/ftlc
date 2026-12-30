@@ -942,6 +942,7 @@ Options parse_args(int argc, char** argv) {
             if (!o.strict) Ftl::diag_set_error_limit(0);
             o.strict = true, o.strict_dump |= a == "--strict-dump";
         }
+        else if (a == "-fapinotes") Ftl::strict_apinotes = true;
         else if (a.starts_with("--strict-bounds=")) {
             const String mode = a.substr(16);
             if (mode != "proven" && mode != "runtime") option_error("'%s': expected 'proven' or 'runtime'", a.c_str());
@@ -3170,9 +3171,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     x87_long_double = opt.x87_long_double == Options::Tri::Default ? Ftl::target_long_double == Ftl::LongDouble::X87
                                                                     : opt.x87_long_double == Options::Tri::On;
     Ftl::c_before_c23 = opt.c_before_c23;
-    Ftl::strict_safe = opt.strict, Ftl::strict_dump = opt.strict_dump;
+    Ftl::strict_cxx = opt.strict && cxx;
+    Ftl::strict_safe = opt.strict && !cxx, Ftl::strict_dump = opt.strict_dump;
     Ftl::strict_check_only = opt.strict && opt.syntax_only;
-    Ftl::strict_rules = opt.strict && !opt.strict_dump;
+    Ftl::strict_rules = opt.strict && !opt.strict_dump && !cxx;
     Ftl::strict_bounds_runtime = opt.strict_bounds_runtime;
     Ftl::strict_ownership = opt.strict_own;
     Ftl::c_stdc_version = opt.c_stdc_version;

@@ -1580,7 +1580,9 @@ Expr* Parser::unary_full() {
             usize sv_amp = amp_pos_;
             amp_pos_ = pos_;
             Expr* a = unary();
+            const usize amp = amp_pos_ - 1;
             amp_pos_ = sv_amp;
+            if (strict_cxx) strict_cxx_address(a, amp);
             return finish_unary(Tok::Amp, a, {loc});
         }
         case Tok::KwNoexcept:
@@ -2566,6 +2568,7 @@ Expr* Parser::finish_subscript(Vec<Expr*>& ops, SrcLoc loc) {
 }
 
 Expr* Parser::finish_subscript(Expr* e, Expr* i, SrcLoc loc) {
+    if (strict_cxx) strict_cxx_index(e, i, loc);
     if (view_on_) [[unlikely]]
         if (Type* t = unref(e->ty);
             t->is_owning())
@@ -5016,7 +5019,10 @@ Expr* Parser::primary_full() {
         no_gt_ = sv_gt;
         expect(Tok::RParen);
         Expr* r = finish_named_cast(name, ty, v, loc);
-        if (ty->kind == TypeKind::Ref && ty->rref && ty->base->kind != TypeKind::Func) r->xvalue = true;
+        if (ty->kind == TypeKind::Ref && ty->rref && ty->base->kind != TypeKind::Func) {
+            r->xvalue = true;
+            if (strict_cxx) strict_cxx_moved(v);
+        }
         return r;
     }
     next();

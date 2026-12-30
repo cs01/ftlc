@@ -7712,6 +7712,8 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
     Func* sv_dtor_fn = exchange(dtor_fn_, f->method == S_dtor && !synthesized ? f : nullptr);
     if (f->attrs & FnAttr::Naked) fatal(f->loc, "naked member functions are not supported by FTLC yet");
     if (!synthesized) outer->list().push_back(function_block(fn_depth));
+    // With the member initializers, which stand before the body.
+    if (strict_cxx && !synthesized && f->is_ctor && !in_runtime()) strict_cxx_function(f, outer);
     dtor_fn_ = sv_dtor_fn;
     dtor_live_mark_ = SIZE_MAX;
     if (!self_called_.empty() && !synthesized && !f->is_ctor && !in_runtime() && soft_depth == 0) [[unlikely]]
