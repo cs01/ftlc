@@ -136,6 +136,12 @@ struct Parser::StrictScan {
         }
         for (;;) {
             if (kind() == Tok::LBrack) {
+                // 'int data[__counted_by(n)]'
+                ++pos;
+                here([&](u32 rec) {
+                    if (r.steps.empty() && (ann_bit(Ann(p.lx_.strict_recs[rec].kind)) & bounds_kinds)) r.post.push_back(rec);
+                });
+                --pos;
                 skip_group();
                 r.steps.push_back({'[', {}, {}});
             } else if (kind() == Tok::LParen) {
@@ -637,12 +643,13 @@ void Parser::strict_struct_notes(Type* st, usize from, usize to) {
     auto it = std::ranges::lower_bound(recs, u32(from), {}, &LexResult::StrictRec::at);
     for (; it != recs.end() && it->at <= to; ++it) {
         if (it->kind == u8(Ann::Count) || ann_info(Ann(it->kind)).place != AnnPlace::Rec) continue;
-        if (it->kind == u8(Ann::TaggedBy) && (!st->sd->is_union || strict_.frames.empty())) continue;
+        if (it->kind == u8(Ann::TaggedBy) && (!st->sd->is_union || (strict_.frames.empty() && (!st->sd->name || toks_[it->at - 1].kind == Tok::RBrace)))) continue;
         it->used = true;
         StrictLevel& l = strict_.structs[st->sd];
         if (l.has(Ann(it->kind))) continue;
         StrictNote* n = strict_note(u32(it - recs.begin()));
         l.add(n);
+        if (n->kind == Ann::TaggedBy && strict_.frames.empty()) continue; // see strict_field
         if (n->kind == Ann::TaggedBy) strict_.frames.back().tags.push_back({st->sd, n});
         else strict_resolve(*n);
     }
@@ -655,6 +662,16 @@ void Parser::strict_field(StructDef* sd, u32 name, Type* t) {
     v->name = name, v->ty = t;
     strict_.field_of[v] = {sd, name};
     strict_.frames.back().names.push_back({name, v});
+    // A tagged union declared by itself has its tag in each struct that has such a member.
+    if (const StrictLevel* l = t->sd && t->sd->is_union ? strict_ann(t->sd) : nullptr)
+        if (const StrictNote* n = l->get(Ann::TaggedBy)) {
+            auto& tags = strict_.frames.back().tags;
+            if (std::ranges::none_of(tags, [&](const auto& x) { return x.first == t->sd; })) {
+                auto* own = arena().make<StrictNote>();
+                own->args = n->args, own->text = n->text, own->loc = toks_[pos_ ? pos_ - 1 : 0].loc(), own->kind = n->kind;
+                tags.push_back({t->sd, own});
+            }
+        }
     strict_member(sd, name, t, d);
     if (!d) return;
     strict_use(*d);

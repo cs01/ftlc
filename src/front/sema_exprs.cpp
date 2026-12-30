@@ -269,7 +269,6 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
             check_scoped_from(args[i], ps[i]);
         if (i < ps.size() && user && (knr_fns_.empty() || !knr_fns_.contains(f->name)))
             check_implicit_conv(args[i], ps[i]);
-        else if (strict_rules && i < ps.size()) strict_convert(args[i], ps[i], args[i]->loc, false);
         if (!move_cands_.empty() && i < ps.size() && ps[i]->kind == TypeKind::Ref && !ps[i]->copy_in) [[unlikely]]
             for (usize k = move_cands_.size(); k-- > 0 && k + 8 >= move_cands_.size();)
                 if (move_cands_[k].expr == args[i]) {
@@ -2098,8 +2097,8 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (op == ExprKind::Shl || op == ExprKind::Shr) {
         if (lt->is_float() || rt->is_float()) bad_operands(op, l, r, loc);
         Type* t = promote(lt);
-        if (strict_rules && r->kind == ExprKind::Int && rt->is_integer() && u64(r->ival) >= int_width(t))
-            strict_refuse(loc, "this shift is by at least the width of the type (or by a negative count), which is undefined: use a count below the width");
+        if (strict_rules && r->kind == ExprKind::Int && rt->is_integer() && r->ival >= i64(int_width(t)))
+            strict_refuse(loc, "this shift is by at least the width of the type, which is undefined: use a count below the width");
         if (bool neg = r->ival < 0 && !rt->is_unsigned(); r->kind == ExprKind::Int && rt->is_integer()
             && (neg ? warn_on(Warn::ShiftCountNegative)
                     : u64(r->ival) >= int_width(t) && warn_on(Warn::ShiftCountOverflow))
@@ -2694,7 +2693,8 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         fatal(r->loc, "invalid conversion from '{}' to '{}'", Types::display(r->ty), Types::display(l->ty));
     if (l->ty->is_enum) check_enum_conv(r, l->ty);
     else if (r->ty->is_enum && l->ty->is_arith()) check_scoped_from(r, l->ty);
-    check_implicit_conv(r, l->ty);
+    // A temporary is the compiler's own: the value was checked where it came from.
+    if (!strict_rules || lv->kind != ExprKind::Var || !lv->var->is_temp) check_implicit_conv(r, l->ty);
     return bin(ExprKind::Assign, l->ty, l, cast(r, l->ty));
 }
 

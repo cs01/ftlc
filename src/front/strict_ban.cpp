@@ -596,7 +596,7 @@ struct Parser::StrictBan {
         Vec<Pair<i64, u32>> values; // of a _When, and the member it is on
     };
     Vec<Tag> tags;
-    // An array of no length at the end of a struct, and the field that counts it (0: none does).
+    // An array of no length at the end of a struct, and the field that counts it (0: none does, ~0: an expression does).
     struct Flexible {
         u32 array = 0, count = 0;
     };
@@ -870,14 +870,10 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
     }
     if (t->kind == TypeKind::Array && t->count == Type::unknown_count) {
         u32 count = 0;
-        auto counted_by = [&](const Vec<Expr*>& by) {
-            const Expr* e = by.empty() ? nullptr : by[0];
-            while (e && e->kind == ExprKind::Cast) e = e->a;
-            count = e && e->kind == ExprKind::Var ? e->var->name : ~0u;
-        };
         for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull})
             for (const StrictLevel* l : {d ? &d->type.array : nullptr, d && !d->type.levels.empty() ? &d->type.levels[0] : nullptr})
-                if (const StrictNote* n = l ? l->get(a) : nullptr) counted_by(n->exprs);
+                if (const StrictNote* n = l ? l->get(a) : nullptr)
+                    count = n->args.size() == 1 && n->args[0].kind == Tok::Ident ? n->args[0].sym : ~0u;
         for (const LexResult::StrictRec& r : lx_.strict_recs)
             if (r.at + 8 > pos_ && r.at <= pos_ + 1 && r.args.size() > 2 && r.args[0].kind == Tok::Ident
                 && plain(interner().name(r.args[0].sym)) == "counted_by" && r.args[2].kind == Tok::Ident)
@@ -1000,9 +996,10 @@ void Parser::strict_reads(const Type* t, Vec<const void*>& out) const {
         if (!contains(out, k)) out.push_back(k);
     };
     if (t->kind == TypeKind::Struct && t->sd) {
-        usize before = out.size();
-        for (const Field& f : t->sd->fields) strict_reads(f.ty, out);
-        if (out.size() > before && !t->sd->is_union) add(t->sd);
+        Vec<const void*> fields;
+        for (const Field& f : t->sd->fields) strict_reads(f.ty, fields);
+        for (const void* k : fields) add(k);
+        if (!fields.empty() && !t->sd->is_union) add(t->sd);
         return;
     }
     if (t->is_integer() && t->size == 1 && t->kind != TypeKind::Bool) return;
@@ -1435,12 +1432,21 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         if (strict_refuses(l)) error(l, "{}", text);
     };
     const String name(n);
+    // For the program's own functions this runs where the arguments are converted.
+    for (usize i = 0; f->runtime && i < args.size() && i < f->ty->params.size(); ++i)
+        strict_convert(args[i], f->ty->params[i], args[i]->loc.line ? args[i]->loc : loc, false);
     if (f->ty->noproto && !args.empty())
         return refuse(nullptr, "'" + name + "' is declared without its parameters, so nothing checks these arguments: declare it with a prototype");
     if (one_of(n, {"wprintf", "fwprintf", "swprintf", "vwprintf", "vfwprintf", "vswprintf", "wscanf", "fwscanf", "swscanf", "vwscanf",
                    "vfwscanf", "vswscanf"}))
         return refuse(nullptr, "nothing checks the format of '" + name + "' against its arguments: format into chars with the narrow function");
 
+    if (one_of(n, {"free", "realloc", "reallocf"}) && !args.empty()) {
+        const Expr* p = args[0];
+        while (p->kind == ExprKind::Cast && p->a->ty->is_ptr()) p = p->a;
+        if (p->kind == ExprKind::AddrOf || p->ty->kind == TypeKind::Array || string_literal_type(p))
+            return refuse(args[0], "'" + name + "' is given the address of a variable, which the allocator didn't make: free only what it returned");
+    }
     const auto& ps = f->ty->params;
     auto holds = [&](const Expr* e) -> Type* {
         Type* t = original_pointee(e);
@@ -1643,7 +1649,7 @@ void Parser::strict_init(const Type* ty, const Expr* list) {
         if (fs[i].name == flex->second.array) given = true, elements = i64(as[i]->kind == ExprKind::InitList ? as[i]->args().size() : 1);
         else if (fs[i].name == flex->second.count) known = constant_int(as[i], &count);
     }
-    if (!known || (!given && !flex->second.count) || (elements == count && flex->second.count) || !strict_refuses(list->loc)) return;
+    if (!known || flex->second.count == ~0u || (!given && !flex->second.count) || (elements == count && flex->second.count) || !strict_refuses(list->loc)) return;
     if (!strict_ban().lists.insert(list).second) return;
     if (!flex->second.count)
         error(list->loc, "this fills '{}', whose length no field holds, so no access to it could be checked: add '__counted_by(field)' to it",
@@ -2024,6 +2030,14 @@ struct Parser::StrictBody {
     // One member's bytes read as another's: if the member read holds pointers, that makes one up.
     void member(const Expr* e) {
         const StructDef* u = e->a->ty->is_struct() ? e->a->ty->sd : nullptr;
+        if (u)
+            if (const StrictLevel* l = p.strict_ann(u); l && l->has(Ann::Private)) {
+                String field;
+                for (const Field& x : u->fields)
+                    if (x.offset == u32(e->ival) && x.ty == Types::unqual(e->ty)) field = String(interner().name(x.name));
+                error(e->loc, "'{}' is a field of '{}', which is '_Private', so it is used only inside '__unsafe', by the functions that keep "
+                              "its promises: call one of them", field, String(interner().name(u->name)));
+            }
         if (!u || p.strict_plain(e->ty, true)) return;
         const Field* m = nullptr;
         for (const Field& x : u->fields)
@@ -2180,7 +2194,10 @@ void Parser::strict_ban_function(Func* f, Stmt* body) {
     b.run(body);
     strict_promise_body(f, body);
     const Type* r = f->ty->base;
-    if (r->kind != TypeKind::Void && name_of(f) != "main" && falls_through(body) && pos_)
+    if ((f->attrs & FnAttr::NoReturn) && falls_through(body) && pos_)
+        error(toks_[pos_ - 1].loc(), "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
+                                     "function that never returns, such as 'abort', on every path", String(name_of(f)));
+    else if (r->kind != TypeKind::Void && name_of(f) != "main" && falls_through(body) && pos_)
         error(toks_[pos_ - 1].loc(), "'{}' can reach its end without returning a value, and its caller would read whatever was there: return a "
                                      "value on every path", String(name_of(f)));
 }
