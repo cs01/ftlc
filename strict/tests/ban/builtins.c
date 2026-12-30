@@ -61,3 +61,4 @@ void g1(void) { __builtin_exit(1); } // refused
 int g2(int n) { return __builtin_add_overflow_p(n, 1, 0); } // refused
 int g3(int c) { return __builtin_isdigit(c); } // refused
 int g4(int c) { return __builtin_abs(c) + __builtin_popcount(3) + __builtin_ffs(c); }
+unsigned g5(unsigned c) { return __builtin_stdc_leading_zeros(c); }

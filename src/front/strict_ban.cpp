@@ -2009,7 +2009,7 @@ static bool strict_not_in_clang(StringView b) {
     static constexpr StringView others[] = {"add_overflow_p", "sub_overflow_p", "mul_overflow_p", "apply", "apply_args", "return", "assoc_barrier",
         "cexpi", "cexpif", "cexpil", "clrsbg", "ffsg", "parityg", "has_attribute", "isinff", "isinfl", "shuffle", "speculation_safe_value", "syscall",
         "va_arg_pack", "va_arg_pack_len"};
-    return Libc::find(b) ? !contains(library, b) : contains(others, b) || b.starts_with("stdc_");
+    return Libc::find(b) ? !contains(library, b) : contains(others, b);
 }
 
 void Parser::strict_builtins() {
