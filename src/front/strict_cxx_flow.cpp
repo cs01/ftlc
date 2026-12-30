@@ -1850,6 +1850,8 @@ struct CxxFlow {
     u8 fill(const CxxPlace& x, const CxxClass* k) {
         if (auto it = st.fill.find(x); it != st.fill.end()) return it->second;
         const CxxClass* in = nullptr;
+        // An earlier call of the lambda may have emptied what it captured.
+        if (captured_whole(x) && smart(k)) return Assumed;
         if (const Field* f = field_of(x, &in)) {
             if (in->facts && in->facts->nullable_fields.contains(f->name)) return Maybe;
             // The library makes empty ones without being asked, and nothing records which.
@@ -2052,6 +2054,11 @@ struct CxxFlow {
         const auto member = [&](usize k) { return k > 0 && t[k].kind == Tok::Ident && std::ranges::contains(named, t[k].sym) && (t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow); };
         return member(i) || member(i + 1) || member(i + 2);
     }
+    // Whether the function may leave members of v empty: a constructor, an assignment or a '&&' method, of its own object and of one of the same class.
+    bool takes_apart(const Var* v) const {
+        return fn->cls && ty.cls(CxxTypes::pointee(v->ty)) && CxxTypes::pointee(v->ty)->sd == fn->cls->sd
+            && (fn->is_ctor || fn->ref_qual == 2 || cxx_bare_name(interner().name(fn->name)).ends_with("operator="));
+    }
     void take_from(const Type* pt, const CxxLoans& from, SrcLoc at, const Expr* source) {
         const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
         if (!smart(k) || pt->kind != TypeKind::Ref || !pt->rref || pt->copy_in) return;
@@ -2074,9 +2081,9 @@ struct CxxFlow {
                 took_element = true, report(at, 216, "this moves an element out of what still holds it, which leaves an empty pointer there: take it with "
                            "std::exchange(x, std::make_unique<T>(...)), or hold std::optional elements");
             else if (x.from_caller() && x.path.size() > 1 && x.root->ty->kind == TypeKind::Ref && x.root->ty->rref && relied_field(x)
-                     && !(fn->cls && CxxTypes::pointee(x.root->ty)->sd == fn->cls->sd && (fn->is_ctor || cxx_bare_name(interner().name(fn->name)).ends_with("operator="))))
+                     && !(takes_apart(x.root) && fn->ref_qual != 2))
                 report(at, 216, "moving out of a member leaves it empty, and the caller's object can still be used: take the member by value");
-            else if (relied_on(x, &what) && !(fn->is_ctor || fn->ref_qual == 2 || cxx_bare_name(interner().name(fn->name)).ends_with("operator=")))
+            else if (relied_on(x, &what) && !takes_apart(x.root))
                 report(at, 216, "moving out of " + what + " leaves it empty, and code that uses it does not check: take it with "
                                                       "std::exchange(p, std::make_unique<T>(...)), or declare it _Nullable");
             else st.fill[x] = Empty;

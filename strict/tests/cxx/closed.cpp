@@ -47,3 +47,13 @@ struct Any { std::any a; };
 struct Above : Any {};
 void f3() { Above a; std::jthread t([a] { (void)a.a.has_value(); }); } // refused
 void f4() { std::string a; std::jthread t([a] { take(a); }); } // accepted
+// A constructor, an assignment and a '&&' method may leave their own object's members empty, and nobody else's pointers.
+struct Pack { std::unique_ptr<int> o = std::make_unique<int>(1); };
+struct G1 { explicit G1(std::unique_ptr<int> &o) { Held h{std::move(o)}; } }; // refused
+struct G2 { explicit G2(Pack &p) { auto q = std::move(p.o); } }; // refused
+struct G3 { void f(Pack &p) && { auto q = std::move(p.o); } }; // refused
+struct G4 { std::unique_ptr<int> o; G4(G4 &&x) : o(std::move(x.o)) {} std::unique_ptr<int> take() && { return std::move(o); } }; // accepted
+// What a lambda captured may have been emptied by an earlier call of it.
+int h1() { auto run = [o = std::make_unique<int>(1)]() mutable { Held h{std::move(o)}; return *h.f; }; return run() + run(); } // refused
+void h2() { auto run = [o = std::make_unique<int>(1)]() mutable { return std::move(o); }; auto a = run(); } // refused
+int h3() { auto run = [o = std::make_unique<int>(1)] { return *o; }; return run(); } // accepted
