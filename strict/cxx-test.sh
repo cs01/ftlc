@@ -11,6 +11,8 @@ for f in strict/tests/cxx/*.cpp; do
   want=$(grep -n "// refused" "$f" | cut -d: -f1 | sort)
   out=$(build/ftlc -std=c++20 -ferror-limit=0 --strict -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1)
   rc=$?
+  # An ordinary mistake in a case would pass for a refusal.
+  build/ftlc -std=c++20 -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" >/dev/null 2>&1 || { echo "$f: does not compile without --strict"; bad=1; }
   # A crash would otherwise look like a file with nothing to refuse.
   [ $rc -le 1 ] || { echo "$f: the compiler died with $rc"; bad=1; }
   got=$(echo "$out" | grep -o "^[^ ]*$(basename "$f"):[0-9]*:[0-9]*: error" | sed "s/.*\.cpp:\([0-9]*\):.*/\1/" | sort -u)

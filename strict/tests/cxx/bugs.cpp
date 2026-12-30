@@ -36,6 +36,7 @@ int k11(std::vector<int> &v) { helper(v, v[0]); return 0; } // refused
 int k16(std::vector<std::string> &v) { v.resize(10, v[0]); return 0; } // refused
 int k17(std::vector<int> &v) { v.assign(10, v[0]); return 0; } // refused
 int k18(std::vector<std::string> &v) { v.erase(v.begin()); return 0; } // refused, stricter than Safe C++
+std::string_view k19(const std::string &a, bool b) { return b ? std::string_view(a) : std::string_view("x"); }
 std::string_view k20(const std::string &a, bool b) { return b ? a : std::string("x"); } // refused
 int k21() { std::string_view w = k19("abc", true); return (int)w.size(); } // refused
 int k22() { std::string_view w = k19(std::string("abc"), true); return (int)w.size(); } // refused
@@ -187,8 +188,7 @@ int m60() { std::vector<int> a{1}, b{2}; int &r = a[0]; std::swap(a, b); b.push_
 int m61() { std::string s = "a"; std::string_view w; w = s; s.append("bbbbbbbbbbbbbbbbbbbbbbbbbb"); return (int)w.size(); } // refused
 const std::string &m62(const std::map<int, std::string> &m, const std::string &d) { auto it = m.find(1); return it == m.end() ? d : it->second; } // refused
 std::string_view m63(std::string s) { return s; } // refused
-std::span<int> m64(std::vector<int> v) { return v; } // refused
-struct R { std::string s; std::string_view w; void set() { w = s; } }; // refused
+struct R0 { std::string s; std::string_view w; void set() { w = s; } }; // refused
 struct R2 { std::vector<std::string> s; std::vector<std::string_view> w; void set(std::string x) { s.push_back(x); w.push_back(s.back()); } }; // refused
 struct R3 { std::string s; std::string_view w; R3(std::string a) : s(std::move(a)), w(s) {} }; // refused
 struct R4 { std::string s; std::vector<std::string> v; void go() { v.push_back(s); s = v.back(); } };

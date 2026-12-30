@@ -183,7 +183,8 @@
         if (!*any && library_pointer(e)) *any = true;
         return nullptr;
     }
-    void iterator_read(const Expr* position, SrcLoc at, bool index = false) {
+    // An operator is given the iterator itself, which may be a reference to one, as a structured binding is.
+    void iterator_read(const Expr* position, SrcLoc at, bool index = false, bool itself = false) {
         const Expr* e = strip(position);
         // *v.data(), which is v[0] without its check.
         if (!index && position->kind == ExprKind::Cast)
@@ -191,6 +192,7 @@
         bool any = false, moved = index;
         if (e->kind == ExprKind::Add) moved = !(e->b->kind == ExprKind::Int && !e->b->ival), e = strip(e->a);
         const Var* v = iterator_in(e, &any);
+        if (!any && itself && e->kind == ExprKind::Var && library_iterator(e->var->ty)) any = true, v = var_of(e);
         if (!any || (v && loop_temps.contains(v))) return;
         const Type* t = CxxTypes::pointee(v ? v->ty : e->ty);
         if (const CxxClass* k = ty.cls(t); k && k->view && !k->name.contains("contig_iter") && !k->name.ends_with("reverse_iterator"))
@@ -508,6 +510,12 @@
 
     CxxValue runtime_call(const Expr* e, StringView name) {
         CxxValue r;
+        // Nothing after a throw runs, and a handler starts from what holds here.
+        if (name == "__ftl_throw_point") {
+            for (CxxState* t : tries) t->join(st);
+            st.dead = true;
+            return r;
+        }
         const Vec<Expr*>& args = e->args();
         const StringView rule = cxx_runtime_effects(name.substr(0, name.find('<')));
         if (rule.empty()) {

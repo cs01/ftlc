@@ -153,6 +153,9 @@ struct CxxRules {
         const CxxCallee& c = ty.callee(f, e);
         // Helpers of the built-in library: the flow walk has a rule for each, or refuses it.
         if (!f->cls && !c.std && interner().name(f->name).starts_with("__ftl_")) return;
+        if (const Field* x = made_inside(e, f, c); x && (c.member == "__ctor_array_fwd" || ty.built_in_call(f)))
+            return report(e->loc, "this makes an object whose pointer '" + String(interner().name(x->name)) + "' is empty, and code that uses it does not check: give '" + String(interner().name(x->name)) + "' a value where it is declared, or declare it _Nullable");
+        if (c.member == "__ctor_array_fwd") return;
         if (c.member == "await_resume" && f->cls && written_here(f->cls)) return report(e->loc, "an awaiter of your own can resume the coroutine twice or never: await a task");
         if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->args().back()->loc, "this could point into the coroutine's own frame: yield a value");
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
@@ -213,7 +216,7 @@ struct CxxRules {
                 if (cxx_one_of(c.member, {"make_exception_ptr", "throw_with_nested"}) && ty.borrows(pt))
                     return report(e->loc, "the exception can outlive what this points to: put a value in it");
                 const Type* own = f->ty->params[i]->kind == TypeKind::Ref ? CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) : CxxTypes::bare(f->ty->params[i]);
-                if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && !literal(e->args()[i])
+                if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && !literal(e->args()[i]) && !own_position(e->args()[i])
                     && !cxx_one_of(c.member, {"forward", "move", "size", "ssize", "make_unique", "make_shared"}))
                     return report(e->args()[i]->loc, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
             }
@@ -244,6 +247,53 @@ struct CxxRules {
         for (const Field& x : fn->cls->sd->fields)
             if ((x.ty->kind == TypeKind::Ref || x.ty->kind == TypeKind::Ptr) && !x.ty->copy_in && interner().name(x.name) != "this" && ty.borrows(x.ty->base) && !(ty.cls(x.ty->base) && ty.cls(x.ty->base)->closure))
                 return report(fn->loc, "a lambda that captures a view, reference or iterator by reference could make it point at something shorter-lived: capture it by value");
+    }
+    // begin() and end() of a built-in array or span, which the flow walk checks as a pair.
+    bool own_position(const Expr* e) {
+        e = strip(e);
+        if (e->kind != ExprKind::Call || !e->fn || !ty.built_in_call(e->fn)) return false;
+        const CxxCallee& c = ty.callee(e->fn, e);
+        return c.std && c.method && cxx_one_of(c.member, {"begin", "cbegin", "end", "cend"});
+    }
+    // The smart pointer that an object of this class has empty when no constructor written for it runs.
+    const Field* left_empty(const Type* t, int depth = 0) {
+        t = CxxTypes::pointee(t);
+        const CxxClass* k = ty.cls(t);
+        if (!k || k->std || k->closure || depth > 6 || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return nullptr;
+        for (const Field& x : t->sd->fields) {
+            if (k->facts && k->facts->nullable_fields.contains(x.name)) continue;
+            const CxxClass* q = ty.cls(x.ty);
+            const bool smart = q && (q->name == "std::unique_ptr" || q->name == "std::shared_ptr");
+            usize at = x.init_pos;
+            if (at && (p.toks_[at].kind == Tok::Assign || p.toks_[at].kind == Tok::LBrace)) ++at;
+            const bool given = x.init ? !strip(x.init)->ty->nullp : at && p.toks_[at].kind != Tok::KwNullptr && p.toks_[at].kind != Tok::RBrace;
+            if (smart && !given) return &x;
+            if (!smart && !given)
+                if (const Field* in = left_empty(x.ty, depth + 1)) return in;
+        }
+        return nullptr;
+    }
+    // Library calls that make an element without being given one: the constructor runs in the library's code, which is not checked.
+    const Field* made_inside(const Expr* e, const Func* f, const CxxCallee& c) {
+        const usize self = usize(max(c.sret, 0));
+        const Type* made = nullptr;
+        if (c.member == "__ctor_array_fwd" && !f->ty->params.empty()) return left_empty(f->ty->params[0]);
+        if (!c.std) return nullptr;
+        if (!c.method && cxx_one_of(c.member, {"make_unique", "make_shared", "make_optional"})) made = CxxTypes::element_of(CxxTypes::pointee(c.sret >= 0 ? f->ty->params[0] : f->ty->base));
+        else if (c.method && cxx_one_of(c.member, {"resize", "emplace", "emplace_back", "emplace_front", "try_emplace", "operator[]"}) && !cxx_one_of(c.cls, {"std::span", "std::array"})) {
+            // The value type comes last, after a map's key.
+            const StructDef* sd = c.on ? c.on : CxxTypes::bare(f->cls)->sd;
+            const Field* x = nullptr;
+            for (const Type* t : f->ty->params)
+                if (left_empty(t) && t != f->ty->params[self]) return nullptr;
+            CxxTypes::each_bound(sd, [&](const Type* t) { x = x ? x : left_empty(t); });
+            if (c.member == "operator[]" && !c.cls.ends_with("map")) return nullptr;
+            return x;
+        }
+        if (!made) return nullptr;
+        for (usize i = self; i < f->ty->params.size(); ++i)
+            if (CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) == CxxTypes::bare(made)) return nullptr;
+        return left_empty(made);
     }
     // Where the front end puts a thrown object.
     void thrown(const Expr* e) {
