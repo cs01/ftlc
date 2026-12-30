@@ -654,10 +654,13 @@ if (lax.length) {
   lax = lax.filter((i, k) => (safeAll[i] = s[k], ourAll[i] = f[k], s[k].length && !f[k].length));
 }
 // Refused by mistake: with libc++ in C++20, 'p != nullptr' is not seen as a test of a smart pointer that was empty, and 'if (p)' is.
-// So is a std::unique_ptr given its value in braces and returned, and reading a number through dynamic_pointer_cast in a local class.
+// So is a smart pointer given its value in braces and returned, and reading a number through dynamic_pointer_cast in a local class.
+// The global is a constant here: this library's std::unique_ptr is constexpr in C++20 too. The last is a class used before it is instantiated.
 const mistakes: [RegExp, RegExp][] = [
   [/!= nullptr/, /SCX0216/],
-  [/unique_ptr<\w+> o\{std::make_unique.*return o;/, /returning a value that may be null/],
+  [/(unique|shared)_ptr<\w+> o\{std::make_.*return o;/, /returning a value that may be null/],
+  [/^const int z = \[\]/, /SCX0199/],
+  [/struct B \{/, /CXXUnresolvedConstructExpr/],
   [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],
 ];
 const mistaken = lax.filter((i) => mistakes.some(([code, says]) => code.test(all[i]) && safeAll[i].every((e) => says.test(e))));

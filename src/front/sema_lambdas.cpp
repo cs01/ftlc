@@ -147,7 +147,7 @@ Expr* Parser::captured_ref(Var* v, usize level, SrcLoc loc) {
         closure_field(L, v->name, ft, fc, vol && !by_ref);
         L->caps.push_back({v, u32(L->cls->sd->fields.size() - 1), by_ref, init, {}});
         cap = &L->caps.back();
-        if (strict_cxx) strict_cxx_captures_[L->cls->sd].push_back({v, ft, by_ref, init_cap || v->bf()});
+        if (strict_cxx) strict_cxx_captures_[L->cls->sd].push_back({v, ft, by_ref, strict_cxx_renamed(v)});
         if (in_contract() && contract_->fn == L->fn && !init_cap) cap->contract = loc;
     } else if (cap->contract.line && !(in_contract() && contract_->fn == L->fn)) {
         cap->contract = {};
@@ -854,7 +854,7 @@ Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcL
         if (live_.size() > cap_mark) add_elem_cleanup(src, cap_mark);
         init = comma(init, capture_init(m, src, by_ref, loc));
         prev = by_ref ? nullptr : m;
-        if (strict_cxx) strict_cxx_captures_[st->sd].push_back({v, ft, by_ref, v->bf() || any_of(L->init_exprs, [v](const auto& x) { return x.first == v; })});
+        if (strict_cxx) strict_cxx_captures_[st->sd].push_back({v, ft, by_ref, any_of(L->init_exprs, [v](const auto& x) { return x.first == v; }) || strict_cxx_renamed(v)});
         g->caps.push_back({name, u32(st->sd->fields.size() - 1), by_ref, v});
     }
     live_.resize(cap_mark);
@@ -1401,6 +1401,7 @@ void Parser::lambda_body(GenericLambda* g, Type* cls, Func* f, Vec<Var*>& params
     }
     pos_ = g->body_pos;
     outer->list().push_back(function_block(depth()));
+    if (strict_cxx && !in_runtime()) strict_cxx_function(f, outer);
     coro_self_copy_ = nullptr;
     f->body = outer;
     if (f->ty->base == auto_ret_) f->ty->base = void_type;

@@ -175,6 +175,7 @@ void Parser::strict_cxx_taken(const Expr* x, SrcLoc loc) {
     if (t->kind == TypeKind::Ref) t = CxxTypes::bare(t->base);
     if (t->kind == TypeKind::Ptr && !t->nullp && t->base->kind != TypeKind::Func) return cxx_error(loc, 30, "nothing in the library checks a raw pointer: a pointer has nothing to move, so copy it, or keep a reference or std::span");
     CxxTypes types{*this, {}, {}};
+    if (types.unchecked_iterator(t)) cxx_error(loc, 144, CxxTypes::no_bounds.text);
     if (types.lock(t)) cxx_error(loc, CxxTypes::lock_taken.code, CxxTypes::lock_taken.text);
 }
 
@@ -184,13 +185,14 @@ void Parser::strict_cxx_function_try(SrcLoc loc) {
 }
 
 void Parser::strict_cxx_moved(const Expr* v) {
-    // A parameter that is a copy the caller made is a reference to it; what a lambda captured is a member, or what one points to.
-    if (v->kind == ExprKind::Deref && v->a->kind == ExprKind::Var && v->a->var->ty->copy_in) v = v->a;
+    // The use of a reference is what it points to; what a lambda captured is a member, or what one points to.
+    if (v->kind == ExprKind::Deref && v->a->kind == ExprKind::Var && v->a->var->ty->kind == TypeKind::Ref) v = v->a;
     if (v->kind == ExprKind::Var || !lambdas_.empty()) cxx_unit.taken.insert(CxxUnit::key(v->loc));
 }
 
 void Parser::strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc) {
     if (!strict_refuses(loc) || unevaluated()) return;
+    if (CxxTypes::bare(i->ty)->kind == TypeKind::Ptr) std::swap(e, i); // 1[p]
     const Type* t = CxxTypes::pointee(e->ty)->kind == TypeKind::Array && e->ty->kind == TypeKind::Ref ? CxxTypes::pointee(e->ty) : CxxTypes::bare(e->ty);
     const Expr* v = e;
     while (v->kind == ExprKind::Cast || v->kind == ExprKind::AddrOf || (v->kind == ExprKind::Comma && v->b)) v = v->kind == ExprKind::Comma ? v->b : v->a;

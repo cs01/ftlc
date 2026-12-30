@@ -201,8 +201,7 @@
         if (!any && itself && e->kind == ExprKind::Var && library_iterator(e->var->ty)) any = true, v = var_of(e);
         if (!any || (v && loop_temps.contains(v))) return;
         const Type* t = CxxTypes::pointee(v ? v->ty : e->ty);
-        if (const CxxClass* k = ty.cls(t); k && k->view && !k->name.contains("contig_iter") && !k->name.ends_with("reverse_iterator"))
-            return report(at, 145, "nothing checks an iterator of this container against its end: use a range-for loop, or look the key up with contains() and at()");
+        if (ty.unchecked_iterator(t)) return report(at, CxxTypes::no_bounds);
         if (!v || moved || !st.in_range.contains(v)) report(at, 145, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
     }
     // Set while evaluating what a reference is made from: *it is then just the pointer inside the iterator, read by nobody yet.
@@ -383,7 +382,12 @@
         return a.of.size() == 1 && b.of.size() == 1 && root(a) == root(b);
     }
     void library_iterators(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize first, usize n) {
-        if (!ty.built_in_call(f) || c.member.starts_with("operator")) return;
+        if (!ty.built_in_call(f)) return;
+        // They may be compared and assigned.
+        if (!c.ctor && !c.dtor && !cxx_one_of(c.member, {"operator==", "operator!=", "operator="}))
+            for (usize i = self; i < n; ++i)
+                if (bool any = false; ty.unchecked_iterator(f->ty->params[i]) && !loop_temps.contains(iterator_in(e->args()[i], &any))) return report(e->args()[i]->loc, CxxTypes::no_bounds);
+        if (c.member.starts_with("operator")) return;
         if (cxx_one_of(c.member, {"next", "prev", "advance", "distance", "make_move_iterator", "back_inserter", "front_inserter", "inserter", "move", "forward", "to_address", "addressof", "swap"}) && n - first < 3 && !(c.member == "move" && n - first > 1)) return;
         if (c.method && library_iterator(f->cls)) return; // an iterator made from another
         const auto iter = [&](usize i) {
@@ -399,8 +403,7 @@
                 return report(e->args()[i]->loc, 30, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
             const SrcLoc at = e->args()[i]->loc;
-            if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[i])); k && !k->name.contains("contig_iter") && !k->name.ends_with("reverse_iterator") && !k->name.ends_with("move_iterator"))
-                return report(at, 145, "nothing checks an iterator of this container against its end: pass the container to a std::ranges function, use a range-for loop, or erase by key");
+            if (ty.unchecked_iterator(f->ty->params[i])) return report(at, CxxTypes::no_bounds);
             const Spot x = spot(e->args()[i]);
             const bool text = c.method && !c.ctor && c.cls == "std::basic_string", position = c.method && !c.ctor && !cxx_one_of(c.member, {"assign", "append"}) && i == first;
             if (i + 1 < n && iter(i + 1) && !(position && c.member != "erase" && c.member != "replace")) {

@@ -211,6 +211,13 @@ struct CxxTypes {
     }
     // Whether this is what a std::move() or a cast to T&& names.
     static bool moved_here(const Expr* e) { return e->xvalue || ((e->kind == ExprKind::Var || e->kind == ExprKind::Member) && cxx_unit.taken.contains(CxxUnit::key(e->loc))); }
+    // An iterator of a map, set, list or deque, which does not check its own bounds.
+    bool unchecked_iterator(const Type* t) {
+        const CxxClass* k = cls(pointee(t));
+        if (!k || !k->std || !k->view || !(k->name.contains("iter") || k->name.contains("Iter"))) return false;
+        return std::ranges::none_of(InitList<StringView>{"contig_iter", "bounded_iter", "wrap_iter", "reverse_iterator", "move_iterator", "insert_iterator", "stream", "directory"}, [&](StringView n) { return k->name.contains(n); });
+    }
+    static constexpr CxxSays no_bounds = {145, "nothing checks an iterator of this container against its end: use a range-for loop or std::ranges functions, look a key up with contains() and at(), or erase by key"};
     bool lock(const Type* t) {
         const CxxClass* k = cls(pointee(t));
         return k && k->name == "std::unique_lock";
@@ -709,7 +716,7 @@ struct CxxFlow {
         if (reported_off || !cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || !reported.insert(at.line).second) return;
         cxx_error(at, code, text);
     }
-    static String name(const Var* v) { return v && v->name && !v->is_temp ? "'" + String(interner().name(v->name)) + "'" : String("a temporary"); }
+    static String name(const Var* v) { return by_capture(v) ? String("what this lambda captured") : v && v->name && !v->is_temp ? "'" + String(interner().name(v->name)) + "'" : String("a temporary"); }
 
     // ---- Borrows
 
@@ -881,7 +888,7 @@ struct CxxFlow {
             // What it held went along with it, and a reference into that is ended, not moved.
             if ((m.path.empty() || captured_whole(m)) && std::ranges::any_of(x.path, CxxPlace::any_elem)) continue;
             else if (x.within(m) || m.within(x)) {
-                report(at, 217, (by_capture(x.root) ? String("this") : name(x.root)) + " was moved from and is used again: assign it a new value first, or use the object it moved to");
+                report(at, 217, name(x.root) + " was moved from and is used again: assign it a new value first, or use the object it moved to");
                 st.moved.erase(m);
                 break;
             }
@@ -904,7 +911,7 @@ struct CxxFlow {
             case ExprKind::Int: case ExprKind::Float: case ExprKind::Str: case ExprKind::FuncRef: return r;
             case ExprKind::Var: {
                 const Var* v = var_of(e);
-                if (CxxTypes::moved_here(e) && !reported_off) moving({{{{v, {}}, e->loc}}}, e->loc);
+                if (CxxTypes::moved_here(e) && !reported_off) moving(CxxTypes::bare(v->ty)->kind == TypeKind::Ref && !copy_param(v) ? st.held[v] : CxxLoans{{{{v, {}}, e->loc}}}, e->loc);
                 if (v == ret) return r.loans = {{{{v, {}}, e->loc}}}, r;
                 if (copy_param(v)) return r.loans = {{{{v, {}}, e->loc}}}, r;
                 read({v, {}}, e->loc);
@@ -1143,7 +1150,11 @@ struct CxxFlow {
                 if (!result_writes) h.loan.writes = false;
                 if (c.std && obj && (c.member == "operator*" || c.member == "operator->" || c.member == "get") && result_writes) {
                     const CxxClass* made = ty.cls(CxxTypes::pointee(rt));
-                    if (obj->name == "std::shared_ptr" && !(made && made->facts && made->facts->shareable) && !sole_owner(e->args()[self])) h.loan.frozen = 2;
+                    if (obj->name == "std::shared_ptr" && !(made && made->facts && made->facts->shareable)) {
+                        // Nothing follows what is done through a raw pointer to it.
+                        if (c.member == "get") report(e->loc, shared_changed);
+                        else if (!sole_owner(e->args()[self])) h.loan.frozen = 2;
+                    }
                     if (obj->name == "std::unique_ptr" && is_const_object(e->args()[self])) h.loan.frozen = 1;
                 }
                 if (!ref_result) h.site = e->loc;
@@ -1340,6 +1351,9 @@ struct CxxFlow {
         given(moves_from);
         CxxLoans out = result_borrows(e, f, c, obj, direct, inner, self, first, n);
         filled(e, f, c, obj, a, direct, out, self, first, n);
+        // The library builds from what it is given to keep; for a smart pointer itself, filled() has seen to it.
+        if (c.std && !((c.ctor || c.op_assign) && (smart(obj) || fallible(obj))))
+            for (usize i = first; i < n; ++i) take_from(f->ty->params[i], direct[i], e->loc, strip(e->args()[i]));
         if (c.method && !c.ctor && !c.dtor && n > self && object_moved(e->args()[self])) moving(direct[self], e->loc);
         // A container of views takes on what is put in it.
         if (c.method && obj && obj->borrows && !c.op_assign && !c.ctor && !f->const_method && !obj->closure && n > self)
@@ -1466,7 +1480,7 @@ struct CxxFlow {
     // 'std::move(x).f()' and '*std::move(x)': the tree has x as the object.
     static bool object_moved(const Expr* e) {
         e = strip(e);
-        while (e->kind == ExprKind::AddrOf || (e->kind == ExprKind::Deref && e->a->kind == ExprKind::Var && e->a->var->ty->copy_in)) e = strip(e->a);
+        while (e->kind == ExprKind::AddrOf || (e->kind == ExprKind::Deref && e->a->kind == ExprKind::Var && e->a->var->ty->kind == TypeKind::Ref)) e = strip(e->a);
         return CxxTypes::moved_here(e);
     }
     void given(usize from) {
@@ -2079,12 +2093,13 @@ struct CxxFlow {
             cxx_once(held);
         }
     }
+    static constexpr CxxSays shared_changed = {85, "other owners of a std::shared_ptr may be reading what it holds while this changes it: use std::shared_ptr<const T>, or a single owner"};
     void frozen(const CxxLoan& l, SrcLoc at) {
         if (l.frozen == 1)
             report(at, 86, "this changes what a const std::unique_ptr holds, and code that shares the pointer as const does not expect it: make the pointer "
                        "non-const, or only read through it");
         if (l.frozen == 2)
-            report(at, 85, "other owners of a std::shared_ptr may be reading what it holds while this changes it: use std::shared_ptr<const T>, or a single owner");
+            report(at, shared_changed);
     }
 
 #include "front/strict_cxx_builtin.h"
@@ -2479,7 +2494,7 @@ struct CxxFlow {
                 if (c.field->kind == TypeKind::Ptr && !fn->const_method) return &kept_lambda;
                 continue;
             }
-            const Type *held = CxxTypes::bare(c.var->ty), *t = CxxTypes::pointee(held);
+            const Type *held = CxxTypes::bare(c.var->ty), *t = held->kind == TypeKind::Ref ? CxxTypes::bare(held->base) : held;
             if (ty.borrows(t)) return &kept_lambda;
             const bool refers = held->kind == TypeKind::Ref && !held->copy_in;
             const bool is_const = CxxTypes::is_const(t) || (c.var->cv & Var::obj_const) || (refers && (CxxTypes::is_const(held->base) || (held->pcv & 1)));
