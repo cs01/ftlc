@@ -87,6 +87,14 @@ int grow(std::vector<int> &v) {
 
 ```
 error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
+  3 │ int grow(std::vector<int> &v) {
+    │                            - given to the function here
+  4 │     int &first = v[0];
+    │                  ^
+  5 │     v.push_back(1);
+    │      - changed here
+  6 │     return first;
+    │            ----- used here
 ```
 
 Accepted, with the reference taken after the vector grows:
@@ -197,7 +205,7 @@ Measured against the error lines that Safe C's own test files expect:
 | | Expected error lines reported |
 |---|---:|
 | C | 1,233 of 1,234 (99.9%) |
-| C++ | 807 of 838 (96.3%) |
+| C++ | 808 of 838 (96.4%) |
 
 Eight more lines aren't counted, because they need macOS functions, OpenMP, Objective-C++ or a Microsoft extension.
 [out-of-scope.txt](out-of-scope.txt) lists each one.

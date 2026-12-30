@@ -124,7 +124,7 @@ cxx:SemaCXX/safe-cxx-std-support.cpp#use.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-string-read-members.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-swap-elements.cpp#use.cpp	1	8	0	0
 cxx:SemaCXX/safe-cxx-system-owner.cpp#use.cpp	1	3	0	0
-cxx:SemaCXX/safe-cxx-system-vouched.cpp#unmarked.cpp	1	6	1	0
+cxx:SemaCXX/safe-cxx-system-vouched.cpp#unmarked.cpp	1	7	0	0
 cxx:SemaCXX/safe-cxx-trusted-implicit-destructor.cpp#use.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-trusted-rule-of-five.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-type-attributes-fail-closed.cpp	1	7	0	0
