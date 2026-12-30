@@ -18,12 +18,6 @@ struct OwnT {
 };
 enum class OwnKind : u8 { None, Owned, Static, Unchecked, Empties, InPool, InPoolOf, ResetsPool };
 
-// What a C library function does with the pointers it is given.
-enum class OwnLib : u8 {
-    None, Reads, Stops, Frees, Reallocs, Callback, InsideFirst, InsideSecond, EndOut, OwnerOut, Owner, ZeroedOwner,
-    UntilNextCall, Static,
-};
-
 // One declaration of a function: each may add attributes or annotations.
 struct OwnFnDecl {
     const Func* f = nullptr;

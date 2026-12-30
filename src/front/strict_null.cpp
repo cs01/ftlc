@@ -98,20 +98,7 @@ bool null_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); 
 bool never_returns(const Func* f) {
     if (f->attrs & FnAttr::NoReturn) return true;
     StringView n = interner().name(f->name);
-    if (f->runtime && (n == "abort" || n == "exit" || n == "_exit" || n == "_Exit" || n == "quick_exit")) return true;
-    return n == "__builtin_trap" || n == "__builtin_unreachable";
-}
-
-template <usize N>
-bool one_of(StringView n, const StringView (&names)[N]) { return contains(names, n); }
-
-// C library functions that return null on failure or when nothing is found.
-// Headers seldom say so.
-bool libc_returns_null(StringView n) {
-    static constexpr StringView names[] = {
-        "malloc", "calloc",  "realloc", "aligned_alloc", "fopen",  "freopen", "tmpfile", "getenv",   "strtok",
-        "strstr", "strchr",  "strrchr", "strpbrk",       "memchr", "bsearch", "tmpnam",  "setlocale"};
-    return one_of(n, names);
+    return Libc::has(n, Libc::Ends) && (f->runtime || n.starts_with("__builtin_"));
 }
 
 }
@@ -1022,7 +1009,7 @@ struct Parser::StrictNull {
         NullValue out;
         if (!e->ty->is_ptr()) return out;
         u8 n = declared(e);
-        if (n == NonNull && !c.pointer && libc_returns_null(c.name) && !wrote_nonnull(p.strict_return(fn))) n = MayBeNull;
+        if (n == NonNull && !c.pointer && Libc::has(c.name, Libc::MayBeNull) && !wrote_nonnull(p.strict_return(fn))) n = MayBeNull;
         out.null = n == MayBeNull ? MayBeNull : NonNull;
         return out;
     }

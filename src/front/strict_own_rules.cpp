@@ -322,9 +322,6 @@ Optional<OwnCallback> OwnRules::callback(const Func* f) const {
     return OwnCallback{u32(at->cb), u32(at->cb_user), u32(at->cb_pos), !stays};
 }
 
-template <usize N>
-static bool own_in(StringView n, const StringView (&names)[N]) { return contains(names, n); }
-
 // '__builtin___memcpy_chk' and 'memcpy' are one function.
 StringView OwnRules::plain(StringView n) {
     if (n.starts_with("__builtin_")) {
@@ -334,53 +331,18 @@ StringView OwnRules::plain(StringView n) {
     if (n.ends_with("_chk")) n.remove_suffix(4);
     return n;
 }
-bool OwnRules::errno_fn(StringView n) { return n == "__error" || n == "__errno_location" || n == "___errno"; }
+bool OwnRules::errno_fn(StringView n) { return library(n) == OwnLib::Static; }
 OwnLib OwnRules::library(StringView n) {
-    n = plain(n);
-    static constexpr StringView frees[] = {"free", "fclose", "pclose", "closedir"}, calls[] = {"qsort", "signal", "atexit"},
-        second[] = {"bsearch", "localtime_r", "gmtime_r"},
-        end_out[] = {"strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof", "strtold"},
-        makes[] = {"malloc", "strdup", "strndup", "fopen", "fdopen", "popen", "opendir", "tmpfile", "realpath"},
-        first[] = {"memset", "memcpy", "memmove", "memchr", "strchr", "strrchr", "strstr", "strpbrk", "strncpy", "strcpy", "strcat",
-                   "strncat", "fgets", "getcwd", "wmemcpy", "wmemmove", "wmemset"},
-        stops[] = {"abort", "exit", "_exit", "__assert_rtn", "__assert_fail"},
-        shared[] = {"strerror", "getenv", "localtime", "gmtime", "ctime", "asctime", "readdir", "setlocale"},
-        reads[] = {
-            "printf", "fprintf", "dprintf", "snprintf", "sprintf", "puts", "fputs", "fputc", "putc", "perror", "fread", "fwrite",
-            "fflush", "fseek", "ftell", "rewind", "feof", "ferror", "clearerr", "fileno", "fgetc", "getc", "ungetc", "sscanf", "scanf",
-            "fscanf", "read", "write", "pread", "pwrite", "open", "close", "unlink", "remove", "rename", "mkdir", "rmdir", "access",
-            "stat", "fstat", "lstat", "bind", "connect", "accept", "listen", "setsockopt", "getsockopt", "send", "recv", "sendto",
-            "recvfrom", "select", "poll", "pipe", "waitpid", "system", "strcoll", "mkstemp", "getlogin_r", "ttyname_r", "ptsname_r",
-            "mblen", "mbtowc", "wctomb", "mbstowcs", "wcstombs", "fgetpos", "fsetpos", "frexp", "wmemcmp", "strlen", "strnlen",
-            "strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "strcspn", "strspn", "strlcpy", "strlcat", "bzero", "atoi",
-            "atol", "atof", "time", "clock_gettime", "setenv", "unsetenv", "gettimeofday", "mktime", "timegm", "strftime",
-            "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_mutex_trylock", "sigemptyset", "sigfillset", "sigaddset"};
-    return errno_fn(n) ? OwnLib::Static : own_in(n, frees) ? OwnLib::Frees : n == "realloc" ? OwnLib::Reallocs
-        : own_in(n, calls) ? OwnLib::Callback : own_in(n, second) ? OwnLib::InsideSecond : own_in(n, end_out) ? OwnLib::EndOut
-        : n == "asprintf" ? OwnLib::OwnerOut : own_in(n, makes) ? OwnLib::Owner : n == "calloc" ? OwnLib::ZeroedOwner
-        : own_in(n, first) ? OwnLib::InsideFirst : own_in(n, stops) ? OwnLib::Stops : own_in(n, shared) ? OwnLib::UntilNextCall
-        : own_in(n, reads) ? OwnLib::Reads : OwnLib::None;
+    const Libc::Fn* f = Libc::find(plain(n));
+    return f ? f->own : OwnLib::None;
 }
 StringView OwnRules::closer(StringView n) {
-    n = plain(n);
-    static constexpr StringView heap[] = {"malloc", "calloc", "realloc", "strdup", "strndup", "realpath"},
-        file[] = {"fopen", "fdopen", "tmpfile"};
-    return own_in(n, heap) ? "free" : own_in(n, file) ? "fclose" : n == "popen" ? "pclose" : n == "opendir" ? "closedir" : "";
+    const Libc::Fn* f = Libc::find(plain(n));
+    return f ? f->closer : StringView();
 }
 // The names a compiler knows as the C library's whatever declares them.
 bool OwnRules::compiler_knows(StringView n) {
-    if (n.starts_with("__builtin_")) return true;
-    static constexpr StringView names[] = {
-        "malloc", "calloc", "realloc", "free", "aligned_alloc", "exit", "_exit", "_Exit", "abort", "memcpy", "memmove", "memset",
-        "memcmp", "memchr", "memccpy", "mempcpy", "bcmp", "bcopy", "bzero", "strcpy", "strncpy", "strcat", "strncat", "strcmp",
-        "strncmp", "strcasecmp", "strncasecmp", "strchr", "strrchr", "strstr", "strpbrk", "strspn", "strcspn", "strtok", "strlen",
-        "strdup", "strndup", "stpcpy", "stpncpy", "strerror", "strxfrm", "strlcpy", "strlcat", "index", "rindex", "strtol",
-        "strtoll", "strtoul", "strtoull", "strtod", "strtof", "strtold", "printf", "fprintf", "sprintf", "snprintf", "vprintf",
-        "vfprintf", "vsprintf", "vsnprintf", "scanf", "fscanf", "sscanf", "vscanf", "vfscanf", "vsscanf", "fopen", "fread", "fwrite",
-        "alloca", "abs", "labs", "llabs", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint",
-        "ispunct", "isspace", "isupper", "isxdigit", "tolower", "toupper", "wcslen", "wcscmp", "wcsncmp", "wmemchr", "wmemcmp",
-        "wmemcpy", "wmemmove", "setjmp", "longjmp", "vfork", "frexp"};
-    return own_in(n, names);
+    return n.starts_with("__builtin_") || Libc::has(n, Libc::CompilerKnows);
 }
 
 OwnLib OwnRules::contract(const Func* f, u32& arg, Vec<String>& closers, String& family) const {
@@ -456,9 +418,6 @@ void OwnRules::check_declared(const OwnFnDecl& d) {
     const StringView n = name(d.f);
     const auto mine_now = [&](const OwnFnDecl& x) { return !x.system && !x.body; };
     // Such a declaration says what it likes about how much memory the function touches; the header's is right.
-    static constexpr StringView memory[] = {
-        "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy", "strlen", "strcpy", "strncpy", "strcat", "strncat", "strcmp",
-        "strncmp", "strchr", "strrchr", "strstr", "strlcpy", "strlcat"};
     if (strict_redeclared && mine_now(d) && compiler_knows(n)) {
         bool counted = false;
         const Ann counts[] = {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy};
@@ -473,7 +432,7 @@ void OwnRules::check_declared(const OwnFnDecl& d) {
         u32 line;
         map_line(d.loc.line, &file, &line, false);
         // The compiler's own safec.h restates these for C libraries that annotate nothing.
-        if ((counted || own_in(n, memory)) && !StringView(file).ends_with("strict/include/safec.h"))
+        if ((counted || Libc::has(n, Libc::HeaderDeclares)) && !StringView(file).ends_with("strict/include/safec.h"))
             error(d.loc, "'{}' is a library function: include its header, whose declaration says how much memory it touches", n);
     }
     // A types file with two parameters swapped would put each contract on the wrong one.

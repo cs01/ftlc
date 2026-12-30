@@ -740,9 +740,8 @@ void OwnFlow::call(u32 res) {
     const bool contracted = callee && r.contracted(callee);
     const bool ours = through || r.ours(callee) || contracted;
     const OwnLib lib0 = ours ? OwnLib::None : i.fn && i.fn->runtime && name.starts_with("__ftl_") ? OwnLib::Reads : OwnRules::library(name);
-    static constexpr StringView reading[] = {"strlen", "strcmp", "strncmp", "memcmp", "strchr", "strrchr", "strstr", "memchr", "strspn", "strcspn", "strpbrk"};
     const bool reads_only = callee && !r.mine(callee)
-        && (contains(reading, StringView(name)) || r.any_decl(callee, [](const OwnFnDecl& d) { return d.pure; }));
+        && (Libc::has(name, Libc::ReadsOnly) || r.any_decl(callee, [](const OwnFnDecl& d) { return d.pure; }));
     // A call may reuse the buffer an earlier one returned.
     used.clear();
     if (!reads_only) {

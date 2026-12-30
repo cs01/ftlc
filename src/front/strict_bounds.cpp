@@ -243,51 +243,12 @@ template <usize N>
 bool among(StringView n, const StringView (&names)[N]) { return contains(names, n); }
 
 bool writes_nothing(StringView n) {
-    static constexpr StringView names[] = {
-        "strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "memchr", "strchr", "strrchr",
-        "strstr", "strspn", "strcspn", "strpbrk", "malloc", "calloc", "aligned_alloc", "free", "abs", "labs", "llabs",
-        "fopen", "rename", "remove", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower",
-        "isprint", "ispunct", "isspace", "isupper", "isxdigit", "tolower", "toupper", "__error", "__errno_location",
-        "__ftl_alloc", "__ftl_free"};
     // What printf and its kin are lowered to writes only to the buffer __ftl_sink_open is given.
-    return among(n, names) || n.starts_with("__builtin_") || n.starts_with("__ftl_put_") || n.starts_with("__ftl_sink_");
-}
-bool writes_arguments(StringView n) {
-    static constexpr StringView names[] = {"fwrite", "fread", "fclose", "fflush", "fputs", "fputc", "putc", "getc", "fgetc",
-        "memcpy", "memmove", "memset", "snprintf", "strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof",
-        "printf", "fprintf", "puts", "putchar"};
-    return among(n, names);
-}
-bool takes_character(StringView n) {
-    static constexpr StringView names[] = {"isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower",
-        "isprint", "ispunct", "isspace", "isupper", "isxdigit", "tolower", "toupper"};
-    return among(n, names);
-}
-bool compares_strings(StringView n) {
-    static constexpr StringView names[] = {"strcmp", "strncmp", "strcasecmp", "strncasecmp", "strlen", "strnlen", "strchr",
-        "strrchr", "strstr", "strspn", "strcspn", "strpbrk", "strtol", "strtoul", "strtoll", "strtoull", "strtod",
-        "strtof", "atoi", "atol", "atof", "fopen", "remove", "rename", "puts", "fputs", "printf", "fprintf"};
-    return among(n, names);
+    return Libc::has(n, Libc::WritesNothing) || n.starts_with("__builtin_") || n.starts_with("__ftl_put_") || n.starts_with("__ftl_sink_");
 }
 bool stops_here(const Func* f) {
-    if (f->attrs & FnAttr::NoReturn) return true;
-    static constexpr StringView names[] = {"__builtin_trap", "__builtin_unreachable", "exit", "abort", "_Exit", "_exit"};
-    return among(interner().name(f->name), names);
+    return (f->attrs & FnAttr::NoReturn) || Libc::has(interner().name(f->name), Libc::Ends);
 }
-
-// Buffer sizes of C library functions whose headers don't say them: the
-// parameter, the one holding its size, and one that multiplies it.
-struct LibSize {
-    StringView name;
-    i8 ptr, size, times;
-};
-constexpr LibSize lib_sizes[] = {
-    {"memcpy", 0, 2, -1},   {"memcpy", 1, 2, -1},  {"memmove", 0, 2, -1}, {"memmove", 1, 2, -1}, {"memset", 0, 2, -1},
-    {"memcmp", 0, 2, -1},   {"memcmp", 1, 2, -1},  {"memchr", 0, 2, -1},  {"fread", 0, 1, 2},    {"fwrite", 0, 1, 2},
-    {"read", 1, 2, -1},     {"write", 1, 2, -1},   {"pread", 1, 2, -1},   {"pwrite", 1, 2, -1},  {"recv", 1, 2, -1},
-    {"send", 1, 2, -1},     {"recvfrom", 1, 2, -1}, {"sendto", 1, 2, -1}, {"snprintf", 0, 1, -1}, {"vsnprintf", 0, 1, -1},
-    {"fgets", 0, 1, -1},    {"strnlen", 0, 1, -1}, {"strftime", 0, 1, -1}, {"getcwd", 0, 1, -1},
-};
 
 }
 
@@ -2893,13 +2854,13 @@ struct Parser::StrictBounds {
             Site site;
             site.callee = callee;
             if (s.count) site.bytes = times(length(s.count, in), s.unit);
-            if (c.system && !(pt && !pt->levels.empty() && read(pt->levels[0], t).kind != Ptr::None))
-                for (const LibSize& z : lib_sizes)
-                    if (z.name == c.name && usize(z.ptr) == i && usize(z.size) < numbers.size()) {
+            if (const Libc::Fn* lib = c.system ? Libc::find(c.name) : nullptr; lib && !(pt && !pt->levels.empty() && read(pt->levels[0], t).kind != Ptr::None))
+                for (const Libc::Size& z : lib->sizes)
+                    if (z.ptr >= 0 && usize(z.ptr) == i && usize(z.size) < numbers.size()) {
                         s.kind = Ptr::Wide, s.count = a;
                         site.bytes = z.times >= 0 && usize(z.times) < numbers.size() ? times_known(numbers[usize(z.size)], numbers[usize(z.times)]) : numbers[usize(z.size)];
                     }
-            if (s.kind == Ptr::Unsafe && (c.name == "free" || (vals[where[i]].p.kind == Ptr::Terminated && compares_strings(c.name)))) continue;
+            if (s.kind == Ptr::Unsafe && (c.name == "free" || (vals[where[i]].p.kind == Ptr::Terminated && Libc::has(c.name, Libc::TakesStrings)))) continue;
             if (s.kind == Ptr::Unsafe && vals[where[i]].p.kind == Ptr::Terminated && !vals[where[i]].p.literal) {
                 flat(loc, "'{}' is a string, and '{}' would read it with no limit; use a function that takes a string", text(a), callee);
                 continue;
@@ -2922,7 +2883,7 @@ struct Parser::StrictBounds {
             if (s.kind == Ptr::Terminated && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) as_string(e, c, where, i, vals[where[i]].p, loc);
             give(vals[where[i]], s, t, a, loc, Argument, site);
         }
-        if (takes_character(c.name) && !numbers.empty() && proven
+        if (Libc::has(c.name, Libc::TakesCharacter) && !numbers.empty() && proven
             && !(proves(plus(lin(-1), numbers[0], -1)) && proves(plus(numbers[0], -255))))
             unproven(args[where[0]]->loc.line ? args[where[0]]->loc : e->loc,
                      "cannot prove that the argument of '{}' is EOF or the value of an unsigned char (-1 to 255); "
@@ -2945,7 +2906,7 @@ struct Parser::StrictBounds {
 
         // What it leaves behind.
         if (c.system && writes_nothing(c.name)) {
-        } else if (c.system && writes_arguments(c.name)) {
+        } else if (c.system && Libc::has(c.name, Libc::WritesArguments)) {
             for (usize i = 0; i < where.size(); ++i) {
                 const Type* t = args[where[i]]->ty;
                 if (!t->is_ptr() || to_const(t) || opaque_file(t)) continue;
@@ -3001,24 +2962,12 @@ struct Parser::StrictBounds {
     // ---- A buffer passed as a string: its terminator is looked for before the call,
     // so nothing may keep the pointer, or change the buffer, after that.
 
-    static bool keeps_string(StringView n) {
-        static constexpr StringView names[] = {"strtok", "strtok_r", "strsep", "setenv", "putenv", "setbuf", "setvbuf"};
-        return among(n, names);
-    }
-    static bool reads_string(StringView n) {
-        static constexpr StringView names[] = {"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "strcoll", "strchr",
-            "strrchr", "strstr", "strspn", "strcspn", "strpbrk", "strdup", "strndup", "strcpy", "strcat", "strlcpy", "strlcat", "puts",
-            "fputs", "printf", "fprintf", "snprintf", "sprintf", "dprintf", "vprintf", "vfprintf", "vsnprintf", "sscanf", "atoi", "atol",
-            "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull", "strtod", "strtof", "strtold", "getenv", "fopen", "freopen",
-            "remove", "rename", "access", "open", "stat", "lstat", "mkdir", "rmdir", "unlink", "chdir", "system", "perror"};
-        return among(n, names);
-    }
     // i counts from the first parameter in the source.
     bool only_for_call(const Func* fn, u32 i, Vec<Pair<const Func*, u32>>& seen) const {
         if (const StrictType* t = p.strict_param(fn, i); t && any_of(t->levels, [](const StrictLevel& l) { return l.has(Ann::Noescape); })) return true;
         const StringView n = interner().name(fn->name);
-        if (keeps_string(n)) return false;
-        if (reads_string(n) || fn->runtime || p.strict_declared_outside(fn->loc.line)) return true;
+        if (Libc::has(n, Libc::KeepsString)) return false;
+        if (Libc::has(n, Libc::ReadsString) || fn->runtime || p.strict_declared_outside(fn->loc.line)) return true;
         auto it = p.strict_.string_uses.find(fn);
         if (it == p.strict_.string_uses.end() || i >= it->second.size() || it->second[i].kept) return false;
         // Functions that only pass it around in a circle never store it.
@@ -3081,10 +3030,9 @@ struct Parser::StrictBounds {
                     const auto& args = e->args();
                     for (u32 i = 0; i < args.size(); ++i) {
                         if (!is_it(args[i])) { walk(args[i]); continue; }
-                        static constexpr StringView prints[] = {"printf", "fprintf", "snprintf", "sprintf", "dprintf", "sscanf"};
                         if (!e->fn || e->fn->dispatcher) out.kept = true;
                         else if (i < e->fn->ty->params.size()) out.passed.push_back({e->fn, i - e->fn->hidden});
-                        else out.kept |= !among(interner().name(e->fn->name), prints);
+                        else out.kept |= !Libc::has(interner().name(e->fn->name), Libc::Prints);
                     }
                     return;
                 }
@@ -3163,8 +3111,7 @@ struct Parser::StrictBounds {
         const bool lasting = ret && !ret->levels.empty()
             && (ret->levels[0].has(Ann::Owned) || ret->levels[0].has(Ann::Static) || ret->levels[0].has(Ann::Unchecked));
         if (c.system) {
-            static constexpr StringView fresh_result[] = {"strdup", "strndup", "getenv", "strcpy", "strcat"};
-            if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !among(c.name, fresh_result))
+            if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
                 flat(loc, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
                      c.name, text(src));
         } else if (!lasting && (e->ty->is_struct() || (e->ty->is_ptr() && said(ret, 0, e->ty).kind == Ptr::Terminated))) {
@@ -3235,9 +3182,8 @@ struct Parser::StrictBounds {
             v.n = any_value(e);
             if (!c.system) return v;
             if (c.name == "__ftl_sink_close" && sink.second && sink.first == vals[0].p.local) st.zeros.push_back({sink.second, 0, v.n.t[0].v});
-            static constexpr StringView chars[] = {"getc", "fgetc", "getchar"}, counts[] = {"read", "pread", "recv", "recvfrom"};
-            if (among(c.name, chars)) learn(plus(v.n, -255)), learn(plus(lin(-1), v.n, -1));
-            if (among(c.name, counts) && numbers.size() > 2) learn(minus(v.n, numbers[2])), learn(plus(lin(-1), v.n, -1));
+            if (Libc::has(c.name, Libc::ReturnsCharacter)) learn(plus(v.n, -255)), learn(plus(lin(-1), v.n, -1));
+            if (Libc::has(c.name, Libc::ReturnsCount) && numbers.size() > 2) learn(minus(v.n, numbers[2])), learn(plus(lin(-1), v.n, -1));
             if ((c.name == "fread" || c.name == "fwrite") && numbers.size() > 2) learn(minus(v.n, numbers[2]));
             if (c.name == "strnlen" && numbers.size() > 1) learn(minus(v.n, numbers[1]));
             // snprintf ends what it writes unless it fails.
@@ -3251,11 +3197,9 @@ struct Parser::StrictBounds {
         const StrictType* rt = c.type ? &c.type->ret : nullptr;
         Said s = said(rt, 0, t);
         // The C library's own headers don't say it, the standard does: these return a string or null.
-        static constexpr StringView strings[] = {"getenv", "strdup", "strndup", "strerror", "strsignal", "setlocale", "ctime", "asctime", "gai_strerror", "realpath"};
-        if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && among(c.name, strings)) s.kind = Ptr::Terminated;
+        if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && Libc::has(c.name, Libc::ReturnsString)) s.kind = Ptr::Terminated;
         // From inside the string they were given to the same terminator.
-        static constexpr StringView inside[] = {"strchr", "strrchr", "strstr", "strpbrk"};
-        if (c.system && s.kind == Ptr::Single && !where.empty() && among(c.name, inside) && vals[where[0]].p.kind == Ptr::Terminated) s.kind = Ptr::Terminated;
+        if (c.system && s.kind == Ptr::Single && !where.empty() && Libc::has(c.name, Libc::ReturnsInside) && vals[where[0]].p.kind == Ptr::Terminated) s.kind = Ptr::Terminated;
         v.p = declared(s, t, in, 0);
         v.p.type = rt, v.p.level = 0;
         if (c.pointer) return v;

@@ -5,6 +5,7 @@
 // declared in parser_impl.h; strict_ann.cpp fills them in.
 
 #pragma once
+#include "front/strict_libc.h"
 #include "front/ast.h"
 #include "front/lexer.h"
 
