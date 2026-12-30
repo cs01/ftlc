@@ -203,10 +203,12 @@ struct CxxRules {
                 if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && strip(e->args()[i])->kind != ExprKind::Str && !c.sret
                     && !cxx_one_of(c.member, {"forward", "move", "size", "ssize", "make_unique", "make_shared"}))
                     return report(e->args()[i]->loc, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
-                if (!c.member.starts_with("get") && pt->is_struct() && pt->sd && !pt->sd->methods.empty() && !diag_line_in_system_header(pt->sd->methods[0]->loc.line) && !pt->sd->is_closure)
-                    cxx_unit.ranges.push_back({e->loc, pt->sd, false});
             }
         }
+        if (c.std && (c.member == "operator()" || !f->cls) && !c.member.starts_with("get"))
+            for (usize i = first; i < n; ++i)
+                if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); pt->is_struct() && pt->sd && !pt->sd->methods.empty() && !diag_line_in_system_header(pt->sd->methods[0]->loc.line) && !pt->sd->is_closure)
+                    cxx_unit.ranges.push_back({e->loc, pt->sd, false});
         if (obj && obj->name == "std::function" && c.ctor)
             for (auto& [x, b] : f->cls->sd->bindings)
                 if (b.ty && b.ty->kind == TypeKind::Func && ty.borrows(b.ty->base))
@@ -563,7 +565,7 @@ void Parser::strict_cxx_globals() {
         if (cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && !diag_line_in_system_header(at.line)) error(at, "{}", text);
     };
     for (const Var* v : prog_.globals) {
-        if (!v || !v->ty || !v->name || !v->loc.line || !cxx_unit.sites.contains(CxxUnit::key(v->loc)) || interner().name(v->name).starts_with("__")) continue;
+        if (!v || !v->ty || !v->name || !v->loc.line || !cxx_unit.names.contains(CxxUnit::key(v->loc)) || cxx_unit.names[CxxUnit::key(v->loc)] != v->name || interner().name(v->name).starts_with("__")) continue;
         const Type* t = CxxTypes::bare(v->ty);
         while (t->kind == TypeKind::Array) t = CxxTypes::bare(t->base);
         const CxxClass* k = ty.cls(t);

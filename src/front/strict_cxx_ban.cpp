@@ -542,6 +542,7 @@ void strict_cxx_facts(LexResult& lx, usize from) {
     for (usize i = from; i < lx.tokens.size(); ++i) {
         const u64 k = CxxUnit::key(lx.tokens[i].loc());
         cxx_unit.sites.insert(k);
+        if (lx.tokens[i].kind == Tok::Ident) cxx_unit.names[k] = lx.tokens[i].sym;
         if (cxx_sign(lx.tokens[i].kind)) cxx_unit.signs.insert(k);
     }
     if (strict_apinotes) {

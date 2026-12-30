@@ -1393,6 +1393,7 @@ struct CxxFlow {
                     && !initialized_by_call(top, v))
                     set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
                 if (ref) hand_out(st.held[v], v->ty, s->loc);
+                if (top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) top = strip(top->b);
                 if (ref && !v->ty->rref && !v->is_temp && !CxxTypes::is_const(v->ty->base) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
                     if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || k->name == "std::optional") && k->borrows)
                         report(v->loc, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");

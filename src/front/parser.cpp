@@ -33,6 +33,7 @@ Program Parser::run() {
         for (LexResult::StrictRec& r : lx_.strict_recs) strict_unattached(r);
         strict_ban_end();
     } else {
+        drain_lazy();
         while (strict_cxx_unused()) drain_lazy();
         strict_cxx_globals();
     }
