@@ -29,7 +29,7 @@ podman run --rm -i --network none -e FTLC_NOCACHE=1 -v "$top:/w" -w /w/strict/te
   our() {
     local n=${1//\//_} o=/w/build/codes-check
     case $1 in
-      cxx/*) timeout 40 /w/build/ftlc --strict -std=c++20 -ferror-limit=0 -fsyntax-only "$1" 2>&1 | errors "$1" > $o/cxx-our/$n ;;
+      cxx/*) timeout 40 /w/build/ftlc --strict -std=c++20 -ferror-limit=0 -isystem cxx/sys -include /w/strict/include/safec.h -fsyntax-only "$1" 2>&1 | errors "$1" > $o/cxx-our/$n ;;
       *) for m in proven runtime; do
            timeout 40 /w/build/ftlc --strict --strict-bounds=$m -ferror-limit=0 -fsyntax-only -include /w/strict/include/safec.h "$1" 2>&1
          done | errors "$1" | sort -u > $o/c-our/$n ;;

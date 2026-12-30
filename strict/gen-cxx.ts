@@ -8,6 +8,7 @@
 //
 // Usage: SAFECXX=path/to/safec++ strict/gen-cxx.ts [--n 5000] [--seed 1] [--show 2] [--family NAME] [--strict-too]
 //        [--invalid] [--file F]     --file: judge the lines of F (one program each) in place of generated ones
+//        --write DIR: only write the programs there, 20 to a file
 import { mkdirSync, rmSync, writeFileSync, readFileSync } from "fs";
 import { resolve, dirname } from "path";
 
@@ -566,6 +567,8 @@ async function compile(who: Who, files: string[]): Promise<string[]> {
   }
 }
 
+// ftlc parses the bodies of methods and templates last, and not at all after an ordinary error, so its marker is a mistake that only a rule finds.
+const marker = { safe: "const int last_line = end_of_file_marker;\n", plain: "const int last_line = end_of_file_marker;\n", ftlc: "struct last_line { int end_of_file_marker; };\n" };
 // Gives the programs 'ids', in files of 'size' programs, and adds each one's errors to 'into'.
 async function pass(who: Who, programs: string[], ids: number[], size: number, into: string[][]) {
   if (!ids.length) return;
@@ -573,12 +576,12 @@ async function pass(who: Who, programs: string[], ids: number[], size: number, i
   for (let i = 0; i < ids.length; i += size) {
     const some = ids.slice(i, i + size), file = `${tag}_${i}.cpp`;
     // The error on the last line shows that the parse got there: some of ftlc's errors end it without saying so.
-    writeFileSync(`${work}/${file}`, prelude + some.map((id) => `namespace n${id} { ${programs[id]} }\n`).join("") + (size > 1 ? "const int last_line = end_of_file_marker;\n" : ""));
+    writeFileSync(`${work}/${file}`, prelude + some.map((id) => `namespace n${id} { ${programs[id]} }\n`).join("") + (size > 1 ? marker[who] : ""));
     packs.push({ file, ids: some });
   }
-  const out = await compile(who, packs.map((p) => p.file)), t0 = Date.now();
+  const t0 = Date.now(), out = await compile(who, packs.map((p) => p.file));
   const again: number[] = [];
-  if (has("trace")) console.log(`${who}: ${packs.length} files of ${size}`);
+  if (has("trace")) console.log(`${who}: ${packs.length} files of ${size}, ${Date.now() - t0} ms`);
   packs.forEach((p, k) => {
     const code = Number(/exit (-?\d+)\n*$/.exec(out[k])?.[1] ?? 99), whole = size === 1 || out[k].includes("end_of_file_marker");
     if (code > 1 || code < 0 || !whole || /fatal error|PLEASE submit a bug report/.test(out[k])) {
@@ -619,14 +622,19 @@ const cause = (e: string) => e.replace(/'[^']*'/g, "_").replace(/\d+(?!\d*\])/g,
 rmSync(`${top}/build/gen-cxx`, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
 const start = Date.now();
-for (const who of ["safe", "ftlc"] as const) {
-  const [e] = await verdicts(who, ["const int nothing = 0;"], 1);
-  if (e.length) { console.error(`${who} refuses the lines before the programs: ${e[0]}`); process.exit(2); }
-}
 const made: Program[] = has("file")
   ? readFileSync(arg("file", ""), "utf8").split("\n").filter(Boolean).map((text) => ({ family: "file", bad: true, tags: [], text }))
   : Array.from({ length: N }, (_, i) => new Gen(new Rng(SEED * 1000003 + i)).program());
 const all = made.map((p) => p.text);
+if (has("write")) {
+  mkdirSync(arg("write", ""), { recursive: true });
+  for (let i = 0; i < all.length; i += 20) writeFileSync(`${arg("write", "")}/${SEED}_${i}.cpp`, prelude + all.slice(i, i + 20).map((t, k) => `namespace n${k} { ${t} }\n`).join(""));
+  process.exit(0);
+}
+for (const who of ["safe", "ftlc"] as const) {
+  const [e] = await verdicts(who, ["const int nothing = 0;"], 1);
+  if (e.length) { console.error(`${who} refuses the lines before the programs: ${e[0]}`); process.exit(2); }
+}
 const plain = await verdicts("plain", all);
 const [safeAll, ourAll] = [await verdicts("safe", all), await verdicts("ftlc", all)];
 // Not C++, by either compiler's word: says nothing of the rules.
@@ -654,16 +662,36 @@ if (lax.length) {
   lax = lax.filter((i, k) => (safeAll[i] = s[k], ourAll[i] = f[k], s[k].length && !f[k].length));
 }
 // Refused by mistake: with libc++ in C++20, 'p != nullptr' is not seen as a test of a smart pointer that was empty, and 'if (p)' is.
-// So is a smart pointer given its value in braces and returned, and reading a number through dynamic_pointer_cast in a local class.
+// So is reading a number through a shared_ptr in a local class.
 // The global is a constant here: this library's std::unique_ptr is constexpr in C++20 too. The last is a class used before it is instantiated.
 const mistakes: [RegExp, RegExp][] = [
   [/!= nullptr/, /SCX0216/],
-  [/(unique|shared)_ptr<\w+> o\{std::make_.*return o;/, /returning a value that may be null/],
   [/^const int z = \[\]/, /SCX0199/],
-  [/struct B \{/, /CXXUnresolvedConstructExpr/],
-  [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],
+  [/struct [BS] \{/, /CXXUnresolvedConstructExpr|UnresolvedLookupExpr/],
+  [/std::function<T\(\)> ?& ?o\)/, /SCX0022/], // the same with int for T is accepted
+  [/(auto l = \[\]|struct C \{ void f)\((?:auto w9, )?std::function<int\(\)> ?& ?o\)/, /'[lc]' does not live long enough/],
+  [/std::find\(([\w.]+)\.begin\(\), \1\.end\(\)/, /this range's two iterators may come|range that is not X\.begin\(\)/],
+  [/auto f\(\) \{ std::shared_ptr<\w+> o\{std::make_shared<\w+>\(3\)\}; return flip\(\) \? o : o; \}/, /returning a value that may be null/], // both are o, which has just been made
+  [/if \(flip\(\)\) \{ struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); \} else \{ auto &rf = o;/, /initializing non-null member 'f'/], // the reference is made on the other path
+  [/std::as_const\(\*o\)/, /a writable reference to a number shared/], // as_const gives a const one
+  [/struct C \{ void f\(.*sink\((d->d|\*[\w.]+)\)/, /a writable reference to a number shared/], // sink() takes a const reference
 ];
-const mistaken = lax.filter((i) => mistakes.some(([code, says]) => code.test(all[i]) && safeAll[i].every((e) => says.test(e))));
+// Two ways to write a program make Safe C++ lose track: make_unique's or make_shared's result in braces is taken to be empty at times,
+// and the names of a structured binding are not followed into the pair. Written without them the program says the same, so what
+// Safe C++ says about that is what counts.
+const plainer = (text: string) => text
+  .replace(/((?:std::)?(?:unique|shared)_ptr<\w+>)( \w+)?\{(std::make_(?:unique|shared)<\w+>\(\d+\))\}/g, (_, type, name, made) => (name ? `${type}${name} = ${made}` : made))
+  .replace(/auto &\[(\w+), (\w+)\] = (\w+);/g, "auto &$1 = $3.first; auto &$2 = $3.second;")
+  .replace(/auto \[(\w+), (\w+)\] = ([^;]*);/g, "auto both = $3; auto &$1 = both.first; auto &$2 = both.second;");
+const rewritten = lax.filter((i) => plainer(all[i]) !== all[i]), left = new Map<number, string[]>(), same = rewritten.map((i) => plainer(all[i]));
+if (same.length) {
+  const [safe, ours] = [await verdicts("safe", same, 1), await verdicts("ftlc", same, 1)];
+  rewritten.forEach((i, k) => ours[k].length || left.set(i, safe[k]));
+}
+const mistaken = lax.filter((i) => {
+  const says = left.get(i) ?? safeAll[i];
+  return says.every((e) => mistakes.some(([code, why]) => code.test(all[i]) && why.test(e)));
+});
 lax = lax.filter((i) => !mistaken.includes(i));
 if (mistaken.length) console.log(`${mistaken.length} correct programs that Safe C++ refuses by a known mistake are not counted`);
 const strict = valid.filter((i) => !safeAll[i].length && ourAll[i].length), both = valid.filter((i) => safeAll[i].length && ourAll[i].length);

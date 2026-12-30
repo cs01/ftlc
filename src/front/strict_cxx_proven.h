@@ -65,7 +65,7 @@
         // Part of another object can change with that object, and a container of another kind has rules of its own.
         if (!is_local(x.root) || x.root->is_temp || x.root->ty->kind == TypeKind::Ptr || x.path.size() > usize(x.from_caller())) return false;
         const CxxClass* k = ty.cls(CxxTypes::pointee(x.root->ty));
-        if (!k || !cxx_one_of(k->name, {"std::vector", "std::basic_string", "std::span", "std::basic_string_view"})) return false;
+        if (!k || !k->is(CxxIs::Counted)) return false;
         return *of = x, true;
     }
     void less(CxxState& in, const Expr* a, const Expr* b, bool strict) {
@@ -130,7 +130,7 @@
     bool end_member(SrcLoc at) {
         const auto& t = p.toks_;
         const usize i = cxx_token(t, p.user_start_, at);
-        return i && (t[i].kind == Tok::Dot || t[i].kind == Tok::Arrow) && t[i + 1].kind == Tok::Ident && cxx_one_of(interner().name(t[i + 1].sym), {"front", "back"});
+        return i && (t[i].kind == Tok::Dot || t[i].kind == Tok::Arrow) && t[i + 1].kind == Tok::Ident && cxx_lib_acts("vector", interner().name(t[i + 1].sym)).any(CxxAct::Ends);
     }
     // 'v.size() - 1'
     bool last_index(const Expr* i, CxxPlace* of) {
@@ -141,7 +141,8 @@
         const Func* f = e->fn;
         const auto args = e->args();
         CxxPlace of, other;
-        if (interner().name(f->name) == "__ftl_hard_index" && args.size() == 2) {
+        const CxxCallee& c = ty.callee(f, e);
+        if (c.does(CxxAct::Checks) && args.size() == 2) {
             const Expr *i = widened(args[0]), *n = args[1];
             const Term t = term(i), count = term(n);
             if (count.ok && !count.v) {
@@ -152,37 +153,37 @@
             if (!size_term(n, &of) || !(last ? other == of && (end_member(e->loc) ? st.sizes.asked.contains(of) : st.sizes.enough(of, 1)) : inside(t, of, end_member(e->loc)))) report(e->loc, unproven);
             return;
         }
-        const CxxCallee& c = ty.callee(f, e);
         if (!c.std || !c.method || c.ctor) return;
         const usize self = usize(max(c.sret, 0)), n = args.size();
         const CxxClass* k = f->cls ? ty.cls(f->cls) : nullptr;
         if (!k || n <= self) return;
-        if (c.member == "operator*" || c.member == "operator->") {
+        if (c.op == CxxOp::Star || c.op == CxxOp::Arrow) {
             const Expr* o = strip(args[self]);
             if (o->kind == ExprKind::AddrOf) o = strip(o->a);
-            if (k->name.contains("iter") && !(o->kind == ExprKind::Var && o->var->is_temp)) report(e->loc, 228, "nothing shows this iterator is inside its container, which __bounds_proven asks for: index the container instead");
+            if (k->is(CxxIs::Iterator) && !(o->kind == ExprKind::Var && o->var->is_temp)) report(e->loc, 228, "nothing shows this iterator is inside its container, which __bounds_proven asks for: index the container instead");
             return;
         }
-        const bool map = k->name.contains("map"), known = container_at(value_quiet(args[self]).loans, &of);
+        const bool map = k->is(CxxIs::Map), index = c.op == CxxOp::Index, known = container_at(value_quiet(args[self]).loans, &of);
         const auto constant = [&](usize i) { return n > i && term(args[i]).ok && !term(args[i]).v ? term(args[i]).n : i64(-1); };
-        if (c.member == "pop_back" && !(known && st.sizes.asked.contains(of))) return report(e->loc, unproven);
-        if (cxx_one_of(c.member, {"operator[]", "front", "back"}) && !map) {
-            if (c.member == "operator[]" && known && n > self + 1 && last_index(args[self + 1], &other) && other == of && st.sizes.enough(of, 1)) return;
-            if (k->name == "std::array" && c.member == "operator[]") {
+        if (c.does(CxxAct::TakesOne) && !(known && st.sizes.asked.contains(of))) return report(e->loc, unproven);
+        if ((index || c.does(CxxAct::Ends)) && !map) {
+            if (index && known && n > self + 1 && last_index(args[self + 1], &other) && other == of && st.sizes.enough(of, 1)) return;
+            if (k->is(CxxIs::Array) && index) {
                 const Term t = n > self + 1 ? term(args[self + 1]) : Term{};
                 const i64 count = array_count(f->cls);
                 if (!(t.ok && (t.v ? st.sizes.under.contains(t.v) && st.sizes.under[t.v] + t.n <= count : t.n < count))) report(e->loc, unproven);
-            } else if (const Term t = c.member == "operator[]" && n > self + 1 ? term(args[self + 1]) : Term{}; k->name == "std::span" && t.ok && !t.v && strip(args[self])->kind != ExprKind::Var && t.n < part_count(args[self])) {
-            } else if (k->name != "std::array" && !(known && (c.member == "operator[]" ? n > self + 1 && inside(term(args[self + 1]), of, false) : inside({nullptr, 0, true}, of, true)))) report(e->loc, unproven);
-        } else if (cxx_one_of(c.member, {"subspan", "first", "last", "remove_prefix", "remove_suffix"})) {
-            const i64 a = constant(self + 1), b = c.member == "subspan" && !(n > self + 2 && widened(args[self + 2])->kind == ExprKind::Int && widened(args[self + 2])->ival == -1) ? constant(self + 2) : 0;
+            } else if (const Term t = index && n > self + 1 ? term(args[self + 1]) : Term{}; k->is(CxxIs::Span) && t.ok && !t.v && strip(args[self])->kind != ExprKind::Var && t.n < part_count(args[self])) {
+            } else if (!k->is(CxxIs::Array) && !(known && (index ? n > self + 1 && inside(term(args[self + 1]), of, false) : inside({nullptr, 0, true}, of, true)))) report(e->loc, unproven);
+        } else if (c.does(CxxAct::Part, CxxAct::Shortens)) {
+            // subspan's second number.
+            const i64 a = constant(self + 1), b = n > self + 2 && !(widened(args[self + 2])->kind == ExprKind::Int && widened(args[self + 2])->ival == -1) ? constant(self + 2) : 0;
             if (!known || a < 0 || b < 0 || !(st.sizes.enough(of, a + b) || (a + b <= 1 && st.sizes.asked.contains(of)))) report(e->loc, 228, "nothing before this shows the view is this long, which __bounds_proven asks for: test size() first");
         }
     }
     // A view made shorter by a constant.
     void shortened(const Expr* e) {
         const CxxCallee& c = ty.callee(e->fn, e);
-        if (!proving || !c.std || !c.method || (c.member != "remove_prefix" && c.member != "remove_suffix") || e->args().size() != 2) return;
+        if (!proving || !c.std || !c.method || !c.does(CxxAct::Shortens) || e->args().size() != 2) return;
         CxxPlace of;
         const Term t = term(e->args()[1]);
         const i64 had = container_at(value_quiet(e->args()[0]).loans, &of) && st.sizes.least.contains(of) ? st.sizes.least[of] : 0;
@@ -195,15 +196,16 @@
         cxx_each(e, [&](const Expr* x) {
             if (x->kind != ExprKind::Call || !x->fn) return;
             const CxxCallee& c = ty.callee(x->fn, x);
-            if (!c.std || !cxx_one_of(c.member, {"subspan", "first", "last"})) return;
-            const usize at = usize(max(c.sret, 0)) + (c.member == "subspan" ? 2 : 1);
-            const Term t = x->args().size() > at ? term(x->args()[at]) : Term{};
+            if (!c.does(CxxAct::Part)) return;
+            // Its last number: subspan() has a place to start at before it.
+            const usize at = x->args().size() - 1;
+            const Term t = at > usize(max(c.sret, 0)) ? term(x->args()[at]) : Term{};
             count = count == -1 && t.ok && !t.v ? t.n : -2;
         });
         return count;
     }
     void made_view(const Var* v, const Expr* e) {
-        if (!proving || !ty.cls(v->ty) || ty.cls(v->ty)->name != "std::span") return;
+        if (!proving || !ty.is(v->ty, CxxIs::Span)) return;
         if (const i64 count = part_count(e); count > 0) st.sizes.at_least({v, {}}, count);
     }
     // 'table[i]' on an array.

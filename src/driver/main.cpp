@@ -226,6 +226,11 @@ struct LinkFlags {
     bool pie = false;
 };
 
+// Safe C's annotations, which --strict knows without an include.
+constexpr char safec_header[] = {
+#embed "../../strict/include/safec.h"
+    , 0};
+
 struct Options {
     const char* input = nullptr;
     Vec<const char*> inputs;
@@ -951,8 +956,6 @@ Options parse_args(int argc, char** argv) {
         } else if (a == "--strict-macros=off") {
             o.strict_macros = false;
         } else if (a == "--strict" || a == "--strict-dump") {
-            // The macro is how safec.h knows to spell its annotations as tokens the parser keeps.
-            if (!o.strict) o.predefs += "#define __FTLC_STRICT__ 1\n";
             // Porting starts from hundreds of errors, and the limit would hide most lines.
             if (!o.strict) Ftl::diag_set_error_limit(0);
             o.strict = true, o.strict_dump |= a == "--strict-dump";
@@ -1411,6 +1414,9 @@ Options parse_args(int argc, char** argv) {
             if (!o.preprocess) usage("-x c or -x c++ is required when the input is standard input ('-')", nullptr);
             o.input_langs[k] = Options::Lang::C;
         }
+    // After every -D and -U, so that none of them can take an annotation away. The first macro makes the header spell its
+    // annotations as tokens the parser keeps.
+    if (o.strict) (o.predefs += "#define __FTLC_STRICT__ 1\n") += safec_header;
     if (!o.inputs.empty()) o.input = o.inputs[0];
     if (o.fix != Ftl::FixMode::Off) Ftl::diag_fix_set_mode(o.fix, o.inputs);
     if constexpr (Ftl::target_is_x64) {

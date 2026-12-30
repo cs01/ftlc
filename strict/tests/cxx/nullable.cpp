@@ -26,3 +26,5 @@ int z19(std::vector<std::optional<int>> &v) { for (auto &x : v) if (x) return *x
 int z20() { std::optional<int> o = 1; return z8(o, o); } // refused
 int z21(N &n) { return z7(n, n); } // refused
 int z22(std::optional<int> &o) { return z5(o, o); } // refused
+template <class T> void specialized(int *_Nullable o) {}
+template <> void specialized<int>(int *_Nullable o) { *o = 1; } // refused

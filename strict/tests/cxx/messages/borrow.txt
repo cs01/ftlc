@@ -1,0 +1,44 @@
+strict/tests/cxx/messages/borrow.cpp:8:14: error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
+  8 │     int& b = v[0];
+    │              ^
+  9 │     v.push_back(2);
+    │      - changed here
+ 10 │     sink(b);
+    │          - used here
+
+strict/tests/cxx/messages/borrow.cpp:13:14: error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
+ 12 │ void given(std::vector<int>& v) {
+    │                              - given to the function here
+ 13 │     int& b = v[0];
+    │              ^
+ 14 │     v.push_back(2);
+    │      - changed here
+ 15 │     sink(b);
+    │          - used here
+
+strict/tests/cxx/messages/borrow.cpp:18:18: error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
+ 17 │ void loop(std::vector<int>& v) {
+    │                             - given to the function here
+ 18 │     for (int x : v) {
+    │     ---          ^
+    │     used here
+ 19 │         v.push_back(x);
+    │          - changed here
+
+strict/tests/cxx/messages/borrow.cpp:26:13: error: 's' is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value [SCX0215]
+ 26 │         w = s;
+    │             ^
+ 27 │     }
+    │     - destroyed here
+ 28 │     sink(int(w.size()));
+    │              - used here
+
+strict/tests/cxx/messages/borrow.cpp:33:18: error: this borrows from what this lambda captured, which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
+ 33 │         int& b = v[0];
+    │                  ^
+ 34 │         v.push_back(2);
+    │          - changed here
+ 35 │         sink(b);
+    │              - used here
+
+5 errors

@@ -265,16 +265,8 @@ __assert_fail __assert is_constant_evaluated __builtin_is_constant_evaluated bac
 inserter endl flush setprecision setw setfill boolalpha fixed hex dec
 )";
 
-// What calls the function, or uses the lock, that it is given before it returns, and keeps neither.
-static constexpr StringView cxx_lib_only_for_call = R"(
-sort stable_sort partial_sort nth_element for_each for_each_n find_if find_if_not count_if any_of all_of none_of
-transform accumulate reduce remove_if replace_if copy_if partition stable_partition generate generate_n min_element
-max_element minmax_element lower_bound upper_bound equal_range binary_search adjacent_find unique is_sorted mismatch
-equal inner_product transform_reduce erase_if is_partitioned partition_point find_end find_first_of is_permutation
-make_heap is_heap is_sorted_until remove_copy_if replace_copy_if unique_copy merge set_union set_intersection
-set_difference set_symmetric_difference lexicographical_compare includes fold_left min max minmax clamp visit
-wait wait_for wait_until
-)";
+// Methods of a container that a const one has in a second form, for reading.
+static constexpr StringView cxx_lib_writable_forms = "at front back begin end rbegin rend data operator[]";
 
 static StringView cxx_word(StringView& s, StringView ends) {
     usize b = 0;
@@ -315,9 +307,9 @@ const CxxLibClass* cxx_lib_class(StringView name) {
     return it == table.end() ? nullptr : &it->second;
 }
 
-bool cxx_lib_uses_once(StringView name) {
-    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_only_for_call);
-    return names.contains(interner().intern(name));
+bool cxx_lib_writable_form(StringView member) {
+    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_writable_forms);
+    return names.contains(interner().intern(member));
 }
 
 bool cxx_lib_type_listed(StringView name) {
@@ -330,10 +322,195 @@ bool cxx_lib_function_listed(StringView name) {
     return names.contains(interner().intern(name));
 }
 
-// ---- The built-in library's own names
-
-// The names here are compared, not asked for: without the mark, each would add its declaration to the library image that every build carries.
+// ---- What calls do and classes are
+//
+// The names from here on are compared, not asked for: without the mark, each would add its declaration to the library image that every build carries.
 //@names-reported (compared)
+
+// 'name' is a function, '.name' a member of any class, 'class.name' a member of that one. '__ftl_...' is what the front
+// end makes of an operation on its own string or vector: this is the one place that says what those do.
+static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
+    {CxxAct::First, ".begin .cbegin .rbegin .crbegin begin cbegin rbegin crbegin"},
+    {CxxAct::Last, ".end .cend .rend .crend end cend rend crend"},
+    {CxxAct::Walks, "next prev advance distance"},
+    {CxxAct::Wraps, "make_move_iterator"},
+    {CxxAct::AppendsTo, "back_inserter front_inserter inserter"},
+    {CxxAct::Finds, "find find_if lower_bound upper_bound max_element min_element search adjacent_find copy copy_n transform"},
+    {CxxAct::TakesRange, ".assign .append"},
+    {CxxAct::Inserts, ".insert .insert_range .insert_or_assign .emplace .emplace_hint"},
+    {CxxAct::Cuts, ".erase .replace"},
+    {CxxAct::Middle, "rotate nth_element partial_sort inplace_merge"},
+    {CxxAct::SwapsAt, "iter_swap iter_move"},
+    {CxxAct::At, ".at"},
+    {CxxAct::Ends, ".front .back"},
+    {CxxAct::Data, ".data"},
+    {CxxAct::Size, ".size .length size ssize"},
+    {CxxAct::Empty, ".empty"},
+    {CxxAct::Adds, ".push .push_back .push_front .emplace_back .emplace_front __ftl_vec_push_slot __ftl_str_push"},
+    {CxxAct::AddsCount, "__ftl_vec_resize __ftl_str_set"},
+    {CxxAct::TakesOne, ".pop_front .pop_back queue.pop stack.pop priority_queue.pop"},
+    {CxxAct::ShrinksTo, "__ftl_str_resize_zeroed"},
+    {CxxAct::Resizes, ".resize .assign"},
+    {CxxAct::Fills, ".fill"},
+    {CxxAct::Removes, ".erase .extract .splice"},
+    {CxxAct::Splices, ".merge .splice"},
+    {CxxAct::Builds, ".emplace .emplace_back .emplace_front .emplace_hint .try_emplace .insert_or_assign"},
+    {CxxAct::Checks, "__ftl_hard_index"},
+    {CxxAct::AssignsRange, "__ftl_range_assign"},
+    {CxxAct::Part, ".first .last .subspan"},
+    {CxxAct::Shortens, ".remove_prefix .remove_suffix"},
+    {CxxAct::Compacts, "remove_if remove unique"},
+    {CxxAct::Moves, "move forward"},
+    {CxxAct::Same, "move forward as_const"},
+    {CxxAct::Swaps, ".swap swap"},
+    {CxxAct::Exchanges, "exchange"},
+    {CxxAct::Empties, ".clear"},
+    {CxxAct::Resets, ".reset"},
+    {CxxAct::Releases, ".release"},
+    {CxxAct::Reaches, ".get"},
+    {CxxAct::PointsAt, ".get .release .c_str .what .address"},
+    {CxxAct::HasValue, ".has_value"},
+    {CxxAct::MayBeEmpty, ".lock dynamic_pointer_cast"},
+    {CxxAct::Terminated, ".c_str __ftl_str_cstr"},
+    {CxxAct::Address, "to_address addressof"},
+    {CxxAct::Makes, "make_unique make_shared allocate_shared make_optional make_pair make_tuple"},
+    {CxxAct::Selects, "get get_if __ftl_bad_variant"},
+    {CxxAct::UsesOnce, R"(sort stable_sort partial_sort nth_element for_each for_each_n find_if find_if_not count_if any_of all_of none_of
+        transform accumulate reduce remove_if replace_if copy_if partition stable_partition generate generate_n min_element
+        max_element minmax_element lower_bound upper_bound equal_range binary_search adjacent_find unique is_sorted mismatch
+        equal inner_product transform_reduce erase_if is_partitioned partition_point find_end find_first_of is_permutation
+        make_heap is_heap is_sorted_until remove_copy_if replace_copy_if unique_copy merge set_union set_intersection
+        set_difference set_symmetric_difference lexicographical_compare includes fold_left min max minmax clamp visit
+        .wait .wait_for .wait_until)"},
+    {CxxAct::Writes, R"(move move_backward uninitialized_move uninitialized_move_n shift_left shift_right swap swap_ranges iter_swap sort stable_sort
+        partial_sort partial_sort_copy nth_element remove remove_if remove_copy remove_copy_if unique unique_copy reverse reverse_copy rotate
+        rotate_copy partition partition_copy partition_point stable_partition shuffle fill fill_n generate generate_n iota replace replace_if
+        replace_copy replace_copy_if inplace_merge exchange erase erase_if next_permutation prev_permutation getline)"},
+    {CxxAct::Calm, R"(move forward as_const make_unique make_shared make_optional make_pair make_tuple tie swap exchange to_string get get_if
+        holds_alternative static_pointer_cast dynamic_pointer_cast getline abs sqrt isnan stoi ssize size print println format)"},
+    {CxxAct::Folds, "accumulate reduce fold_left inner_product transform_reduce"},
+    {CxxAct::Each, "for_each for_each_n"},
+    {CxxAct::Picks, "max min clamp"},
+    {CxxAct::Binds, "bind bind_front bind_back"},
+    {CxxAct::Throws, "make_exception_ptr throw_with_nested"},
+    {CxxAct::BitCast, "bit_cast"},
+    {CxxAct::Waits, ".wait .wait_for .wait_until"},
+    {CxxAct::LooksFrom, ".find .rfind .find_first_of .find_last_of .find_first_not_of .find_last_not_of"},
+    {CxxAct::DefaultResource, "get_default_resource new_delete_resource"},
+    {CxxAct::Raw, R"(send sendto sendmsg recv recvfrom recvmsg read write pread pwrite readv writev poll ppoll select setsockopt getsockopt
+        bind connect accept accept4 getsockname getpeername inet_pton inet_ntop getaddrinfo ioctl fcntl epoll_wait epoll_ctl)"},
+    {CxxAct::Closes, "close"},
+    {CxxAct::Leaves, "__ftl_throw_point"},
+    {CxxAct::Coroutine, R"(return_value return_void await_transform yield_value unhandled_exception initial_suspend final_suspend get_return_object
+        await_ready await_suspend await_resume)"},
+};
+
+// Classes by name without 'std::', or with '::' first for one that is not the library's. '*' stands for any text, and
+// '-' takes away what a name before it gave.
+static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
+    {CxxIs::View, "*span *string_view *iterator *_iter *_view *reference_wrapper *initializer_list -filesystem::*iterator"},
+    {CxxIs::Iterator, "*iter*"},
+    {CxxIs::Unchecked, "*iter* -*contig_iter* -*bounded_iter* -*wrap_iter* -*reverse_iterator* -*move_iterator* -*insert_iterator* -*stream* -*directory*"},
+    {CxxIs::Listing, "filesystem::*iter*"},
+    {CxxIs::Inserter, "*insert_iterator*"},
+    {CxxIs::StreamIterator, "*stream*iterator"},
+    {CxxIs::InitList, "initializer_list"},
+    {CxxIs::Holder, R"(vector array deque list map set multimap multiset unordered_map unordered_set unordered_multimap unordered_multiset optional
+        expected variant pair tuple unique_ptr shared_ptr weak_ptr stack queue priority_queue any)"},
+    {CxxIs::Counted, "vector basic_string span basic_string_view"},
+    {CxxIs::Array, "array"},
+    {CxxIs::Span, "span"},
+    {CxxIs::Text, "basic_string"},
+    {CxxIs::TextView, "*string_view"},
+    {CxxIs::Map, "*map"},
+    {CxxIs::PointerMade, R"(vector deque list set multiset map multimap unordered_set unordered_multiset unordered_map unordered_multimap flat_set
+        flat_multiset flat_map flat_multimap array optional span bitset basic_ios filesystem::path filesystem::directory_entry)"},
+    {CxxIs::Smart, "unique_ptr shared_ptr"},
+    {CxxIs::Shared, "shared_ptr"},
+    {CxxIs::Weak, "weak_ptr enable_shared_from_this"},
+    {CxxIs::Fallible, "optional expected ::safe::result"},
+    {CxxIs::Pair, "pair"},
+    {CxxIs::Tuple, "tuple"},
+    {CxxIs::Inline, "array pair tuple optional"},
+    {CxxIs::Single, "optional unique_ptr shared_ptr function"},
+    {CxxIs::Function, "function"},
+    {CxxIs::Movable, "::safe::task"},
+    {CxxIs::OneThread, "function move_only_function any exception_ptr"},
+    {CxxIs::BuildsPart, "tuple variant expected unexpected any pair optional"},
+    {CxxIs::Repointed, "pair tuple reference_wrapper variant"},
+    {CxxIs::Followed, "pair expected optional unexpected vector array deque"},
+    {CxxIs::NoViews, "function hash less greater equal_to initializer_list"},
+    {CxxIs::Refused, "*reference_wrapper"},
+    {CxxIs::Unset, "chrono::duration chrono::time_point chrono::year chrono::month chrono::day chrono::year_month_day chrono::year_month chrono::month_day"},
+    {CxxIs::Storage, "variant function expected optional array"},
+    {CxxIs::OpenFields, R"(pair tuple array complex exception_ptr variant function expected optional atomic basic_istream basic_ostream
+        basic_iostream basic_ios ios_base __ftl_co_* *_result *div_t)"},
+    {CxxIs::NullValue, "nullopt_t"},
+    {CxxIs::Lock, "unique_lock lock_guard scoped_lock shared_lock"},
+    {CxxIs::HandedOn, "unique_lock"},
+    {CxxIs::Mutex, "mutex"},
+    {CxxIs::Condition, "condition_variable*"},
+    {CxxIs::Thread, "thread jthread"},
+    {CxxIs::Atomic, "atomic atomic_flag"},
+    {CxxIs::Stream, "*stream"},
+    {CxxIs::Allocator, "*polymorphic_allocator"},
+    {CxxIs::Resource, "*_resource"},
+    {CxxIs::Arena, "pmr::*_resource ::pmr::*_resource -*pmr::memory_resource"},
+    {CxxIs::CoroutineHandle, "*coroutine_handle"},
+    {CxxIs::Task, "::*task"},
+    {CxxIs::Fixed, "source_location"},
+};
+
+CxxActs cxx_lib_acts(StringView cls, StringView name) {
+    static thread_local const StringMap<CxxActs> table = [] {
+        StringMap<CxxActs> out;
+        for (auto [act, rest] : cxx_acts)
+            for (StringView n = cxx_word(rest, " \n"); !n.empty(); n = cxx_word(rest, " \n")) out[String(n)].add(act);
+        return out;
+    }();
+    CxxActs r;
+    for (const String& key : {cls.empty() ? String(name) : "." + String(name), String(cls) + "." + String(name)})
+        if (auto it = table.find(key); it != table.end()) r.bits |= it->second.bits;
+    return r;
+}
+
+static bool cxx_matches(StringView s, StringView with) {
+    const usize star = with.find('*');
+    if (star == StringView::npos) return s == with;
+    if (!s.starts_with(with.substr(0, star))) return false;
+    for (usize i = star; i <= s.size(); ++i)
+        if (cxx_matches(s.substr(i), with.substr(star + 1))) return true;
+    return false;
+}
+
+CxxTraits cxx_lib_traits(StringView full) {
+    static thread_local StringMap<CxxTraits> known;
+    auto [it, first] = known.try_emplace(String(full));
+    if (!first) return it->second;
+    const String name = full.starts_with("std::") ? String(full.substr(5)) : "::" + String(full);
+    for (auto [is, rest] : cxx_traits)
+        for (StringView n = cxx_word(rest, " \n"); !n.empty(); n = cxx_word(rest, " \n")) {
+            const bool takes = n[0] == '-';
+            // A pattern of the library's says nothing of a class of the program.
+            if (n.substr(takes).starts_with("::") != name.starts_with("::") || !cxx_matches(name, n.substr(takes))) continue;
+            if (takes) it->second.bits &= ~(u64{1} << u8(is));
+            else it->second.add(is);
+        }
+    return it->second;
+}
+
+CxxOp cxx_operator(StringView m) {
+    if (!m.starts_with("operator") || (m.size() > 8 && (std::isalnum(u8(m[8])) || m[8] == '_'))) return CxxOp::None;
+    static constexpr struct { StringView text; CxxOp op; } table[] = {
+        {"=", CxxOp::Assign}, {"[]", CxxOp::Index}, {"*", CxxOp::Star}, {"->", CxxOp::Arrow}, {"()", CxxOp::Call}, {"==", CxxOp::Equal}, {"!=", CxxOp::Unequal},
+        {"<", CxxOp::Order}, {">", CxxOp::Order}, {"<=", CxxOp::Order}, {">=", CxxOp::Order}, {"<=>", CxxOp::Order},
+        {"++", CxxOp::Step}, {"--", CxxOp::Step}, {"+=", CxxOp::Step}, {"-=", CxxOp::Step}, {">>", CxxOp::In}, {" bool", CxxOp::Bool}};
+    for (auto& [text, op] : table)
+        if (m.substr(8) == text) return op;
+    return CxxOp::Other;
+}
+
+// ---- The built-in library's own names
 
 static StringView cxx_pair(InitList<Pair<StringView, StringView>> table, StringView n) {
     for (auto& [from, to] : table)

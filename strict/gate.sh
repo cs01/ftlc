@@ -29,6 +29,10 @@ for t in $runners; do
   echo "$t: $(tail -1 "$tmp/$t")"
   [ "$(cat "$tmp/$t.rc")" = 0 ] || { tail -5 "$tmp/$t"; bad=1; }
 done
+bun strict/lib-notes.ts > "$tmp/notes" 2>&1 || bad=1
+tail -5 "$tmp/notes"
+bun strict/count-names.ts > "$tmp/names" 2>&1 || bad=1
+tail -1 "$tmp/names"
 bun strict/suite.ts > "$tmp/c" 2>&1 &
 [ -f strict/suite-cxx.ts ] && { bun strict/suite-cxx.ts > "$tmp/cxx-suite" 2>&1 & }
 wait

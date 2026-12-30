@@ -1,5 +1,6 @@
 // Reduced from programs that strict/gen-cxx.ts made: one per line, each with its correct twin.
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -145,3 +146,36 @@ namespace g79 { void f(Ints &o) { auto i = o.begin(); ++i; sink(i == o.end()); }
 // An element given to a library class that keeps it.
 namespace g80 { void f() { std::optional<std::unique_ptr<int>> u{std::make_unique<int>(3)}; eat(std::tuple<std::unique_ptr<int>>(std::move(u.value()))); } } // refused
 namespace g81 { void f() { std::unique_ptr<int> u = std::make_unique<int>(3); eat(std::tuple<std::unique_ptr<int>>(std::move(u))); } } // accepted
+
+// What other owners of a std::shared_ptr may change is reached one number or method at a time.
+namespace g82 { void f(std::shared_ptr<std::map<int, int>> o) { eat(std::move(*o)); } } // refused
+namespace g83 { void f(std::shared_ptr<std::string> o) { sink(*o); } } // refused
+namespace g84 { void f(std::shared_ptr<std::string> o) { std::string_view v = *o; sink(v); } } // refused
+namespace g85 { struct D { std::string s; }; void f(std::shared_ptr<D> o) { sink(o->s); } } // refused
+namespace g86 { void f(std::shared_ptr<std::vector<int>> o) { for (int x : *o) sink(x); } } // refused
+namespace g87 { void f(std::shared_ptr<std::vector<int>> o) { sink(o->at(0)); } } // refused
+namespace g88 { void f(std::shared_ptr<std::map<int, int>> o) { sink(o->at(1)); } } // refused
+namespace g89 { void f(std::shared_ptr<const std::string> o) { sink(*o); } } // accepted
+namespace g90 { void f(std::shared_ptr<std::vector<int>> o) { sink(o->size()); } } // accepted
+namespace g91 { struct D { int n = 1; }; void f(std::shared_ptr<D> o) { int x = o->n; sink(x); } } // accepted
+
+// _Nullable on a function template, on a result used where it is called, and in one arm of a condition.
+namespace g92 { template <class T> void f(T *_Nullable o) { sink(*o); } template void f<int>(int *_Nullable o); } // refused
+namespace g93 { template <class T> void f(T *_Nullable o) { if (o) sink(*o); } template void f<int>(int *_Nullable o); } // accepted
+namespace g94 { template <class T> T *_Nullable k(T *o) { return o; } void f(int *p) { sink(*k(p)); } } // refused
+namespace g95 { int *_Nullable k(int *o); void f(int *p) { const int &x = *k(p); sink(x); } } // refused
+namespace g96 { int *k(int *o); void f(int *p) { const int &x = *k(p); sink(x); } } // accepted
+namespace g97 { void f(bool b, int *_Nullable p, int *q) { sink(*(b ? p : q)); } } // refused
+namespace g98 { void f(bool b, int *p, int *q) { sink(*(b ? p : q)); } } // accepted
+
+// What a function of the unit returns can be anywhere in its argument, at any depth; so can what a lambda returns.
+namespace g99 { char &h(std::vector<std::string> &v [[clang::lifetimebound]]); void f(std::vector<std::string> &v) { auto &b = h(v); v[0].clear(); sink(b); } } // refused
+namespace g100 { char &h(std::vector<std::string> &v [[clang::lifetimebound]]); void f(std::vector<std::string> &v) { v[0].clear(); auto &b = h(v); sink(b); } } // accepted
+namespace g101 { void f(std::optional<Ints> o) { if (!o) return; auto g = [&]() -> auto & { return o.value().front(); }; auto &b = g(); o.value().clear(); sink(b); } } // refused
+namespace g102 { void f(std::array<Str, 2> o) { auto g = [&]() -> auto & { return o.front().front(); }; auto &b = g(); o = {}; sink(b); } } // refused
+namespace g103 { void f(std::array<Str, 2> o) { auto g = [&]() -> auto & { return o.front().front(); }; o = {}; auto &b = g(); sink(b); } } // accepted
+
+// The deduced result of a generic lambda.
+namespace g104 { void f() { auto l = [](auto w, Str o) { sink(w); View r = o; return r; }; (void)l(1, Str("a")); } } // refused
+namespace g105 { void f() { auto l = [](auto w) { sink(w); Str o = "a"; View r = o; return r; }; (void)l(1); } } // refused
+namespace g106 { void f() { auto l = [](auto w, Str o) { sink(w); return o; }; (void)l(1, Str("a")); } } // accepted

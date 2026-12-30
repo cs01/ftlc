@@ -131,21 +131,47 @@ Measured 2026-12-30, about 25,000 lines in all. In order:
 
 1. `strict_bounds.cpp` (4,117 lines) has its own walk of the tree. Move it to the shared flow graph, as null and
    ownership were, and split the prover (what follows from what) from the facts (what each statement shows).
-2. `CxxFlow::call` (315 lines) and `CxxFlow::walk` (220 lines) do many jobs each. The C++ flow also has its own loops and
-   joins, which the flow graph has once.
-3. Names of library functions inside C++ rule code (`strict_cxx_rules.cpp`, `strict_cxx_flow.cpp`,
-   `strict_cxx_builtin.h`) become columns of the table in `strict_cxx_lib.cpp`.
-4. Operators are found by comparing text (`c.member == "operator[]"`) on 58 lines of the C++ rules. `callee()` works out once
-   which operator a call is, as an enum, and what it does (reads an element, reaches through a pointer, replaces the
-   object) comes from the library table. Rules ask for what it does, not what it is called.
+2. The C++ flow has its own loops and joins, which the flow graph has once.
+
+Done for C++, 2026-12-30: what a library function does and what a library class is are the two tables of
+`strict_cxx_lib.cpp`, which also translate FTLC's built-in forms of library calls. A call is one record (`CxxSite`) that
+named steps read. `callee()` works out the operator once. `strict/count-names.ts` keeps library names out of rule code, and
+`strict/lib-notes.ts` compares the tables with Safe C++'s `safecxx-std.apinotes`: each difference is in
+`strict/lib-notes.txt` with its reason. API notes next to a header are read by `CxxNotes`; a key it has no rule for is an error.
 
 Each step has to leave every verdict the same (`strict/diff-base.sh`) and remove more lines than it adds.
 
 ## Messages: show where the borrow breaks
 
-FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. The C++ `--strict` error for the same
-mistake points only at the borrow, and for a range-for at the function. Give it the same three places, and print one of
-the two when both fire.
+FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. C++ `--strict` errors show the same three
+places since 2026-12-30, and only one of the two is printed. `strict/tests/cxx/messages` has the wanted text. For a borrow
+that came in as a parameter, the error is where the function borrows from it again or uses it. Safe C++ puts that error at
+the parameter, so `suite.ts` compares the parameter's line, which the error also shows.
 
 Error codes, 2026-12-30: done for both languages. C agrees on 1,738 of 1,762 lines and C++ on 858 of 901; the rest are
 listed in `baseline/codes.txt`.
+
+## The 30 C++ lines still accepted, by cause (2026-12-30)
+
+Each cause gets one general rule, biggest first. Finished means: no line left, or listed as out of scope with a reason;
+two fresh generator seeds of 5,000 with none accepted only by `--strict`; and one real C++ project checked.
+
+| Cause | Lines | Where |
+|---|---:|---|
+| A view of something nested in a container, while the outer one changes, or two overlapping views in one container | 7 | exchange-view-containers 58, merge-points 39, push-own-element 24, view-container-loop 118, view-container-overlap 54, 108, 150 |
+| What a callable object returns or may change when called | 5 | callable-result 43, 62, 104, 119, const-call-target 46 |
+| A view or iterator changed through a reference or by an algorithm | 5 | algorithm-lambda-capture 22, dangling-inferred-contract 24, library-roles 17, optional-rvalue-element-assign 39, outparam-flow 49 |
+| Coroutines: what `co_await` returns | 3 | coro-shareable 87, 90, 96 |
+| An owner class seen through its private base | 3 | owner-private-base 8, 14, 19 |
+| Two iterator parameters that may point to the same place | 2 | iterator-params-alias 8, 23 |
+| One each | 5 | const-unique-ptr-star 46, pmr-default-resource 90, range-one-container 14, rewrite-hints 51, static-const-table 19 |
+
+## Found with Safe C's playground examples (2026-12-30)
+
+8 of 11 give the same error lines as Safe C. The others:
+
+- `assert(p && "text"); p->n = 1;` is refused although `assert` has just tested `p`: a false error on ordinary code.
+- When a class that holds a borrow is refused for lacking lifetime parameters, its locals and temporaries are not refused
+  again (late-init.cpp 78, 81). The program is refused either way.
+- After a non-null member is given a value that may be null, reading through it is not a second error
+  (smart-pointer-contracts.cpp 25). The program is refused either way.
