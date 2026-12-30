@@ -501,7 +501,12 @@ struct Prover {
     Facts joined(const Facts& a, const Facts& b) const {
         if (!a.live) return b;
         if (!b.live) return a;
+        auto spots = [&](Facts& r) {
+            for (const Spot& x : b.spots)
+                if (find(r.spots, x.id, &Spot::id) == r.spots.end()) r.spots.push_back(x);
+        };
         Facts r;
+        if (a.limits == b.limits && a.facts == b.facts && a.nonzero == b.nonzero) return r = a, spots(r), r;
         // Two limits that changed in opposite directions can say less of the difference than both sides did.
         Vec<u32> up_a, up_b, down_a, down_b;
         for (usize i = 0, j = 0; i < a.limits.size() && j < b.limits.size();) {
@@ -532,8 +537,7 @@ struct Prover {
         for (u32 v : a.nonzero)
             if (contains(b.nonzero, v)) r.nonzero.push_back(v);
         r.spots = a.spots; // leaving one only loses facts, so one path's is as good as the other's
-        for (const Spot& x : b.spots)
-            if (find(r.spots, x.id, &Spot::id) == r.spots.end()) r.spots.push_back(x);
+        spots(r);
         return r;
     }
     // The state at a loop head after one more round: only what was known before and still is.

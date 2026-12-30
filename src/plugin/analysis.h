@@ -213,6 +213,8 @@ struct Pending {
 //   bool join(State& into, State&& from, const Edge&, bool settled)
 //                                                        'from' arrives where 'into' is already: true if 'into' changed;
 //                                                        what it says counts only at a loop head
+//   constexpr bool in_order                              optional, true: a step depends on nothing but its State, so one
+//                                                        pass settles everything
 //   State unreached()                                    optional: what blocks that nothing reaches start with; they
 //                                                        run once, settled, and nothing of them gets to the others
 // What a loop head holds only ever loses facts, so this ends if join does its part;
@@ -285,11 +287,12 @@ bool solve(const FunctionIn& f, typename A::State entry, A& a, int limit = 1000)
     // The analysis may have learned of new places on the way, so this ends with a pass that changes nothing.
     for (bool changed = !last; changed;) {
         changed = false;
+        constexpr bool in_order = requires { requires A::in_order; };
         for (u32 i = 0; i < n && f.blocks[i].reachable; ++i) {
             again = n, run(i);
             if (again == n) continue;
             if (++rounds[again] > limit) return false;
-            i = again - 1, changed = true;
+            i = again - 1, changed = !in_order;
         }
     }
     last = true;

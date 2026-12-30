@@ -14,6 +14,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
     using EK = Element::Kind;
     using Edge = Plugin::Edge;
     static constexpr u32 no_step = Plugin::no_step;
+    static constexpr bool in_order = true; // a place nothing has named yet has nothing to forget
 
     const Plugin::FunctionIn& in;
     const FlowBuilder& graph;
@@ -820,82 +821,50 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
 
     // ---- Stores
 
-    // Who wrote to memory: a store through a pointer, or a call.
-    struct Writer {
-        const Ptr* through = nullptr;
-        const StructDef* sd = nullptr;
+    // A store, or what a call may have written: by default anything, anywhere.
+    struct Write {
+        u32 at = 0;                    // the place, if it has a name
+        const Var* in = nullptr;       // the local it is a part of
+        const StructDef* sd = nullptr; // the field it is, wherever the struct is
         u64 field = 0;
-        const Var* only = nullptr; // the local it stores to
-        u32 except = 0;
-        bool pointer = false; // stores a pointer
-        bool no_text = false; // it points to a struct with a pointer in it, which no array of bytes is ever cast to
+        Mem mem = Mem::Any;
+        enum { Anything, Number, Pointer, Bytes } what = Anything; // Bytes: a struct, or what a library function writes
+        bool no_text = false; // it goes to a struct with a pointer in it, which no array of bytes is ever cast to
     };
-    bool may_hit(const Writer& w, u32 q) const {
-        const Var* v = var_of(q);
+    bool alone(const Write& w) const { return w.in && !reached(w.in); } // no pointer reaches what it writes to
+    // Whether w may have changed the number or pointer at q. This is as much as Safe C asks: for a number not which field
+    // or struct was written, but that a store by name changes no other field of the same object.
+    bool changes(const Write& w, u32 q) const {
         const Cell& x = places[q];
-        if (w.only && !x.through && v != w.only) return false;
-        if (!v || v->global) return true;
-        const bool fresh_memory = w.through && w.through->mem == Mem::Alloc;
-        if (!x.through) {
-            if (!reached(v)) return false;
-            if (fresh_memory) return false;
-        } else if (fresh_memory) {
-            u32 r = q;
-            while (places[r].kind != Cell::Root) r = places[r].up;
-            auto i = find(st->ptrs, r, &PtrInfo::at);
-            const Mem m = i == st->ptrs.end() ? Mem::Any : i->mem;
-            if (m == Mem::Param || (m == Mem::Alloc && i->from != w.through->from)) return false;
-        }
-        if (w.sd && x.kind == Cell::Field) return x.sd == w.sd && x.off == w.field;
-        return true;
+        const Var* v = var_of(q);
+        const bool number = x.ty->is_integer(), field = x.kind == Cell::Field, own = v && !v->global && !x.through;
+        if (quiet && field) return true;
+        const bool by_name = w.at && w.what != Write::Pointer && places[w.at].kind == Cell::Field && places[w.at].ty->is_integer();
+        const bool stored = number ? w.what != Write::Pointer : w.what == Write::Pointer || w.what == Write::Anything;
+        if (own && !number && w.in && v != w.in) return false; // one variable is not another
+        if (own && !(number && field && by_name)) return field ? reached(v) || (v == w.in && !w.at && stored) : stored && reached(v);
+        if (!number && alone(w)) return false;
+        if (number ? !stored && x.kind != Cell::Deref : w.sd && (!stored || (field && !(x.sd == w.sd && x.off == w.field)))) return false;
+        if (number && field && w.at && v == var_of(w.at)) return false;
+        if (w.mem != Mem::Alloc) return true;
+        // New memory is not what a parameter points to.
+        const auto i = v ? find(st->ptrs, roots.find(v)->second, &PtrInfo::at) : st->ptrs.end();
+        return i == st->ptrs.end() || i->mem != Mem::Param;
     }
-    void wrote(const Writer& w) {
+    void wrote(const Write& w) {
         for (u32 q = 1; q < places.size(); ++q) {
             const Type* t = places[q].ty;
-            if (q == w.except || !t) continue;
-            if (t->is_ptr()) {
-                // The characters it points to.
-                if (u32 v = made(Known::Len, q, 0)) kill(v);
-                if (!w.pointer && contents_hit(w, q)) {
-                    erase_if(st->zeros, [&](const Zero& z) { return z.base == q; });
-                }
-                if ((w.pointer || !w.sd) && may_hit(w, q) && (places[q].through || !w.through || w.pointer)) forget_pointer(q);
-            } else if (t->kind == TypeKind::Array) {
-                if (!w.pointer && contents_hit(w, q)) erase_if(st->zeros, [&](const Zero& z) { return z.base == q; });
+            if (q == w.at || !t) continue;
+            const bool array = t->kind == TypeKind::Array;
+            // The characters in it, or behind it.
+            if (t->is_ptr() && !alone(w)) forget_length(q);
+            if ((array || t->is_ptr()) && w.what != Write::Pointer && !w.no_text && w.mem != Mem::Alloc) {
+                const Var* own = array && !places[q].through ? var_of(q) : nullptr;
+                if (own && own->global) own = nullptr;
+                if (alone(w) ? own == w.in : !own || reached(own)) forget_terminator(q);
             }
+            if (t->is_integer() ? made(Known::Num, q, 0) && changes(w, q) : t->is_ptr() && changes(w, q)) forget_inside(q);
         }
-        const Mem mem = w.through ? w.through->mem : Mem::Any;
-        clobber(w.pointer, mem, w.except);
-    }
-    // A store, or a call, may change any number that is not a local's own: Safe C does not ask which field or
-    // struct was written. Not, though, another field of the object a store names.
-    void clobber(bool pointer, Mem mem, u32 except) {
-        const bool by_name = except && !pointer && places[except].kind == Cell::Field && places[except].ty->is_integer();
-        for (u32 q = 1; q < places.size(); ++q) {
-            const Cell& x = places[q];
-            const u32 v = x.ty && x.ty->is_integer() ? made(Known::Num, q, 0) : 0;
-            if (!v || q == except) continue;
-            const Var* r = var_of(q);
-            if (!quiet) {
-                if (r && !r->global && !x.through && (!by_name || x.kind == Cell::Root)) {
-                    if (escapes.contains(r)) kill(v);
-                    continue;
-                }
-                if (pointer && x.kind != Cell::Deref) continue;
-                if (except && x.kind == Cell::Field && r == var_of(except)) continue;
-                if (mem == Mem::Alloc && r && is_param(r) && !written.contains(r)) continue;
-            } else if (x.kind == Cell::Root) {
-                continue;
-            }
-            kill(v);
-        }
-    }
-    bool contents_hit(const Writer& w, u32 q) const {
-        if (w.no_text) return false;
-        const Var* v = var_of(q);
-        const Cell& x = places[q];
-        if (x.ty->kind == TypeKind::Array && !x.through && v && !v->global) return reached(v) && !(w.through && w.through->mem == Mem::Alloc);
-        return !(w.through && w.through->mem == Mem::Alloc);
     }
     void set_number(u32 at, const Lin& l) {
         const u32 v = num(at);
@@ -986,28 +955,15 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             if (field_key(f) == l.field) return f.ty->kind == TypeKind::Array;
         return false;
     }
-    void store_through(const Lv& l, const Type* t, u32 except) {
+    // Type t is stored to l, whose own value 'known' says is set after this.
+    void store_through(const Lv& l, const Type* t, u32 known) {
         const Var* v = var_of(l.local);
-        if (l.local && !(v && reached(v))) {
-            // A store by index into an array of a struct changes no field we follow, but may end a string.
-            if (!l.at) {
-                for (u32 q = 1; q < places.size(); ++q)
-                    if (places[q].ty && places[q].ty->kind == TypeKind::Array && var_of(q) == v)
-                        erase_if(st->zeros, [&](const Zero& z) { return z.base == q; });
-                    else if (places[q].ty && places[q].kind == Cell::Field && places[q].ty->is_integer() && !t->is_ptr() && in_member_array(l) && var_of(q) == v)
-                        kill(num(q));
-            }
-            if (l.at != l.local) clobber(t->is_ptr(), Mem::Any, except);
-            return;
-        }
+        if (l.at && l.at == l.local && !reached(v)) return;
         // Only the calls that work on it have the address of such a temporary.
         if (v && v->is_temp && is_wide(v->ty)) return;
-        Ptr via;
-        via.mem = l.from_mem, via.from = l.from;
-        Writer w;
-        w.through = &via, w.sd = l.sd, w.field = l.field, w.pointer = t->is_ptr(), w.except = except, w.only = l.local ? v : nullptr;
-        if (t->is_struct() || in_member_array(l)) w.sd = nullptr;
-        wrote(w);
+        const bool any_field = t->is_struct() || in_member_array(l);
+        wrote({known, l.local ? v : nullptr, any_field ? nullptr : l.sd, l.field, l.from_mem,
+               t->is_ptr() ? Write::Pointer : t->is_struct() ? Write::Bytes : Write::Number});
     }
     Val assign(const Expr* e, const Lv& l, Val v, bool first) {
         const Expr* lv = e->a;
@@ -1425,8 +1381,8 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
                 if (u32 k = made(Known::Len, q, 0)) kill(k);
             }
         if (v.local && var && !var->global) return;
-        Writer w;
-        w.through = &v, w.no_text = no_text;
+        Write w;
+        w.mem = v.mem, w.what = Write::Bytes, w.no_text = no_text;
         wrote(w);
     }
     Val result(const Call& c) {
