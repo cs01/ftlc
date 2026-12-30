@@ -30,6 +30,15 @@ Ann ann_token(u32 sym) {
     return Ann::Count;
 }
 
+Ann ann_attribute(u32 sym) {
+    StringView n = interner().name(sym);
+    if (n.size() > 4 && n.starts_with("__") && n.ends_with("__")) n = n.substr(2, n.size() - 4);
+    for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::TerminatedBy, Ann::Single,
+                  Ann::Indexable, Ann::BidiIndexable, Ann::UnsafeIndexable, Ann::Noescape})
+        if (ann_info(a).tok == n) return a;
+    return Ann::Count;
+}
+
 static constexpr u64 ann_bit(Ann a) { return u64{1} << u32(a); }
 static constexpr u64 null_kinds = ann_bit(Ann::Nullable) | ann_bit(Ann::Nonnull) | ann_bit(Ann::NullUnspecified);
 static constexpr u64 bounds_kinds = ann_bit(Ann::Single) | ann_bit(Ann::Indexable) | ann_bit(Ann::BidiIndexable)

@@ -88,6 +88,8 @@ struct AnnInfo {
 const AnnInfo& ann_info(Ann a);
 // The annotation this token spells, or Ann::Count.
 Ann ann_token(u32 sym);
+// The one '__attribute__((name))' means, or Ann::Count.
+Ann ann_attribute(u32 sym);
 
 // One annotation as written, with what its argument names.
 struct StrictNote {

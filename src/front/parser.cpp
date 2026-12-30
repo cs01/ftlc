@@ -988,6 +988,19 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             packed_mark.sym = 0;
             continue;
         }
+        if (strict_safe && t[i].kind == Tok::Ident && (t[i].sym == sym_attr || t[i].sym == sym_attr2) && i + 5 < t.size()
+            && t[i + 1].kind == Tok::LParen && t[i + 2].kind == Tok::LParen && t[i + 3].kind == Tok::Ident)
+            if (Ann a = ann_attribute(t[i + 3].sym); a != Ann::Count) {
+                usize c = i + 3;
+                LexResult::StrictRec rec;
+                rec.at = u32(w), rec.kind = u8(a), rec.loc = t[c].loc();
+                if (ann_info(a).args != AnnArgs::None && t[c + 1].kind == Tok::LParen) rec.args = paren_arg(++c);
+                if (c + 2 < t.size() && t[c + 1].kind == Tok::RParen && t[c + 2].kind == Tok::RParen) {
+                    lx.strict_recs.push_back(std::move(rec));
+                    i = c + 3;
+                    continue;
+                }
+            }
         if (Ann a = strict_safe && t[i].kind == Tok::Ident ? ann_token(t[i].sym) : Ann::Count; a != Ann::Count) {
             LexResult::StrictRec rec;
             rec.at = u32(w), rec.kind = u8(a), rec.loc = t[i].loc();
