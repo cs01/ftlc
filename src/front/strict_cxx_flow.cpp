@@ -624,6 +624,8 @@ struct CxxFlow {
     CxxValue value(const Expr* e) {
         CxxValue r;
         if (!e) return r;
+        const bool made = std::exchange(referring, false);
+        if (made) reference_made(e);
         switch (e->kind) {
             case ExprKind::Int: case ExprKind::Float: case ExprKind::Str: case ExprKind::FuncRef: return r;
             case ExprKind::Var: {
@@ -659,14 +661,17 @@ struct CxxFlow {
                 }
                 if (const Expr* gone = cxx_destroyed(e)) return destroy_owner(e, gone), r;
                 value(e->a);
+                referring = made;
                 return value(e->b);
             case ExprKind::Cond: {
                 if (const Expr* o = cxx_string_data(e)) return r.loans = elements(o, e->loc), r;
                 if (const Expr* gone = cxx_destroyed(e)) return destroy_owner(e, gone), r;
                 CxxState f;
                 condition(e->a, f);
+                referring = made;
                 CxxValue x = value(e->b);
                 std::swap(st, f);
+                referring = made;
                 CxxValue y = value(e->third());
                 st.join(f, e->loc);
                 cxx_add(x.loans, y.loans);
@@ -679,6 +684,7 @@ struct CxxFlow {
                 return r;
             }
             case ExprKind::Cast: {
+                referring = made;
                 r = value(e->a);
                 if (!ty.borrows(e->ty) && !cxx_address_word(e->ty)) r.loans.clear();
                 return r;
@@ -764,6 +770,7 @@ struct CxxFlow {
     }
     CxxValue assign(const Expr* e) {
         if (const Expr* o = cxx_owner_word(strip(e->a))) return owner_store(e, o);
+        referring = refers(e->a->ty) || (e->a->kind == ExprKind::Var && (refers(e->a->var->ty) || (e->a->var->is_temp && e->a->var->ty->is_ptr() && strip(e->b)->kind == ExprKind::Member))) || (e->a->kind == ExprKind::Member && e->a->ty->is_ptr() && ty.cls(e->a->a->ty) && ty.cls(e->a->a->ty)->closure);
         CxxValue v = value(e->b);
         if (CxxTypes::bare(e->a->ty)->is_owning()) {
             // The bits of a whole string or vector: what the old value held is gone.
@@ -826,6 +833,7 @@ struct CxxFlow {
                 if (i >= self) direct[i] = a[i].loans;
                 continue;
             }
+            referring = i >= first && i < n && refers(f->ty->params[i]);
             a[i] = value(e->args()[i]);
             use(a[i].loans);
             // A later argument's call can end what this one borrows.
@@ -1742,6 +1750,7 @@ struct CxxFlow {
                     },
                     false);
             case StmtKind::Return: {
+                referring = s->expr && refers(fn->ty->base);
                 CxxValue v = value(s->expr);
                 if (s->expr) hand_out(v.loans, fn->ty->base, s->loc);
                 returns(v.loans, s->loc);

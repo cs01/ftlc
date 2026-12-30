@@ -169,6 +169,16 @@ struct CxxRules {
             return report(e->loc, "'" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.member == "close") return report(e->loc, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
+            // The C library reads text up to its terminator, which a view or an array of char need not have.
+            if (ty.built_in_call(f) && written())
+                for (usize i = 0; i < n; ++i) {
+                    const Type* pt = f->ty->params[i];
+                    if (pt->kind != TypeKind::Ptr || pt->base->kind != TypeKind::Char) continue;
+                    const Expr* a = strip(e->args()[i]);
+                    if (a->kind == ExprKind::AddrOf) a = strip(a->a);
+                    const bool ends = a->kind == ExprKind::Str || a->kind == ExprKind::Int || a->ty->nullp || (a->kind == ExprKind::Call && a->fn && (interner().name(a->fn->name) == "__ftl_str_cstr" || ty.callee(a->fn, a).member == "c_str"));
+                    if (!ends) return report(e->args()[i]->loc, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
+                }
             if (posix(c.member))
                 for (usize i = 0; i < n; ++i)
                     if (f->ty->params[i]->kind == TypeKind::Ptr && strip(e->args()[i])->kind != ExprKind::Int)
@@ -338,6 +348,8 @@ struct CxxRules {
             const usize count = c.member.starts_with("find") || c.member == "rfind" ? i + 2 : i + 1;
             const bool counted = count < n && f->ty->params[count]->is_integer();
             if (const Expr* m = counted ? strip(e->args()[count]) : nullptr; m && m->kind == ExprKind::Int && obj && obj->view && known_length(a) >= m->ival) continue;
+            if (obj && a->kind != ExprKind::Int && (obj->name == "std::unique_ptr" || obj->name == "std::shared_ptr")) return report(e->args()[i]->loc, "nothing says that this raw pointer has no other owner, who would free it too: use std::make_unique or std::make_shared, or move the owner"), true;
+            if (obj && !c.ctor && obj->name.ends_with("stream")) return report(e->args()[i]->loc, "nothing checks how much memory there is at this raw pointer: use << with a std::string_view, or std::getline"), true;
             if (text && (a->kind != ExprKind::Str || counted || c.member == "replace"))
                 return report(e->args()[i]->loc, "nothing checks where the text at this raw pointer ends: use a std::string_view"), true;
             if (obj && obj->name == "std::optional" && c.op_assign) return report(e->loc, "std::optional would build its value from a raw pointer nothing follows: name the type, as in std::string(\"...\")"), true;

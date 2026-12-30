@@ -199,6 +199,13 @@
             return report(at, "nothing checks an iterator of this container against its end: use a range-for loop, or look the key up with contains() and at()");
         if (!v || moved || !st.in_range.contains(v)) report(at, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
     }
+    // Set while evaluating what a reference is made from: *it is then just the pointer inside the iterator, read by nobody yet.
+    bool referring = false;
+    static bool refers(const Type* t) { return t && t->kind == TypeKind::Ref && !t->copy_in; }
+    void reference_made(const Expr* e) {
+        if ((e->kind == ExprKind::Member && !e->ival && library_iterator(e->a->ty)) || ((e->kind == ExprKind::Var || e->kind == ExprKind::Call) && !refers(e->kind == ExprKind::Var ? e->var->ty : e->fn ? e->fn->ty->base : nullptr) && library_pointer(e)))
+            iterator_read(e, e->loc);
+    }
     CxxValue iterator_step(const Expr* e) {
         CxxValue r = value(e->a);
         bool any = false;
@@ -539,6 +546,8 @@
         };
         for (usize i = 0; i < args.size(); ++i) {
             const char d = does(i);
+            // *it handed to a string operation, which reads the text there.
+            referring = d != 'n' && d != 'f' && name.starts_with("__ftl_str");
             a[i] = d == 'n' || d == 'f' ? value_quiet(args[i]).loans : value(args[i]).loans;
             if (d == 'n' || d == 'f') continue;
             use(a[i]);
