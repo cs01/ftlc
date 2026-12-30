@@ -92,3 +92,15 @@ Each step is done when its tests move in the table and none regress.
 - Refuse unless proven: an unknown construct in `--strict` is an error, never a pass.
 - A check lands with the tests it moves; the harness is the judge, not hand-written cases.
 - This tree is a local branch of rysana-os/ftlc. Nothing is pushed anywhere.
+
+## Error codes
+
+Every `--strict` error ends in the code Safe C (`[SC0023]`) or Safe C++ (`[SCX0095]`) gives the same mistake, so its
+pages on each code serve here too. The code is an argument where the error is reported, not a lookup by text. An error
+from a rule that Safe C doesn't have is printed without a code, never with a near one.
+
+`strict/codes-vote.ts` pairs messages with codes by running both compilers on the same lines. Its first run found one
+clear code for 281 of 317 C messages and 81 of 143 C++ messages; the others are decided by reading the two rules.
+
+1. C++ files, then the C files once the work on them is merged.
+2. A check in `strict/gate.sh`: on every line both compilers refuse, the codes agree, or the line is listed.
