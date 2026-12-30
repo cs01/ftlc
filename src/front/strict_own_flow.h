@@ -749,7 +749,7 @@ struct OwnFlow {
         a = OwnRules::elem(a);
         const StructDef* sd = OwnRules::ptr(a) ? OwnRules::rec(a.t->base) : nullptr;
         const StringView tag = sd ? interner().name(sd->name) : StringView();
-        if (tag == "_IO_FILE" || tag == "__sFILE" || tag == "FILE") return "fclose";
+        if (tag == "__ftl_FILE" || tag == "_IO_FILE" || tag == "__sFILE" || tag == "FILE") return "fclose";
         String out;
         for (const auto& [n, i] : r.dealloc_arg) {
             const Func* d = function_named(n);

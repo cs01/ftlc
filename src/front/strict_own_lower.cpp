@@ -768,10 +768,23 @@ struct OwnLower {
             const Expr* a = args[k];
             c.in.push_back(argument(a, k < fn->ty->params.size() ? fn->ty->params[k] : nullptr));
         }
+        // C does not say when a struct argument is copied: a lock given back by a later argument may come first.
+        if (args.size() > first + 1)
+            for (usize k = first; k < args.size(); ++k)
+                if (const Expr* g = copied_global(args[k])) load(addr(g), ann(g), args[k]->loc);
         c.ty = into ? OwnT{struct_result(fn, args), nullptr, 0} : ann(e);
         const u32 v = put(std::move(c));
         if (never_returns(fn) || n == "__builtin_trap" || n == "__builtin_unreachable") stop(loc);
         return v;
+    }
+    static const Expr* copied_global(const Expr* a) {
+        if (a->kind == ExprKind::Comma && a->a->kind == ExprKind::Assign && a->a->a->kind == ExprKind::Var
+            && a->a->a->var->is_temp == Var::call_copy)
+            a = a->a->b;
+        if (!a->ty->is_struct()) return nullptr;
+        const Expr* root = a;
+        while (root->kind == ExprKind::Member) root = root->a;
+        return root->kind == ExprKind::Var && root->var->global ? a : nullptr;
     }
     static const Type* struct_result(const Func* fn, const Vec<Expr*>& args) {
         (void)fn;
