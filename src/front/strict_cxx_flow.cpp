@@ -1225,7 +1225,7 @@ struct CxxFlow {
         for (usize i = f->hidden; i < n && i < f->ty->params.size(); ++i)
             if (f->ty->params[i]->kind == TypeKind::Ref) reference_from(e->args()[i]);
         // Whoever takes the value out of what a const owner holds changes it.
-        if (c.std && !f->cls && c.member == "move" && n == 1 && !CxxTypes::is_const(CxxTypes::pointee(f->ty->params[0])))
+        if ((c.std || c.system) && !f->cls && c.member == "move" && n == 1 && !CxxTypes::is_const(CxxTypes::pointee(f->ty->params[0])))
             for (const CxxHeld& h : direct[0]) frozen(h.loan, e->args()[0]->loc);
         checks_after(f, c, obj);
         moved_on(e, f, c, self, n);

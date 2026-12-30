@@ -1027,7 +1027,7 @@ void Parser::strict_cxx_globals() {
                 if (const Type* t = m->ty->params.back(); t->kind == TypeKind::Ref && CxxTypes::pointee(t) == CxxTypes::bare(f->cls)) ++copies;
         const SrcLoc at = toks_[sd->def_pos].loc();
         if (sd->deleted_members || (sd->sm.declared && sd->sm.deleted) || sd->def_pos < user_start_) continue;
-        if (copies < 4 && cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line))
+        if (copies < 4 && cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line) && told.insert(CxxUnit::key(at)).second)
             error(at, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and "
                       "assignments, or '= delete' them");
     }

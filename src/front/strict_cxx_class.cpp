@@ -293,6 +293,8 @@ struct CxxClassRules {
     void method(const Func* f, const Stmt* body) {
         if (!f->cls || !f->cls->sd) return;
         const StructDef* sd = f->cls->sd;
+        // The author of an __unsafe class answers for what it guards, but not for what its checked methods read before a wait.
+        if (ty.cls(sd).unsafe && !sd->is_closure && !f->is_static && !f->is_ctor && f->method != S_dtor && std::ranges::any_of(sd->fields, [&](const Field& x) { return mutex(ty, x.ty); })) waits_first(f, body);
         if (!monitor(ty, sd) || cxx_unit.in_unsafe(p.toks_[sd->def_pos].loc())) return;
         const CxxFnFacts* facts = cxx_unit.fn(f->loc);
         const bool instance = !f->is_static && !f->is_ctor && f->method != S_dtor;
@@ -310,6 +312,8 @@ struct CxxClassRules {
         std::function<void(const Expr*)> in = [&](const Expr* e) {
             if (!e) return;
             if (e->kind == ExprKind::Var && e->var == self) names = true;
+            if (e->kind == ExprKind::Member && e->a && CxxTypes::pointee(e->a->ty)->is_struct() && CxxTypes::pointee(e->a->ty)->sd == sd && !mutex(ty, e->ty))
+                if (const Expr* o = bare_expr(e->a); !(o && o->kind == ExprKind::Var && o->var == self)) say(e->loc, "this reads what a mutex guards through another name, and nothing shows that object's mutex is the one held: use the field of this object");
             if (e->kind == ExprKind::Call && e->fn && e->fn->cls && !e->fn->is_static && !e->args().empty()) {
                 const usize at = usize(max(ty.callee(e->fn).sret, 0));
                 const Expr* o = at < e->args().size() ? bare_expr(e->args()[at]) : nullptr;
