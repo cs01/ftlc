@@ -2197,6 +2197,7 @@ struct Parser::StrictBounds {
         st.zeros.push_back({v.base, pos, 0});
     }
 
+    static constexpr const char* two_kinds = "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'";
     static bool by_name(const Val& v, const Expr* x) { return v.p.counted && bare(x)->kind != ExprKind::Add && bare(x)->kind != ExprKind::Sub; }
     Val choose(const Expr* e) {
         BoundsState other;
@@ -2235,6 +2236,9 @@ struct Parser::StrictBounds {
         if (!e->ty->is_ptr()) return v;
         // An arm that is null says nothing against the other.
         const bool only_c = b.p.kind == Ptr::Null || !b_runs, only_b = c.p.kind == Ptr::Null || !c_runs;
+        // An arm that never runs is still one side.
+        if (b.p.kind != Ptr::Null && c.p.kind != Ptr::Null && (b.p.kind == Ptr::Terminated) != (c.p.kind == Ptr::Terminated) && !b.p.literal && !c.p.literal && b_runs != c_runs)
+            flat(e->loc, "{}", String(two_kinds));
         // Where it points is known only from two arms that are not.
         if (only_c && !only_b) return c.p.known &= (!b_runs || c.p.kind != Ptr::Wide) && !by_name(c, e->c), c;
         if (only_b) return b.p.known &= (!c_runs || b.p.kind != Ptr::Wide) && !by_name(b, e->b), b;
@@ -2244,7 +2248,7 @@ struct Parser::StrictBounds {
             if (b.p.kind == Ptr::Terminated && c.p.literal) return v;
             if (c.p.kind == Ptr::Terminated && b.p.literal) return v.p = c.p, v;
             if ((b.p.kind == Ptr::Terminated) != (c.p.kind == Ptr::Terminated))
-                flat(e->loc, "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'");
+                flat(e->loc, "{}", String(two_kinds));
             v.p.kind = Ptr::Wide;
         }
         v.p.known = b.p.known && c.p.known && !(named && v.p.kind == Ptr::Wide);

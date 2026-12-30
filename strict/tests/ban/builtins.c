@@ -56,3 +56,8 @@ int f52(int a, int *p) { return __builtin_expect_with_probability(a, 1, 0.9) + *
 void f53(int *_Nullable p) { if (!p) __builtin_trap(); *p = 1; }
 double f54(double x) { int e; double m; __unsafe { m = __builtin_frexp(x, &e); } return m + e; }
 double _Complex f55(double _Complex z) { return ~z; }
+// GCC has these, Clang does not.
+void g1(void) { __builtin_exit(1); } // refused
+int g2(int n) { return __builtin_add_overflow_p(n, 1, 0); } // refused
+int g3(int c) { return __builtin_isdigit(c); } // refused
+int g4(int c) { return __builtin_abs(c) + __builtin_popcount(3) + __builtin_ffs(c); }
