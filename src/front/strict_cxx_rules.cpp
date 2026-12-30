@@ -234,6 +234,17 @@ struct CxxRules {
                     report(e->loc, "nothing follows what the result of a std::function points to: return a value");
     }
 
+    // A view or pointer captured by reference: what the lambda's body points it at is not seen where it is called.
+    void captured_views() {
+        if (!fn->cls || !fn->cls->sd || !fn->cls->sd->is_closure) return;
+        // The front end makes a coroutine's body a closure over the copies its frame keeps, returned by a second one.
+        auto frame = [](const Func* g) { return std::ranges::any_of(g->params, [](const Var* v) { return v && v->name && interner().name(v->name) == "__ftl_pr"; }); };
+        const Type* made = fn->ty->base;
+        if (frame(fn) || (made && made->is_struct() && made->sd && made->sd->is_closure && std::ranges::any_of(made->sd->methods, frame))) return;
+        for (const Field& x : fn->cls->sd->fields)
+            if ((x.ty->kind == TypeKind::Ref || x.ty->kind == TypeKind::Ptr) && !x.ty->copy_in && interner().name(x.name) != "this" && ty.borrows(x.ty->base) && !(ty.cls(x.ty->base) && ty.cls(x.ty->base)->closure))
+                return report(fn->loc, "a lambda that captures a view, reference or iterator by reference could make it point at something shorter-lived: capture it by value");
+    }
     // The built-in std::function has no constructor call to look at: the callable is written straight into its storage.
     void stored_callable(const Expr* e) {
         const Expr* to = strip(e->a);

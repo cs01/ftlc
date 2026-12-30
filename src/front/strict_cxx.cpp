@@ -132,6 +132,7 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     rules.signature(pos_ ? toks_[pos_ - 1].loc() : f->loc, falls_through(body));
     rules.stmt(body);
     rules.coroutine(body);
+    rules.captured_views();
     CxxFlow{*this, f, types}.run(body);
 }
 

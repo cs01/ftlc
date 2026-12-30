@@ -96,11 +96,10 @@ struct CxxTypes {
         if (c.name.starts_with("std::pmr::") && !c.name.ends_with("string_view")) c.view = c.borrows = c.writes = false;
         c.plain = (!sd->dtor || sd->dtor->defaulted) && !(c.std && c.owner);
         bool arg_const = false;
-        for (auto& [n, a] : sd->bindings)
-            if (a.ty) {
-                if (c.std || c.owner) c.borrows |= borrows(a.ty), c.writes |= writes(a.ty);
-                arg_const |= is_const(a.ty);
-            }
+        each_bound(sd, [&](const Type* a) {
+            if (c.std || c.owner) c.borrows |= borrows(a), c.writes |= writes(a);
+            arg_const |= is_const(a);
+        });
         if (arg_const && c.view) c.writes = false;
         if (!c.std && !c.owner)
             for (const Field& f : sd->fields)
@@ -127,6 +126,15 @@ struct CxxTypes {
         t = bare(t);
         return t && t->is_struct() && t->sd ? &cls(t->sd) : nullptr;
     }
+    // The types a class template is given, those of a pack included. A std::function's are its parameters, which it does not hold.
+    template <typename F> static void each_bound(const StructDef* sd, const F& f) {
+        for (auto& [n, a] : sd->bindings) {
+            if (!a.ty) continue;
+            if (!a.ty->pack) f(a.ty);
+            else if (const StringView n = interner().name(sd->name); !n.starts_with("function") && !n.starts_with("move_only_function") && !n.starts_with("__ftl_function"))
+                for (const Type* t : a.ty->params) f(t);
+        }
+    }
     bool borrows(const Type* t) {
         t = bare(t);
         while (t->kind == TypeKind::Array) t = bare(t->base);
@@ -146,8 +154,11 @@ struct CxxTypes {
         t = pointee(t);
         const CxxClass* k = cls(t);
         if (!k || depth > 6) return true;
-        for (auto& [n, a] : t->sd->bindings)
-            if (a.ty && ((k->name == "std::shared_ptr" && !is_const(a.ty) && !shareable(a.ty)) || ((k->std || k->view || k->owner) && !sendable(a.ty, depth + 1)))) return false;
+        bool ok = true;
+        each_bound(t->sd, [&](const Type* a) {
+            if ((k->name == "std::shared_ptr" && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a, depth + 1))) ok = false;
+        });
+        if (!ok) return false;
         if (!k->std && !k->view && !k->owner && !k->unsafe)
             for (const Field& f : t->sd->fields)
                 if (!sendable(f.ty, depth + 1)) return false;
@@ -177,8 +188,11 @@ struct CxxTypes {
         const CxxClass* k = cls(t);
         if (!k || k->view || depth > 6) return false;
         if (k->std && k->owner && k->name != "std::array" && k->name != "std::pair" && k->name != "std::tuple" && k->name != "std::optional") return true;
-        if (k->std)
-            return std::ranges::any_of(t->sd->bindings, [&](auto& b) { return b.second.ty && owns(b.second.ty, depth + 1); });
+        if (k->std) {
+            bool any = false;
+            each_bound(t->sd, [&](const Type* a) { any |= owns(a, depth + 1); });
+            return any;
+        }
         return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty, depth + 1); });
     }
     // A view through which memory can be freed.
@@ -896,6 +910,7 @@ struct CxxFlow {
                 for (const CxxHeld& h : inner[i])
                     if (h.loan.writes) change(h.loan.place, e->loc, true, a[i].via);
         }
+        moved_on(e, f, c, self, n);
         if (c.std && n > self) inserting(e, f, c, direct, inner, self, n);
         if (c.std && n > self) library_overlap(e, f, c, direct, inner, self, c.method ? first : self + 1, n);
         else overlap(e, f, c, direct, inner, self, n);
@@ -1125,7 +1140,7 @@ struct CxxFlow {
                     const CxxPlace &o = x.loan.place, &q = y.loan.place;
                     const Type* pt = f->ty->params[i];
                     const usize deep = q.path.size() - min(o.path.size(), q.path.size());
-                    const bool inside = q.held_by(o), part = inside && (deep > 1 || (q == o && pt->kind == TypeKind::Ref && !pt->copy_in) || (pt->rref && !y.loan.place.root->is_temp));
+                    const bool inside = q.held_by(o), part = inside && (deep > 1 || (deep && !pt->rref && cxx_one_of(c.member, {"resize", "assign"})) || (q == o && pt->kind == TypeKind::Ref && !pt->copy_in) || (pt->rref && !y.loan.place.root->is_temp));
                     if (swaps ? (inside || o.held_by(q)) : part)
                         report(e->args()[i]->loc, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first"),
                             (swaps || pt->rref) ? freed_by_call(inside ? y.loan : x.loan) : void();
@@ -1181,11 +1196,12 @@ struct CxxFlow {
     // For an object about to be given a new value: what it held does not matter.
     CxxValue value_quiet(const Expr* e) {
         CxxState keep = st;
+        const bool was = reported_off;
         reported_off = true;
         const usize g = giving.size();
         CxxValue v = value(strip(e));
         giving.resize(min(g, giving.size()));
-        reported_off = false;
+        reported_off = was;
         st = std::move(keep);
         return v;
     }
@@ -1812,7 +1828,12 @@ struct CxxFlow {
                 if (h.end == CxxEnd::Scope || h.end == CxxEnd::Temporary) use({h});
                 else if (h.end == CxxEnd::Live && is_local(x) && !h.loan.place.from_caller() && x != v)
                     report(h.loan.at, "this stores a borrow of " + name(x) + " in an object of the caller, and " + name(x) + " is destroyed when the function returns: store the value itself");
-                else if (h.loan.place.from_caller() && x != v && i >= fn->hidden && v->ty->kind == TypeKind::Ref && !v->ty->rref)
+                else if (h.loan.place.from_caller() && x != v && fn->cls && !fn->is_static && !fn->is_ctor && i + 1 == fn->hidden) {
+                    // A caller knows that a method may keep the views it is given, not that it may keep what a plain reference is to.
+                    for (usize j = fn->hidden; j < fn->params.size(); ++j)
+                        if (fn->params[j] == x && x->ty->kind == TypeKind::Ref && !ty.borrows(x->ty->base) && !(facts && std::ranges::any_of(facts->stores, [&](auto& s) { return usize(s.first) == j - fn->hidden; })))
+                            report(ty.param_loc(fn, facts, j - fn->hidden), "the object keeps a borrow of this parameter, which callers cannot see: annotate it [[clang::lifetime_capture_by(this)]], or take a view");
+                } else if (h.loan.place.from_caller() && x != v && i >= fn->hidden && v->ty->kind == TypeKind::Ref && !v->ty->rref)
                     for (usize j = fn->hidden; j < fn->params.size(); ++j)
                         if (fn->params[j] == x && !(facts && std::ranges::any_of(facts->stores, [&](auto& s) { return usize(s.first) == j - fn->hidden; })))
                             report(ty.param_loc(fn, facts, j - fn->hidden), "the function stores a borrow of this parameter in " + name(v) + ", which callers cannot see: annotate it [[clang::lifetime_capture_by("

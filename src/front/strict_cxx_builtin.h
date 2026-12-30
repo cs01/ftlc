@@ -104,6 +104,15 @@
     void front_end_loop(const Expr* e) {
         if (!e) return;
         if (e->kind == ExprKind::Var && e->var->is_temp) loop_temps.insert(var_of(e));
+        // A temporary that is the range itself lives as long as the loop.
+        if (e->kind == ExprKind::Assign) {
+            const Expr* o = strip(e->b);
+            while (o->kind == ExprKind::Comma) o = strip(o->b);
+            if (const Expr* s = cxx_string_data(o)) o = s;
+            else if (const Expr* w = cxx_owner_word(o)) o = w;
+            else if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+            if (o->kind == ExprKind::Var && o->var->is_temp) kept.insert(var_of(o));
+        }
         front_end_loop(e->a), front_end_loop(e->b);
         for (const Expr* x : e->args()) front_end_loop(x);
     }
@@ -221,10 +230,10 @@
             const Expr* e = end_call(r);
             // The call is evaluated into a temporary before the comparison.
             if (!e && made->kind == ExprKind::Comma) e = end_call(made->a);
-            auto held = st.held.find(v);
-            if (!e || held == st.held.end()) continue;
+            if (!e) continue;
             const CxxLoans of = value_quiet(e->args()[usize(max(ty.callee(e->fn, e).sret, 0))]).loans;
-            if (of.size() != 1 || !std::ranges::all_of(held->second, [&](const CxxHeld& h) { return h.loan.place.within(of[0].loan.place) || of[0].loan.place.within(h.loan.place); })) continue;
+            auto held = st.held.find(v);
+            if (of.size() != 1 || held == st.held.end() || held->second.empty() || !std::ranges::all_of(held->second, [&](const CxxHeld& h) { return h.loan.place.within(of[0].loan.place) || of[0].loan.place.within(h.loan.place); })) continue;
             (same ? f : st).in_range[v] = true;
             return;
         }
@@ -359,7 +368,12 @@
             if (k) return library_iterator(f->ty->params[i]) && !k->name.contains("insert_iterator") && !k->name.contains("stream") && !k->name.contains("directory");
             return f->ty->params[i]->is_ptr() && library_pointer(e->args()[i]);
         };
+        const CxxClass* made = c.ctor ? ty.cls(f->cls) : nullptr;
         for (usize i = first; i < n; ++i) {
+            // A container or span made from a pointer, for as many elements as it is told.
+            if (made && (made->name == "std::span" || (made->lib && made->lib->members.size() > 8)) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i)
+                && made->name != "std::basic_string" && made->name != "std::basic_string_view")
+                return report(e->args()[i]->loc, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
             const SrcLoc at = e->args()[i]->loc;
             if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[i])); k && !k->name.contains("contig_iter") && !k->name.ends_with("reverse_iterator") && !k->name.ends_with("move_iterator"))
@@ -397,6 +411,17 @@
         if (cxx_one_of(c.member, {"pop_front", "pop_back", "pop"}) && !c.cls.contains("filesystem")) needs_element(object, e->loc);
         if ((c.member == "remove_prefix" || c.member == "remove_suffix") && !(strip(e->args().back())->kind == ExprKind::Int && strip(e->args().back())->ival == 1 && holds_element(object))) report(e->loc, "nothing checks that the view is this long: use substr(), which does");
     }
+    // A call that may move an iterator, or shorten a view, it is given.
+    void moved_on(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize n) {
+        for (usize i = self; i < n; ++i) {
+            const Expr* o = strip(e->args()[i]);
+            if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+            if (o->kind != ExprKind::Var || (c.method && i == self ? f->const_method || !cxx_one_of(c.member, {"operator++", "operator--", "operator+=", "operator-=", "operator=", "remove_prefix", "remove_suffix", "swap"}) : !ty.param_writes(f, i))) continue;
+            st.in_range.erase(var_of(o));
+            const CxxClass* k = ty.cls(CxxTypes::pointee(o->var->ty));
+            if (k && k->view) std::erase_if(st.some, [&](auto& x) { return x.first.root == var_of(o); });
+        }
+    }
     // Writing through a std::back_inserter changes the container.
     void inserting(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize n) {
         if (c.ctor || c.dtor) return;
@@ -410,6 +435,10 @@
                     const Expr* o = strip(e->args()[i]);
                     if (o->kind == ExprKind::AddrOf) o = strip(o->a);
                     change(x, e->loc, true, o->kind == ExprKind::Var ? var_of(o) : nullptr);
+                    // What the algorithm read may be, or may hold, what the new elements borrow.
+                    if (!ty.borrows(CxxTypes::element_of(CxxTypes::pointee(x.root->ty)))) continue;
+                    for (usize k = self; k < n; ++k)
+                        if (k != i) keep(x.root, content(inner[k]), e->loc), keep(x.root, inner[k], e->loc);
                 }
             }
     }
@@ -425,8 +454,9 @@
         const Type* pt = f->ty->params[i];
         const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
         if (!k || !k->owner || k->borrows || pt->kind != TypeKind::Ref) return;
-        const auto& bindings = (c.on ? c.on : CxxTypes::bare(f->cls)->sd)->bindings;
-        if (std::ranges::none_of(bindings, [&](auto& b) { const CxxClass* q = b.second.ty ? ty.cls(b.second.ty) : nullptr; return q && q->view; })) return;
+        bool views = false;
+        CxxTypes::each_bound(c.on ? c.on : CxxTypes::bare(f->cls)->sd, [&](const Type* t) { views |= ty.borrows(t); });
+        if (!views) return;
         for (CxxHeld h : direct) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(inner, {h});
     }
 
