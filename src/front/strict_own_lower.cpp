@@ -1057,6 +1057,7 @@ struct OwnLower {
         i32 n = 0;
         for (const Var* v : f->params) {
             if (OwnRules::name(v) == "__ret" && f->hidden) continue;
+            if (usize(n) + f->hidden >= f->ty->params.size()) break; // where '...' is kept has no declared type
             OwnSlot x;
             x.var = v, x.name = String(OwnRules::name(v)), x.param = n, x.ty = r.param(f, usize(n));
             const u32 at = slot(std::move(x), v->loc.line ? v->loc : f->loc);

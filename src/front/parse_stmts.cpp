@@ -4575,7 +4575,8 @@ bool Parser::declares_condition() const {
 }
 
 Expr* Parser::condition_or_decl(Stmt* s, bool decl_only) {
-    if (!cxx()) return expression();
+    // C2y also declares a variable before the test. Only --strict accepts it, as Safe C does.
+    if (!cxx() && !(strict_rules && starts_decl())) return expression();
     bool has_semi = false, init = false;
     for (usize k = pos_; !decl_only; k = top_next(k)) {
         Tok t = toks_[k].kind;

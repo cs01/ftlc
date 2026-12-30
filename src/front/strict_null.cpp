@@ -598,6 +598,8 @@ struct Parser::StrictNull {
         return v;
     }
 
+    // Owners whose address went to an owner out parameter: the ownership check says when to test them again.
+    UnorderedSet<u32> given_out;
     // _Take(lv) reads the pointer through the address of lv and leaves null there.
     NullValue take(const Expr* e) {
         const Expr* lv = nullptr;
@@ -622,7 +624,7 @@ struct Parser::StrictNull {
         if (declared(lv) != MayBeNull)
             report(e->loc, "'_Take' leaves null behind, so {} must be declared '_Nullable'", named(lv));
         store_forgets(lv, at);
-        if (followed(at)) st.set(at, MayBeNull);
+        if (followed(at)) st.set(at, given_out.contains(at) ? v.null : MayBeNull);
         NullValue out;
         out.null = v.null;
         return out;
@@ -1009,7 +1011,7 @@ struct Parser::StrictNull {
             const u32 x = pointed(v, t);
             if (!x || ((t->pcv | t->base->cv) & Type::cv_const)) return;
             // An owner out parameter: the ownership check asks for the test after the call.
-            if (const StrictType* a = param(c, i); a && a->levels.size() > 1 && (a->levels[1].has(Ann::Owned) || a->levels[1].has(Ann::OwnedBy))) return;
+            if (const StrictType* a = param(c, i); a && a->levels.size() > 1 && (a->levels[1].has(Ann::Owned) || a->levels[1].has(Ann::OwnedBy))) return void(given_out.insert(x));
             const bool may_be_null = written(param(c, i), 1) == MayBeNull;
             forget(x);
             st.set(x, may_be_null ? MayBeNull : NonNull);
