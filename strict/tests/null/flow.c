@@ -238,9 +238,26 @@ int tested_twice(void) {
   if (s && s->next && s->next->next) return s->next->next->x;
   return s->x; // refused
 }
+static int tests_it(int *p) { return p ? *p : 0; }
+static int tests_late(int *p) { int v = *p; return p ? v : 0; }
+static int tests_below(int *p);
+int null_to_test(int *_Nullable p) { return tests_it(p) + tests_below(p); }
+int null_to_late_test(int *_Nullable p) { return tests_late(p); } // refused
+int null_to_no_test(int *_Nullable p) { return use(p); } // refused
+static int tests_below(int *p) { if (!p) return 0; return *p; }
 int atomic(int *_Nullable p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); } // refused
 int union_member(struct U *u) {
   if (!u->p) return 0;
   u->n = 0;
   return *u->p; // refused
+}
+int as_bool(int *_Nullable p) { _Bool b = p; return b ? *p : 0; }
+int as_bool_stale(int *_Nullable p) { _Bool b = p; p = get(); return b ? *p : 0; } // refused
+long difference(int *_Nullable p, int *q) { return p - q; } // refused
+long difference_tested(int *_Nullable p, int *q) { return p ? p - q : 0; }
+void whole_struct(struct S *_Nullable s, struct S v) { *s = v; } // refused
+int struct_replaced(struct S *s, struct S *t) {
+  if (!s->next) return 0;
+  *s = *t;
+  return s->next->x; // refused
 }

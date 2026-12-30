@@ -128,12 +128,18 @@ struct Parser::StrictNull {
     UnorderedSet<u64> told; // one error for each place in the source
     bool settled = false;   // the last walk, the one that reports
     bool changed = false;
+    bool trial = false; // no errors, only whether there would be one
+    bool failed = false;
     int quiet = 0;
+    Vec<const Var*> tested;     // parameters this body compares with null
+    Vec<const Var*> maybe_null; // parameters taken to be null on entry
 
     // ---- Errors
 
     bool fresh(SrcLoc loc) {
-        return settled && !quiet && st.live && told.insert(u64{loc.line} << 32 | loc.col).second;
+        if (!settled || quiet || !st.live) return false;
+        failed = true;
+        return !trial && told.insert(u64{loc.line} << 32 | loc.col).second;
     }
     void report(SrcLoc loc, const char* msg) {
         if (fresh(loc)) error(loc, msg);
@@ -467,6 +473,9 @@ struct Parser::StrictNull {
         return v;
     }
 
+    static const Expr* pointer_as_int(const Expr* e) {
+        return e->kind == ExprKind::Cast && e->a->ty->is_ptr() ? e->a : nullptr;
+    }
     void arithmetic(const Expr* ptr, const NullValue& v, SrcLoc loc) {
         if (v.null == MayBeNull && v.plain_var)
             report(loc, "{} may be null here; test it before moving it", named(ptr));
@@ -491,7 +500,12 @@ struct Parser::StrictNull {
             case ExprKind::Add:
             case ExprKind::Sub: {
                 NullValue a = eval(e->a), b = eval(e->b), v;
-                if (!e->ty->is_ptr()) return v;
+                if (!e->ty->is_ptr()) {
+                    // 'p - q' arrives as the difference of two addresses.
+                    const Expr *l = pointer_as_int(e->a), *r = pointer_as_int(e->b);
+                    if (e->kind == ExprKind::Sub && l && r) arithmetic(l, a, e->loc), arithmetic(r, b, e->loc);
+                    return v;
+                }
                 const bool left = e->a->ty->is_ptr();
                 const Expr *ptr = left ? e->a : e->b, *by = left ? e->b : e->a;
                 NullValue& from = left ? a : b;
@@ -505,14 +519,7 @@ struct Parser::StrictNull {
             case ExprKind::LogOr:
             case ExprKind::Eq:
             case ExprKind::Ne:
-            case ExprKind::Cond: {
-                NullState no;
-                NullValue v = split(e, no);
-                NullState yes = st;
-                join(st, no);
-                v.yes = learned(yes, st), v.no = learned(no, st);
-                return v;
-            }
+            case ExprKind::Cond: return tested_value(e);
             case ExprKind::Assign: return assign(e);
             case ExprKind::PreInc:
             case ExprKind::PostInc: {
@@ -546,6 +553,16 @@ struct Parser::StrictNull {
         return {};
     }
 
+    // A condition kept as a value remembers what each answer proves.
+    NullValue tested_value(const Expr* e) {
+        NullState no;
+        NullValue v = split(e, no);
+        NullState yes = st;
+        join(st, no);
+        v.yes = learned(yes, st), v.no = learned(no, st);
+        return v;
+    }
+
     NullValue address(const Expr* e) {
         NullValue v;
         v.obj = lvalue(e->a);
@@ -567,6 +584,7 @@ struct Parser::StrictNull {
 
     NullValue cast(const Expr* e) {
         if (const StrictNote* n = p.strict_forge(e); n && n->kind == Ann::Take) return take(e);
+        if (e->ty->kind == TypeKind::Bool && e->a->ty->is_ptr()) return tested_value(e);
         NullValue v = eval(e->a);
         if (e->ty->kind == TypeKind::Void) return {};
         // Cutting bits off can turn a nonzero value into zero.
@@ -657,6 +675,7 @@ struct Parser::StrictNull {
             case ExprKind::Cast: {
                 if (p.strict_forge(e) || !e->ty->is_scalar() || p.strict_cast_ann(e)) break;
                 NullValue v = split(e->a, no);
+                if (e->ty->kind == TypeKind::Bool) v.boolean = true;
                 if (e->ty->is_integer() && e->ty->kind != TypeKind::Bool && e->ty->size < e->a->ty->size && !v.boolean)
                     join(no, st);
                 return v;
@@ -670,8 +689,9 @@ struct Parser::StrictNull {
         NullValue v = eval(e);
         no = st;
         if (e->kind == ExprKind::Int) return (v.zero ? st : no) = dead(), v;
-        if (e->ty->is_ptr() || v.place) {
-            if (e->ty->is_ptr()) narrow(v.place);
+        if (e->ty->is_ptr()) {
+            narrow(v.place);
+            if (e->kind == ExprKind::Var && contains(f->params, e->var) && !contains(tested, e->var)) tested.push_back(e->var);
         }
         narrow(v.yes);
         swap(st, no), narrow(v.no), swap(st, no);
@@ -944,10 +964,6 @@ struct Parser::StrictNull {
             for (usize i = 1; i < args.size(); ++i) eval(args[i]);
             return v;
         }
-        if (c.name == "__builtin_assume" && args.size() == 1) {
-            NullState no;
-            return split(args[0], no), NullValue{};
-        }
         c.pointer = fn->dispatcher;
         c.system = !c.pointer && (fn->runtime || !fn->loc.line || diag_line_in_system_header(fn->loc.line));
         Vec<NullValue> vals;
@@ -973,8 +989,7 @@ struct Parser::StrictNull {
         };
         each_param([&](usize i, const Expr* a, const NullValue& v, const Type* t) {
             const SrcLoc loc = a->loc.line ? a->loc : e->loc;
-            if (v.null == MayBeNull && needs(c, i, 0))
-                report(loc, "{} may be null here, and parameter {} can't be; test it first", named(a), i + 1);
+            if (v.null == MayBeNull && needs(c, i, 0)) null_argument(c, i, loc, named(a));
             check_function_type(a, param(c, i), t, loc);
             if (const u32 x = pointed(v, t); x && needs(c, i, 1)) {
                 const Var* var = places[x].var;
@@ -1003,6 +1018,22 @@ struct Parser::StrictNull {
         if (n == NonNull && !c.pointer && libc_returns_null(c.name) && !wrote_nonnull(p.strict_return(fn))) n = MayBeNull;
         out.null = n == MayBeNull ? MayBeNull : NonNull;
         return out;
+    }
+
+    // A function that tests a parameter nobody annotated takes null there, if its
+    // body holds up when it gets one. The body may come later in the file.
+    void null_argument(const Callee& c, usize i, SrcLoc loc, const String& what) {
+        if (!settled || quiet || !st.live) return;
+        const StrictType* t = param(c, i);
+        if (!c.pointer && !c.system && i < 64 && !wrote_nonnull(t)) {
+            auto it = p.strict_.takes_null.find(c.fn);
+            if (it != p.strict_.takes_null.end()) {
+                if (it->second >> i & 1) return;
+            } else if (!trial) {
+                return p.strict_.null_args.push_back({c.fn, u32(i), loc, what});
+            }
+        }
+        report(loc, "{} may be null here, and parameter {} can't be; test it first", what, i + 1);
     }
 
     // ---- Statements
@@ -1139,16 +1170,18 @@ struct Parser::StrictNull {
         find_labels(body);
         // Each walk removes at least one fact from a kept state, so this ends;
         // the bound is for a body too large to wait for.
+        auto walk = [&] {
+            st = {};
+            for (const Var* v : maybe_null) st.set(root(v), MayBeNull);
+            stmt(body);
+        };
         for (int i = 0; i < 1000; ++i) {
             changed = false;
-            st = {};
-            stmt(body);
-            if (!changed) {
-                settled = true;
-                st = {};
-                return stmt(body);
-            }
+            walk();
+            if (!changed) return settled = true, walk();
         }
+        failed = true;
+        if (trial) return;
         error(f->loc, "this function is too complicated to check for null pointers; split it up");
     }
 };
@@ -1156,7 +1189,29 @@ struct Parser::StrictNull {
 void Parser::strict_null_function(Func* f, Stmt* body) {
     // What the parser made of a statement with an error in it says nothing about the pointers.
     if (strict_unsafe(f) || f->body_errors) return;
-    StrictNull{*this, f}.function(body);
+    StrictNull n{*this, f};
+    n.function(body);
+    u64 takes = 0;
+    Vec<const Var*> ok;
+    for (usize i = f->hidden; i < f->params.size() && i < f->hidden + 64u; ++i) {
+        const StrictType* t = strict_param(f, i - f->hidden);
+        if (!contains(n.tested, f->params[i]) || StrictNull::wrote_nonnull(t)) continue;
+        StrictNull again{*this, f};
+        again.trial = true;
+        again.maybe_null = ok, again.maybe_null.push_back(f->params[i]);
+        again.function(body);
+        if (!again.failed) ok.push_back(f->params[i]), takes |= u64{1} << (i - f->hidden);
+    }
+    strict_.takes_null[f] = takes;
+}
+
+void Parser::strict_null_end() {
+    for (const StrictTables::NullArg& a : strict_.null_args) {
+        auto it = strict_.takes_null.find(a.fn);
+        if (it == strict_.takes_null.end() || !(it->second >> a.param & 1))
+            error(a.loc, "{} may be null here, and parameter {} can't be; test it first", a.what, a.param + 1);
+    }
+    strict_.null_args.clear();
 }
 
 void Parser::strict_null_list(const Expr* written, const Expr* checked) {

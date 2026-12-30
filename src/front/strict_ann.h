@@ -167,6 +167,15 @@ struct StrictTables {
     usize flushed = 0; // records before this one are attached or reported
 
     UnorderedSet<const Expr*> zero_lists; // checked braced lists in which nobody wrote a null pointer
+    // Null passed to a parameter with no annotation: an error unless the function takes null there.
+    struct NullArg {
+        const Func* fn;
+        u32 param;
+        SrcLoc loc;
+        String what;
+    };
+    Vec<NullArg> null_args;
+    UnorderedMap<const Func*, u64> takes_null; // by parameter, for the bodies checked so far
     int unsafe_depth = 0; // __unsafe statements being parsed
 
     UnorderedSet<const Stmt*> unsafe_stmts;
