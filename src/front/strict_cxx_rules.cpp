@@ -175,7 +175,8 @@ struct CxxRules {
             if (!obj->lib && !cxx_lib_type_listed(last) && !obj->view)
                 return report(e->loc, "'" + obj->name + "' is not on the list of library classes known to be safe: use another class");
         }
-        if (!c.std && c.system && !vouched(f, c))
+        // The object may be of a trusted class that names this base's method in a using-declaration.
+        if (!c.std && c.system && !vouched(f, c) && !(c.method && n > self && vouched(strip(e->args()[self])->ty)))
             return report(e->loc, "nothing is known of what '" + c.member + "' keeps or changes: describe it with __unsafe or API notes, or do not call it");
         callables(e, f, c, obj, self, first, n);
     }
@@ -231,6 +232,9 @@ struct CxxRules {
                 break;
             case ExprKind::Deref:
                 if (const Expr* z = strip(e->a); z->kind == ExprKind::Int && !z->ival) report(e->loc, "this reads through a null pointer: refer to an object");
+                else if (z->kind == ExprKind::Call && z->fn && z->fn->ty->base->kind == TypeKind::Ptr)
+                    if (const CxxCallee& c = ty.callee(z->fn); !c.std && c.system && c.method && vouched(z->fn->cls))
+                        report(z->loc, "the pointer '" + c.member + "' returns may point one past the last element: use a method that returns a reference, or an index");
                 break;
             case ExprKind::Cast:
                 if (e->a && e->a->kind == ExprKind::Float && e->ty->is_integer() && e->ty->kind != TypeKind::Bool && !(std::abs(e->a->fval) < std::ldexp(1.0, int(e->ty->size) * 8 - !e->ty->is_unsigned())))

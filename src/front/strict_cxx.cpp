@@ -71,13 +71,28 @@ struct CxxDump {
 void strict_cxx_library(LexResult& lx, usize from) {
     Vec<Token>& t = lx.tokens;
     bool own = false;
+
     for (usize i = from; i + 2 < t.size() && !own; ++i)
         own = t[i].kind == Tok::KwNamespace && t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_std
             && t[i + 2].kind != Tok::Assign && diag_line_in_system_header(t[i].line);
     if (!own) return;
+    // The compiler builds coroutines from its own <coroutine>, so that one header stays the built-in one.
+    auto coroutine = [&](usize i) {
+        if (i + 2 >= t.size() || t[i + 1].kind != Tok::ColonColon || t[i + 2].kind != Tok::Ident) return false;
+        StringView n = interner().name(t[i + 2].sym);
+        return n.starts_with("coroutine_") || n == "noop_coroutine" || n == "suspend_always" || n == "suspend_never";
+    };
+    const char* last = nullptr;
+    bool drop = false;
     const u32 name = interner().intern("__ftl_own_std");
-    for (usize i = from; i < t.size(); ++i)
-        if (t[i].kind == Tok::Ident && t[i].sym == S_std) t[i].sym = name;
+    for (usize i = from; i < t.size(); ++i) {
+        const char* f;
+        u32 l;
+        map_line(t[i].line, &f, &l, false);
+        if (f != last) last = f, drop = StringView(f).ends_with("/coroutine") && diag_line_in_system_header(t[i].line);
+        if (drop && t[i].kind != Tok::Eof) t[i].kind = Tok::Semi;
+        else if (t[i].kind == Tok::Ident && t[i].sym == S_std && !coroutine(i)) t[i].sym = name;
+    }
 }
 
 void Parser::strict_cxx_dump(const Func* f, const Stmt* body) const {

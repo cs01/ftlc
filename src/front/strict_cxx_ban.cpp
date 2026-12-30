@@ -251,6 +251,8 @@ struct CxxTokens {
         if (a == Ann::Unsafe) f.unsafe = true;
         if (n == "unsafe_buffer_usage") f.buffer = true;
         if (n == "trusted_interface") f.trusted = true;
+        // [[clang::suppress("safe-cxx")]] is what __unsafe means, in a header that has no macro for it.
+        if (n == "suppress" && r.args.size() > 2 && r.args[2].kind == Tok::StrLit && lx.strings[usize(r.args[2].ival)] == "safe-cxx") f.unsafe = true;
         if (n == "reinitializes") f.reinit = true;
         if (n == "safe_cxx_effect" && r.args.size() > 2) {
             StringView e = interner().name(word(r.args[2]));
