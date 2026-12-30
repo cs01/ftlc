@@ -108,6 +108,7 @@ bool x87_long_double = false;
 bool c_before_c23 = false;
 bool strict_safe = false;
 bool strict_dump = false;
+bool strict_rules = false;
 i64 c_stdc_version = 202311;
 bool gnu89_inline = false;
 bool fcommon = false;

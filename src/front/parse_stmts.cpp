@@ -288,6 +288,7 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     }
     expect(Tok::RParen);
     expect(Tok::Semi);
+    if (strict_rules && !strict_asm(tmpl, outs, ins, clobbers, labels, loc)) return mk_stmt(StmtKind::Empty, loc);
     for (Operand& o : ins)
         for (usize b; (b = o.con.find('[')) != String::npos;) {
             usize e = o.con.find(']', b), k = 0;
@@ -1923,6 +1924,7 @@ Stmt* Parser::local_decl() {
             block_fn_decl_ = true;
             if (!df) df = declare_func(name, ty, dloc, fparams);
             block_fn_decl_ = false;
+            if (strict_rules) [[unlikely]] strict_function(df, ds.from);
             if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, df, nullptr, &fparams);
             if (last_contracts_) [[unlikely]]
                 declare_contracts(df, last_contracts_, fparams, redeclares(df, dloc));

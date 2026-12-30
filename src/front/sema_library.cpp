@@ -2236,6 +2236,7 @@ Expr* Parser::sprintf_call(Vec<Expr*>& args, SrcLoc loc, StringView name) {
 Expr* Parser::printf_call(Vec<Expr*>& args, SrcLoc loc, usize fmt_at, bool to_file) {
     bool sink = fmt_at > 0;
     if (args.empty()) fatal(loc, "printf requires a format");
+    if (strict_rules && !sink) strict_format(args, 0, 1, false, loc);
     if (!sink && warn_on(Warn::Format) && !in_runtime() && !in_template_code()) {
         warn_format_security(args, 0, 1, loc);
         check_format(args, 0, 1, false);
@@ -2462,6 +2463,7 @@ Expr* Parser::printf_call(Vec<Expr*>& args, SrcLoc loc, usize fmt_at, bool to_fi
 }
 
 Expr* Parser::scanf_call(Vec<Expr*>& args, SrcLoc loc) {
+    if (strict_rules) strict_format(args, 0, 1, true, loc);
     if (warn_on(Warn::Format) && !in_runtime() && !in_template_code()) {
         warn_format_security(args, 0, 1, loc);
         check_format(args, 0, 1, true);
@@ -2628,6 +2630,8 @@ Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
     //@end
     if (kind < 0) return nullptr;
     auto a = call_args();
+    if (strict_rules && (kind == FetchOp || kind == OpFetch) && !a.empty() && a[0]->ty->is_ptr() && Types::unqual(a[0]->ty->base)->kind == TypeKind::Bool)
+        strict_refuse(loc, "arithmetic on an atomic bool can leave a value in it that is not 0 or 1: use atomic_exchange or atomic_store");
     auto asm_op = [&](AsmOp o, i64 width, const Vec<Expr*>& args) { return asm_expr(o, width, args, loc); };
     auto seq_cst = [&](usize at) {
         i64 o = 5;
@@ -3994,6 +3998,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 if (i64 v; cxx() || constant_int(index, &v)) {
                     off += u64(const_int(index)) * t->size;
                 } else {
+                    if (strict_rules) strict_refuse(loc, "'offsetof' with an index known only at run time is not checked: use a constant index, or '&array[i]'");
                     index = binary(ExprKind::Mul, cast(index, ulong_type), int_lit(i64(t->size), ulong_type, loc), loc);
                     scaled = scaled ? binary(ExprKind::Add, scaled, index, loc) : index;
                 }

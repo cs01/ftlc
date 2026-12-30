@@ -935,6 +935,8 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--strict" || a == "--strict-dump") {
             // The macro is how safec.h knows to spell its annotations as tokens the parser keeps.
             if (!o.strict) o.predefs += "#define __FTLC_STRICT__ 1\n";
+            // Porting starts from hundreds of errors, and the limit would hide most lines.
+            if (!o.strict) Ftl::diag_set_error_limit(0);
             o.strict = true, o.strict_dump |= a == "--strict-dump";
         }
         else if (a.starts_with("-j") && (a.size() > 2 || i + 1 < argc)) {
@@ -3161,6 +3163,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                                                                     : opt.x87_long_double == Options::Tri::On;
     Ftl::c_before_c23 = opt.c_before_c23;
     Ftl::strict_safe = opt.strict, Ftl::strict_dump = opt.strict_dump;
+    Ftl::strict_check_only = opt.strict && opt.syntax_only;
+    Ftl::strict_rules = opt.strict && !opt.strict_dump;
     Ftl::c_stdc_version = opt.c_stdc_version;
     Ftl::gnu89_inline = opt.gnu89_inline;
     Ftl::fcommon = opt.link.common, Ftl::unit_common = unit_common.empty() ? nullptr : &unit_common;

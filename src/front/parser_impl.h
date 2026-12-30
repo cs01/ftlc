@@ -2163,6 +2163,46 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_bounds_function(Func* f, Stmt* body);
     void strict_own_function(Func* f, Stmt* body);
 
+    // Constructs with no safe use, refused where they are parsed (strict_ban.cpp).
+    bool strict_refuses(SrcLoc loc) const;
+    bool strict_file_asm();
+    bool strict_register(const Var* v) const;
+    void strict_function(Func* f, usize from);
+    void strict_places(const StrictDecl& d, char where);
+    void strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d);
+    void strict_tags(const StrictTables::Frame& f);
+    void strict_switch(const Stmt* s);
+    void strict_ban_end();
+    // One conversion to a pointer type, as it is parsed. True when it needs no further check.
+    bool strict_convert(Expr* e, Type* to, SrcLoc loc, bool written);
+    bool strict_plain(const Type* t, bool void_is = false) const;
+    void strict_reads(const Type* t, Vec<const void*>& out) const;
+    bool strict_may_alias(const Type* from, const Type* to) const;
+    bool strict_same_struct(const Type* a, const Type* b);
+    const Type* strict_union_member(const Expr* e, const StructDef** in) const;
+    struct StrictPlace {
+        const StrictType* t = nullptr;
+        int level = 0; // of the pointer the expression's value is; -1 when it is an address of one
+    };
+    StrictPlace strict_place(const Expr* e) const;
+    bool strict_single(const Expr* e) const;
+    const Func* strict_named(const Expr* e) const; // the function whose address e is
+    void strict_fn_convert(const StrictType* to, const Expr* e);
+    void strict_refuse(SrcLoc loc, const char* text) const; // unless inside __unsafe
+    void strict_keeps_void(const Expr* v);
+    bool strict_nocopy(const Type* t);
+    void strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
+    void strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr*>& args, SrcLoc loc);
+    void strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc);
+    void strict_init(const Type* ty, const Expr* list);
+    void strict_forged(const Expr* e, const StrictNote& n, usize at);
+    void strict_builtins();
+    void strict_promise_body(const Func* f, const Stmt* body);
+    struct StrictBody;
+    struct StrictBan;
+    StrictBan* strict_ban_ = nullptr; // what these rules remember between declarations
+    StrictBan& strict_ban();
+
     // What a checker asks. Null means nothing was written there.
     const StrictDecl* strict_ann(const Var* v) const;
     const StrictDecl* strict_ann(const Func* f) const;
@@ -3465,6 +3505,10 @@ class Parser : TokenCursor, ParseState, SoftState {
         Expr* e;
         String name;
     };
+    bool strict_asm(String& tmpl, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, Vec<String>& clobbers,
+                    const Vec<u32>& labels, SrcLoc loc);
+    String strict_asm_refused(StringView tmpl, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins,
+                              const Vec<String>& clobbers, bool jumps);
     Stmt* a64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
     Stmt* asm_bit_idiom(const String& t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins,
                         const Vec<String>& clobbers, SrcLoc loc);

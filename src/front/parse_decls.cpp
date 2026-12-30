@@ -5263,6 +5263,7 @@ u32 Parser::declared_operator(usize p) const {
 }
 
 void Parser::file_scope_asm() {
+    if (strict_rules && strict_file_asm()) return;
     SrcLoc loc = next().loc();
     expect(Tok::LParen);
     String text;
@@ -6696,6 +6697,7 @@ void Parser::top_level() {
                 Override alias(decl_alias_, a.fn & FnAttr::Weak ? 0 : a.alias);
                 f = declare_func(decl_name, ty, dloc, params);
             }
+            if (strict_rules) [[unlikely]] strict_function(f, ds.from);
             if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, f, nullptr, &params);
             if (last_contracts_) [[unlikely]]
                 declare_contracts(f, last_contracts_, params, redeclares(f, dloc));

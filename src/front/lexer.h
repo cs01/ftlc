@@ -435,6 +435,17 @@ extern bool c_before_c23;
 extern bool strict_safe;
 // --strict-dump: print what was recorded for each annotated declaration.
 extern bool strict_dump;
+// Whether the rules of front/strict_ban.cpp run: not under --strict-dump, which shows the annotations of code that breaks them.
+extern bool strict_rules;
+// --strict -fsyntax-only: inline assembly this target can't compile is not an error of its own.
+extern bool strict_check_only;
+struct LexResult;
+struct Token;
+// --strict, called while attributes are taken out of the tokens (front/strict_ban.cpp).
+// The list's names and arguments are t[a, b); the token after it is t[next].
+void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next);
+void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, bool names_register);
+void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body);
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
 extern bool fcommon;

@@ -2657,6 +2657,7 @@ void Parser::check_format_call(const Func* f, StringView name, const Vec<Expr*>&
         if (it != format_attr_.end()) {
             u32 n = it->second >> 8 & 0xff, m = it->second & 0xff;
             if (n >= 1 && (m == 0 || m > n)) {
+                if (strict_rules) strict_format(args, n - 1, m ? m - 1 : SIZE_MAX, it->second >> 16 & 1, loc);
                 warn_format_security(args, n - 1, m ? m - 1 : SIZE_MAX, loc);
                 check_format(args, n - 1, m ? m - 1 : SIZE_MAX, it->second >> 16 & 1);
             }
@@ -2677,6 +2678,7 @@ void Parser::check_format_call(const Func* f, StringView name, const Vec<Expr*>&
                {"vscanf", 1, 0, true}, {"vfscanf", 2, 0, true}, {"vsscanf", 2, 0, true}};
     for (const auto& x : fns)
         if (name == x.name) {
+            if (strict_rules) strict_format(args, x.fmt - 1, x.first ? x.first - 1 : SIZE_MAX, x.scan, loc);
             warn_format_security(args, x.fmt - 1, x.first ? x.first - 1 : SIZE_MAX, loc);
             return check_format(args, x.fmt - 1, x.first ? x.first - 1 : SIZE_MAX, x.scan);
         }

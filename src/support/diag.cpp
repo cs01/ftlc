@@ -455,8 +455,11 @@ bool diag_source_attr_before(u32 line, u32 col, const char* text) {
     return ln.substr(k, end - k).find(text) != StringView::npos;
 }
 void diag_set_error_limit(int n) { diag_state().error_limit = n < 1 ? 1 << 30 : n; }
+Warn diag_forced = Warn::Count;
+
 bool warn_on(Warn w) {
     DiagState& d = diag_state();
+    if (w == diag_forced) return true;
     return !d.warn_none && d.src && (d.enabled[int(w)] || d.pragma_enables[int(w)]);
 }
 
@@ -676,7 +679,7 @@ DIAG_ENTRIES(error, (SrcLoc loc,), (loc,))
 static void warning_text(Warn w, SrcLoc loc, const Message& m) {
     DiagState& d = diag_state();
     if (warn_on(w)) end_trial();
-    u8 level = warn_on(w) && soft_depth == 0 ? pragma_level(w, loc) : PragmaIgnored;
+    u8 level = warn_on(w) && soft_depth == 0 ? w == diag_forced ? u8(PragmaError) : pragma_level(w, loc) : PragmaIgnored;
     if (level == PragmaIgnored || (level == PragmaNone && !d.enabled[int(w)]) || diag_line_in_system_header(loc.line)
         || (line_in_quiet_file(loc.line) && !late_warnings)) {
         d.pend = Pending{};

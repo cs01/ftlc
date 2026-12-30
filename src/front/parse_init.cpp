@@ -412,6 +412,7 @@ Expr* Parser::finish_slots(Type* ty, Expr* r) {
             finish_slots(a->ty, a);
     }
     r->ty = ty;
+    if (strict_rules) strict_init(ty, r);
     return r;
 }
 

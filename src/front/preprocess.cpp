@@ -3420,6 +3420,7 @@ struct Preprocessor {
         } else if (d == "undef") {
             u32 name = directive_name(d, loc);
             Macro* m = macros.find(name);
+            if (strict_rules && m) strict_undef(name, loc, m->body);
             Tok k = !m || m->body.size() != 1 ? Tok::Ident : m->body[0].kind;
             if ((k != Tok::KwInline && k != Tok::KwConst && k != Tok::KwSigned && k != Tok::KwVolatile)
                 || !interner().name(name).starts_with("__")) {
