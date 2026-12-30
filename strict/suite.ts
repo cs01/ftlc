@@ -4,13 +4,14 @@
 // Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx|c] [--filter RE] [--show NAME] [--misses] [--plain]
 // --suite c is the three C suites. --misses prints every missed line and every extra error.
 // --plain compiles without --strict: what fails then is FTLC's own front end, not a rule.
+// FTLC names another compiler than build/ftlc, such as build/ftlc-base, and the files below then end in its name.
 // build/strict-suite.tsv gets each unit's counts, build/strict-messages.tsv every error and every missed line.
 import {readdirSync, readFileSync, writeFileSync} from "fs";
 import {spawnSync} from "child_process";
 import {join, resolve} from "path";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
-const top = resolve(import.meta.dir, "..");
+const top = resolve(import.meta.dir, ".."), ftlc = process.env.FTLC ?? "build/ftlc", named = process.env.FTLC ? "-" + ftlc.split("/").pop() : "";
 const root = resolve(`${process.env.SAFE_C_SRC ?? `${process.env.HOME}/git/safe-c`}/clang/test`);
 const only = arg("--suite"), filter = new RegExp(arg("--filter", ".")), show = arg("--show"), misses = process.argv.includes("--misses"), plain = process.argv.includes("--plain");
 const suites = [
@@ -148,7 +149,7 @@ split() { # test file, directory
 }
 one() { # index, source, flags...
   i=$1; src=$2; shift 2
-  FTLC_NOCACHE=1 timeout 20 build/ftlc ${plain ? "" : "--strict"} -fsyntax-only -I strict/include "$@" -idirafter strict/include/mac -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
+  FTLC_NOCACHE=1 timeout 20 ${ftlc} ${plain ? "" : "--strict"} -fsyntax-only -I strict/include "$@" -idirafter strict/include/mac -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
   echo $? > /tmp/o/$i.rc
 }
 `];
@@ -212,8 +213,8 @@ units.forEach((u, i) => {
     console.log("extra:\n  " + msgs.filter(x => wrong(x[0])).map(x => x.join(": ")).slice(0, 40).join("\n  "));
   }
 });
-writeFileSync(join(top, "build/strict-suite.tsv"), "unit\trc\tcaught\tmissed\textra\n" + rows.join("\n") + "\n");
-writeFileSync(join(top, "build/strict-messages.tsv"), said.join("\n") + "\n");
+writeFileSync(join(top, `build/strict-suite${named}.tsv`), "unit\trc\tcaught\tmissed\textra\n" + rows.join("\n") + "\n");
+writeFileSync(join(top, `build/strict-messages${named}.tsv`), said.join("\n") + "\n");
 console.log("suite     units  exact  refused lines caught  wrongly refused  crashes");
 const sum = {units: 0, exact: 0, caught: 0, missed: 0, extra: 0, crashed: 0};
 for (const [k, t] of tot) {
