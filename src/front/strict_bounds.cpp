@@ -3777,7 +3777,7 @@ struct Parser::StrictBounds {
                 keeping = true;
                 Val on = eval(s->expr);
                 keeping = false;
-                on.n = held(on.n, s->expr, 0);
+                // Not copied: 'in' is about the value as it is here, and a copy would say more of it than Safe C knows.
                 const BoundsState in = st;
                 BoundsState out = dead();
                 st.live = false;
