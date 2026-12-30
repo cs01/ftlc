@@ -45,7 +45,7 @@ cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	0	0	2	0
 cxx:SemaCXX/safe-cxx-census-refused.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#only-tasks.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#use.cpp	1	17	2	0
-cxx:SemaCXX/safe-cxx-compare-addresses.cpp	1	8	1	0
+cxx:SemaCXX/safe-cxx-compare-addresses.cpp	1	9	0	0
 cxx:SemaCXX/safe-cxx-comparison-writes.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-conditional-uninitialized.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-const-call-target.cpp#use.cpp	1	4	1	0
@@ -88,11 +88,11 @@ cxx:SemaCXX/safe-cxx-merge-points.cpp#coro.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-merge-points.cpp#use.cpp	1	10	2	0
 cxx:SemaCXX/safe-cxx-move-out-of-element.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-nonnull-members-ok.cpp	0	0	0	0
-cxx:SemaCXX/safe-cxx-nonnull-members.cpp	1	46	1	0
+cxx:SemaCXX/safe-cxx-nonnull-members.cpp	1	47	0	0
 cxx:SemaCXX/safe-cxx-nonnull-ref-params-ok.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-nonnull-ref-params.cpp	1	19	0	0
 cxx:SemaCXX/safe-cxx-null-result.cpp	1	8	0	0
-cxx:SemaCXX/safe-cxx-nullability-errors.cpp	0	0	1	0
+cxx:SemaCXX/safe-cxx-nullability-errors.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	6	1	0
 cxx:SemaCXX/safe-cxx-optional-rvalue-element-assign.cpp#use.cpp	1	5	1	0
 cxx:SemaCXX/safe-cxx-other-compilers.cpp	1	1	0	0
