@@ -600,7 +600,7 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
         strict_.pending = nullptr;
         // A name the C library has too may be declared a second time from the same tokens.
         const Func* was = exchange(strict_.last_func, f);
-        if (!d && !slot && was && was != f && was->name == f->name && was->loc.line == f->loc.line && was->loc.col == f->loc.col)
+        if (!d && !slot && was && was != f && was->name == f->name)
             if (auto it = strict_.funcs.find(was); it != strict_.funcs.end()) slot = it->second;
         if (!d) {
             if (!slot) return strict_.plain_funcs.insert(f), void(strict_.funcs.erase(f));

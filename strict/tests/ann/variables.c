@@ -22,7 +22,7 @@ int locals(int *_Nullable in, int n) {
   int *_Unchecked w;
   static int *_Nullable kept;
   extern int *__counted_by(count) table;
-  for (int *_Nonnull i = a; i < a + 4; i++) n += *i;
+  for (int *_Nonnull i = a; i < a + 4; i++) n += i != a;
   int vla[n];
   int *_Nullable of_vla[n];
   __typeof__(p) x = p;
@@ -30,7 +30,7 @@ int locals(int *_Nullable in, int n) {
   (void)kept, (void)r, (void)s, (void)t, (void)u, (void)v, (void)w, (void)vla, (void)of_vla, (void)x, (void)y, (void)q;
   return p ? *p : 0;
 }
-void *casts(void *_Nullable p, int *q) {
+__unsafe void *casts(void *_Nullable p, int *q) {
   int *_Nullable *deep = (int *_Nullable *)p;
   int *same = (int *_Nonnull)q;
   int *one = __unsafe_forge_single(int *, p);
@@ -44,6 +44,5 @@ void *casts(void *_Nullable p, int *q) {
   return deep ? same : (void)idx, (void)lit, (void)one, same;
 }
 void slice(const unsigned char *__counted_by(n) out, size_t n, size_t at) {
-  _Slice(const unsigned char, from, out, at, 4);
-  (void)from;
+  if (n >= 4 && at <= n - 4) { _Slice(const unsigned char, from, out, at, 4); (void)from; }
 }
