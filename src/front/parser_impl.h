@@ -2204,6 +2204,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     // What the C library does behind a call (strict_lib.cpp).
     void strict_library_function(Func* f, Stmt* body);
     void strict_unruled(SrcLoc loc, StringView op);
+    bool strict_lowers() const;
+    Expr* strict_lowered();
+    Expr* strict_was_call(Expr* e);
     Expr* strict_address(Expr* of, Expr* address, SrcLoc loc);
     void strict_array_pointer(const Expr* e, SrcLoc loc) {
         if (!strict_rules || cxx() || soft_depth || in_runtime()) return;

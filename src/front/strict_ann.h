@@ -205,6 +205,9 @@ struct StrictTables {
     UnorderedSet<const Var*> const_vars;
     usize const_read_at = 0; // the token after the last such read
     UnorderedSet<const Expr*> const_offsets; // pointers that were worked out with one
+    // What is left of a call the parser worked out or lowered. To Safe C it is a call that may write to any object.
+    UnorderedSet<const Expr*> lowered_calls;
+    usize lowered_at = ~usize{0}; // the call being parsed
 
     struct StringUse {
         bool kept = false;

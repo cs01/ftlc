@@ -253,8 +253,18 @@ bool same(const Expr* a, const Expr* b) {
 template <usize N>
 bool among(StringView n, const StringView (&names)[N]) { return contains(names, n); }
 
+// The library functions Safe C's prover knows to change nothing. Any other call may change every object that others can reach.
 bool writes_nothing(StringView n) {
-    // What printf and its kin are lowered to writes only to the buffer __ftl_sink_open is given.
+    if (among(n, {"strcasecmp", "strncasecmp", "strcspn", "strspn", "strpbrk"})) return false;
+    return Libc::has(n, Libc::WritesNothing);
+}
+// And those that change only what they are given.
+bool writes_arguments(StringView n) {
+    return Libc::has(n, Libc::WritesArguments) && !among(n, {"fgetc", "fprintf", "getc", "printf", "putchar", "puts"});
+}
+// For the order of operands: what the compiler works out itself has no effects, and what printf and its kin are
+// lowered to writes only to the buffer __ftl_sink_open is given.
+bool no_effects(StringView n) {
     return Libc::has(n, Libc::WritesNothing) || n.starts_with("__builtin_") || n.starts_with("__ftl_put_") || n.starts_with("__ftl_sink_");
 }
 bool stops_here(const Func* f) {
@@ -1263,7 +1273,7 @@ struct Parser::StrictBounds {
             case ExprKind::PreInc:
             case ExprKind::PostInc: wrote_to(e->a); break;
             case ExprKind::Call:
-                if (!e->fn || !writes_nothing(interner().name(e->fn->name))) x.mem_write = true;
+                if (!e->fn || !no_effects(interner().name(e->fn->name))) x.mem_write = true;
                 break;
             case ExprKind::Syscall:
             case ExprKind::Ovf: x.mem_write = true; break;
@@ -1567,6 +1577,7 @@ struct Parser::StrictBounds {
 
     Val eval(const Expr* e) {
         Val v = value_of(e);
+        if (e && !p.strict_.lowered_calls.empty() && p.strict_.lowered_calls.contains(e) && !assuming) wrote({});
         if (e && !p.strict_.star_texts.empty() && p.strict_.star_texts.contains(e) && v.p.kind == Ptr::Wide && !v.p.literal) flat(e->loc, "{}", String(strict_star_text));
         return v;
     }
@@ -2004,8 +2015,19 @@ struct Parser::StrictBounds {
                     return split(e->a, no);
                 break;
             case ExprKind::Call:
-                if (e->fn && interner().name(e->fn->name).starts_with("__builtin_expect") && !e->args().empty())
-                    return split(e->args()[0], no);
+                if (e->fn && interner().name(e->fn->name).starts_with("__builtin_expect") && !e->args().empty()) {
+                    // The call is over before its value decides anything, and it may have written to any object.
+                    const Expr* on = e->args()[0];
+                    if (assuming) return split(on, no);
+                    if (!impure(on)) {
+                        eval(on), wrote({});
+                        ++quiet, split(on, no), --quiet;
+                        return;
+                    }
+                    split(on, no);
+                    swap(st, no), wrote({}), swap(st, no), wrote({});
+                    return;
+                }
                 break;
             case ExprKind::Eq:
                 // How the parser writes '!x'.
@@ -2041,6 +2063,7 @@ struct Parser::StrictBounds {
         while (x->kind == ExprKind::Cast && !x->spelled && x->a->ty->is_integer()) x = x->a;
         if (!logical(x)) return split(e, no);
         chain(x, no, x, true);
+
     }
     // told: what is assumed again on the way out of e's last part. For 'a && b && c' that is a; then a and b; then all
     // three, so a is learned again once b is known, but never once only c is. A stronger order would prove what Safe C can't.
@@ -2061,11 +2084,22 @@ struct Parser::StrictBounds {
         if (!says_true) rerun(e, before);
         if (!says_false) swap(st, no), rerun(e, before), swap(st, no);
         const u32 n = parts(told);
-        if (n < 3 || n > 32 || impure(told)) return;
+        if (n < 2 || n > 32 || (n == 2 && !calls_out(told)) || changes(told)) return;
         const bool was = exchange(settled, false);
         again(told, true, whole);
         swap(st, no), again(told, false, whole), swap(st, no);
         settled = was;
+    }
+    // Is there a call in e that the compiler works out itself?
+    bool calls_out(const Expr* e) const {
+        if (!e) return false;
+        if (e->kind == ExprKind::Call || p.strict_.lowered_calls.contains(e)) return true;
+        return calls_out(e->a) || calls_out(e->b) || calls_out(e->third()) || any_of(e->args(), [&](const Expr* x) { return calls_out(x); });
+    }
+    bool changes(const Expr* e) const {
+        Effects x;
+        effects(e, x);
+        return x.mem_write || !x.writes.empty() || !x.field_writes.empty();
     }
     // Whether 'told' being true (or false) says the same of its last part e.
     static bool leads(const Expr* told, const Expr* e, bool truth) {
@@ -2081,7 +2115,11 @@ struct Parser::StrictBounds {
         assume(told, truth);
         for (; whole && logical(told); assume(told, truth)) told = told->b;
     }
+    int assuming = 0; // what is learned again of a condition does not run it again
     void assume(const Expr* e, bool truth) {
+        ++assuming, assume_it(e, truth), --assuming;
+    }
+    void assume_it(const Expr* e, bool truth) {
         if (!st.live) return;
         if (logical(e)) {
             if ((e->kind == ExprKind::LogAnd) == truth) assume(e->a, truth), assume(e->b, truth);
@@ -2523,6 +2561,11 @@ struct Parser::StrictBounds {
         wrote(w);
     }
 
+    bool fits_bits(const Lin& l, const Expr* field) {
+        i64 low = -none, high = none;
+        range(field->ty, u8(field->bit_width), low, high);
+        return l.ok && low != -none && high != none && proves(plus(times(l, -1), low)) && proves(plus(l, -high));
+    }
     Val assign(const Expr* e) {
         const Expr* lv = e->a;
         if (e->b->kind == ExprKind::InitList) {
@@ -2535,7 +2578,11 @@ struct Parser::StrictBounds {
         begin(e);
         if (lv->kind != ExprKind::Var && !(lv->kind == ExprKind::Deref && lv->a->kind == ExprKind::Var && lv->a->var->is_temp)) unordered(lv, e->b, e->loc);
         const bool kept = exchange(keeping, true);
+        // What may not fit in a bit-field is not followed into it, and then working it out says nothing either.
+        const bool bits = lv->kind == ExprKind::Member && lv->bit_width && !impure(e->b);
+        const BoundsState was = bits ? st : BoundsState();
         Val v = lv->kind == ExprKind::Var || lv->kind == ExprKind::Member ? eval(e->b) : on_the_spot(!impure(e->b), [&] { return eval(e->b); });
+        if (bits && !fits_bits(v.n, lv)) st = was, v.n = unknown();
         keeping = kept;
         if (impure(lv)) hold(v, e);
         const Lv l = lvalue(lv);
@@ -3132,6 +3179,7 @@ struct Parser::StrictBounds {
         if (c.name.starts_with("__builtin_expect") && !args.empty()) {
             Val v = eval(args[0]);
             for (usize i = 1; i < args.size(); ++i) eval(args[i]);
+            wrote({});
             return v;
         }
         c.pointer = fn->dispatcher;
@@ -3233,11 +3281,11 @@ struct Parser::StrictBounds {
             for (u32 q = 1; q < places.size(); ++q)
                 if (u32 v = made(Known::Len, q, 0)) kill(v);
         if (c.system && writes_nothing(c.name)) {
-        } else if (c.system && Libc::has(c.name, Libc::WritesArguments)) {
+        } else if (c.system && writes_arguments(c.name)) {
             for (usize i = 0; i < where.size(); ++i) {
                 const Type* t = args[where[i]]->ty;
-                if (!t->is_ptr() || to_const(t) || opaque_file(t)) continue;
-                written_by_call(vals[where[i]].p, holds_pointer(t->base));
+                if (!t->is_ptr() || to_const(t)) continue;
+                written_by_call(vals[where[i]].p, holds_pointer(t->base) || opaque_file(t)); // a FILE holds no text of the program
             }
         } else if (!(fn->attrs & FnAttr::Const)) {
             wrote({});

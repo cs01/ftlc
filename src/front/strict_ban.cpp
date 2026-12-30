@@ -1960,6 +1960,30 @@ void Parser::strict_atomic_pointer(const Expr* e, SrcLoc loc) {
 }
 
 // Compiler builtins that take a pointer and carry no bounds, and va_arg. Read off the tokens, since most leave no call behind.
+bool Parser::strict_lowers() const {
+    if (cxx() || !fn_ || ice_ || strict_.lowered_at == pos_ || peek(1).kind != Tok::LParen || in_runtime()) return false;
+    const StringView n = interner().name(peek().sym);
+    // These are no calls to Safe C, or the prover sees the call itself.
+    if (n.starts_with("__builtin_expect") || n.starts_with("atomic_") || n.starts_with("__builtin_safec")
+        || one_of(n, {"__builtin_offsetof", "__builtin_choose_expr", "__builtin_types_compatible_p", "__builtin_has_attribute", "__builtin_convertvector"})) return false;
+    if (Libc::has(n, Libc::WritesNothing | Libc::WritesArguments)) return false;
+    return n.starts_with("__builtin_") || builtin_name(peek().sym);
+}
+Expr* Parser::strict_lowered() {
+    strict_.lowered_at = pos_;
+    Expr* e = primary();
+    return e->kind == ExprKind::FuncRef || e->kind == ExprKind::Var ? e : strict_was_call(e); // for a name the call itself comes after
+}
+Expr* Parser::strict_was_call(Expr* e) {
+    if (e->kind == ExprKind::Int || e->kind == ExprKind::Float) {
+        // A cast to its own type is not folded into the numbers around it, so the prover meets it.
+        Expr* c = mk(ExprKind::Cast, e->ty, e->loc);
+        c->a = e, e = c;
+    }
+    strict_.lowered_calls.insert(e);
+    return e;
+}
+
 void Parser::strict_builtins() {
     for (usize k = user_start_; k + 1 < toks_.size(); ++k) {
         const Token& t = toks_[k];
