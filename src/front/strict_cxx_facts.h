@@ -86,6 +86,119 @@ struct CxxUnit {
 };
 extern thread_local CxxUnit cxx_unit;
 
+// ---- What is known of the library. Rules ask for these, never for a name: the tables in strict_cxx_lib.cpp say which
+// names each holds for, and a call or class of the library that no table has is refused.
+
+// Which operator a function is.
+enum class CxxOp : u8 { None, Assign, Index, Star, Arrow, Call, Equal, Unequal, Order, Step /* ++ -- += -= */, In /* >> */, Bool, Other };
+CxxOp cxx_operator(StringView member);
+
+// What a call does.
+enum class CxxAct : u8 {
+    // Positions in a container
+    First, Last,     // its first position, and the one past its last
+    Walks,           // makes a position from another, and reads no element
+    Wraps,           // makes an iterator that stands where the one it is given does
+    AppendsTo,       // makes an iterator that adds to the container
+    Finds,           // its result is a position, which may be the end
+    TakesRange,      // a member whose iterators are a range of another container
+    Inserts,         // puts elements before the position it is given first
+    Cuts,            // takes out what is at a position, or from one to another
+    Middle,          // its second iterator is inside the range of the other two
+    SwapsAt,         // swaps the elements at two positions
+    // Elements
+    At,              // hands out the element at an index, which it checks
+    Ends,            // hands out the first or last element
+    Data,            // hands out a raw pointer to the elements
+    Size, Empty,     // says how many there are, and whether there is none
+    Adds, AddsCount, // there is one after it; as many as its first number says
+    TakesOne,        // takes the first or last one out
+    ShrinksTo,       // makes a string as long as it is told, for pop_back() by one less
+    Resizes, Fills,  // makes copies of one value, as many as it is told or as there are
+    Removes,         // takes elements out, and reads none it is given
+    Splices,         // moves elements from one container to another
+    Builds,          // makes an element from its arguments
+    Checks,          // stops the program when an index is not less than a size
+    AssignsRange,    // the range its last two arguments make replaces the elements
+    Part, Shortens,  // a view of some of a view; makes the view itself shorter
+    Compacts,        // leaves moved-from elements at the end
+    // The object
+    Moves,           // std::move and std::forward
+    Same,            // gives back its argument
+    Swaps, Exchanges,
+    Empties, Resets, Releases, // leaves it with nothing; with nothing or a new value; gives what it owned away
+    Reaches,         // hands out what a smart pointer points to
+    PointsAt,        // hands out a raw pointer to an object or a text, which is no position
+    HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing
+    Terminated,      // its result is text that ends in a zero
+    Address,         // the address of its argument
+    Makes,           // makes an object from its arguments
+    Selects,         // hands out a part of a tuple or variant
+    // What it is given
+    UsesOnce,        // calls the function, or uses the lock, that it is given before it returns, and keeps neither
+    Writes,          // writes through an iterator or a reference it is given
+    Calm,            // runs no code of the elements
+    Folds,           // stores what the function returns, and gives it back to the function
+    Each,            // calls the function with one element at a time
+    Picks,           // gives back a reference to one of its arguments
+    Binds,           // copies its arguments into its result, and nothing says which
+    Throws,          // copies its argument into an exception
+    BitCast,
+    Waits,           // for a condition variable
+    LooksFrom,       // a search in text, with the place to start at before the length
+    DefaultResource,
+    // C
+    Raw,             // reads or writes through a raw pointer
+    Closes,          // a descriptor
+    Leaves,          // throws
+    Coroutine,       // a member of a promise or an awaiter, which the compiler calls
+};
+
+// What a class is.
+enum class CxxIs : u8 {
+    View,          // points into something else
+    Iterator, Unchecked, Listing, // an iterator; one that does not check its own bounds; one of a directory
+    Inserter, StreamIterator,
+    InitList,
+    Holder,        // has elements of the type it is made for
+    Counted,       // checks an index against its size(), which tests are followed for
+    Array, Span, Text, TextView, Map,
+    PointerMade,   // can be made from a raw pointer or a pair of iterators
+    Smart, Shared, Weak, // owns through a pointer; with other owners; without keeping it alive
+    Fallible,      // may hold no value
+    Pair, Tuple,
+    Inline,        // has its elements in itself, so changing it frees only what they free
+    Single,        // holds one value at most
+    Function,      // keeps something to call
+    BuildsPart,    // hands its constructor's arguments to a constructor of what it holds
+    Repointed,     // assigning to it can make a view in it point elsewhere
+    Followed,      // what the views in it point to is followed
+    NoViews,       // a view in its type is not one it holds
+    Refused,       // on no list
+    Unset,         // starts as whatever was in memory
+    Storage,       // what it holds is in its fields, and is destroyed when it is given a new value
+    OpenFields,    // the front end reads and writes its fields
+    NullValue,     // stands for no value
+    Lock, HandedOn, // a lock on a mutex; one that can be handed on
+    Mutex, Condition, Thread, Atomic,
+    Stream, Allocator, Resource, Arena, // Arena: a memory resource that frees everything at once
+    CoroutineHandle, Task, Fixed, // Fixed: its members' results borrow nothing
+};
+
+template <class E> struct CxxSet {
+    u64 bits = 0;
+    void add(E e) { bits |= u64{1} << u8(e); }
+    bool any(auto... e) const { return bits & ((u64{1} << u8(e)) | ...); }
+};
+using CxxActs = CxxSet<CxxAct>;
+using CxxTraits = CxxSet<CxxIs>;
+// cls is the class's name without 'std::', and empty for a function that is no member.
+CxxActs cxx_lib_acts(StringView cls, StringView name);
+inline CxxActs cxx_lib_acts(StringView function) { return cxx_lib_acts({}, function); }
+CxxTraits cxx_lib_traits(StringView full);
+// The methods a range-for calls, on a class of the program too.
+inline constexpr StringView cxx_range_begin = "begin", cxx_range_end = "end";
+
 struct CxxLibClass {
     char kind = '?'; // o owns what it holds, n holds a borrow, v a view, w a view of what never changes, ? nothing known
     UnorderedMap<u32, CxxEffect> members;
@@ -98,7 +211,6 @@ StringView cxx_public_function(StringView name);
 bool cxx_builtin_known(StringView cls, StringView member);
 StringView cxx_runtime_effects(StringView name);
 bool cxx_lib_writable_form(StringView member);
-bool cxx_lib_uses_once(StringView name);
 bool cxx_lib_type_listed(StringView name);
 bool cxx_lib_function_listed(StringView name);
 // Safe C++'s number for the mistake (SafeCXXErrors.def there), which its page of errors explains; 0 when it has none.

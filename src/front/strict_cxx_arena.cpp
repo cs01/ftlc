@@ -49,15 +49,11 @@ struct CxxArena {
         while ((e->kind == ExprKind::Cast && e->a) || (e->kind == ExprKind::Comma && e->b)) e = e->kind == ExprKind::Cast ? e->a : e->b;
         return e;
     }
-    bool named(const Type* t, StringView end) {
-        const CxxClass* k = ty.cls(CxxTypes::pointee(t));
-        return k && k->std && k->name.ends_with(end);
-    }
     bool resource(const Type* t) {
         if (t->kind == TypeKind::Ref) t = CxxTypes::bare(t->base);
-        return named(t, "_resource");
+        return ty.is(CxxTypes::pointee(t), CxxIs::Resource);
     }
-    bool allocator(const Type* t) { return named(t, "polymorphic_allocator"); }
+    bool allocator(const Type* t) { return ty.is(CxxTypes::pointee(t), CxxIs::Allocator); }
     bool container(const Type* t) { return ty.on_resource(t); }
     static void add(Origin& to, const Origin& o) {
         for (const Var* v : o.on)
@@ -98,7 +94,7 @@ struct CxxArena {
             case ExprKind::Call: {
                 if (!e->fn) return o.unseen = resource(e->ty), o;
                 const CxxCallee& c = ty.callee(e->fn, e);
-                if (c.std && cxx_one_of(c.member, {"get_default_resource", "new_delete_resource"})) return o;
+                if (c.does(CxxAct::DefaultResource)) return o;
                 if (resource(e->ty)) return o.unseen = true, o;
                 if (e->ty->kind != TypeKind::Ref && e->ty->kind != TypeKind::Ptr) return o;
                 for (const Expr* a : e->args()) add(o, of(a));
@@ -134,7 +130,7 @@ struct CxxArena {
     bool in_aggregate(const Expr* e) {
         for (e = strip(e); e; e = e->a ? strip(e->a) : nullptr)
             if (e->kind == ExprKind::Member)
-                if (const CxxClass* k = ty.cls(e->a->ty); k && (!k->std || k->name == "std::array")) return true;
+                if (const CxxClass* k = ty.cls(e->a->ty); k && (!k->std || k->is(CxxIs::Array))) return true;
         return false;
     }
     void returned(const Origin& o) {
@@ -183,7 +179,7 @@ struct CxxArena {
             }
             return built(e->args()[self], o, e->loc);
         }
-        if (c.member == "swap" || c.member == "merge" || c.member == "splice") {
+        if (c.does(CxxAct::Swaps, CxxAct::Splices)) {
             const usize y = self + 1;
             if (y < n && (on || container(f->ty->params[self]))) {
                 const Origin a = of(e->args()[self]), b = of(e->args()[y]);
@@ -192,7 +188,7 @@ struct CxxArena {
                 return;
             }
         }
-        if (own && resource(own) && c.member == "release") {
+        if (own && resource(own) && c.does(CxxAct::Releases)) {
             for (const Var* v : of(e->args()[self]).on) {
                 Release r{v, step, {}};
                 for (auto& [w, o] : made)

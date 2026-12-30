@@ -54,8 +54,7 @@ struct CxxClassRules {
         return k && !k->closure && k->borrows && (k->view || (!k->std && ty.view_class(CxxTypes::bare(t)->sd)));
     }
     static bool mutex(CxxTypes& ty, const Type* t) {
-        const CxxClass* k = t->kind == TypeKind::Ref ? nullptr : ty.cls(t);
-        return k && k->name == "std::mutex";
+        return t->kind != TypeKind::Ref && ty.is(t, CxxIs::Mutex);
     }
     static bool monitor(CxxTypes& ty, const StructDef* sd) {
         if (!sd || sd->is_closure) return false;
@@ -97,7 +96,7 @@ struct CxxClassRules {
             const Type* last = m->ty->params.size() == usize(m->hidden) + 1 ? m->ty->params.back() : nullptr;
             if (m->method == S_dtor) plain(m->loc, "a destructor");
             else if (m->is_ctor && last && last->kind == TypeKind::Ref && !last->copy_in && CxxTypes::pointee(last)->is_struct() && CxxTypes::pointee(last)->sd == sd) plain(m->loc, "a copy or move constructor");
-            else if (interner().name(m->method) == "operator=") plain(m->loc, "an assignment operator");
+            else if (cxx_operator(interner().name(m->method)) == CxxOp::Assign) plain(m->loc, "an assignment operator");
             else if (m->is_virtual) plain(m->loc, "a virtual method");
         }
         if (!sd->bases.empty()) plain(p.toks_[sd->def_pos].loc(), "a base class");
@@ -211,8 +210,8 @@ struct CxxClassRules {
             const CxxClass* k = ty.cls(x);
             if (!k) return x->is_scalar();
             if (depth > 6) return false;
-            if (k->name == "std::array") return fits(CxxTypes::element_of(x), depth + 1);
-            if (k->std) return !any || k->name == "std::basic_string";
+            if (k->is(CxxIs::Array)) return fits(CxxTypes::element_of(x), depth + 1);
+            if (k->std) return !any || k->is(CxxIs::Text);
             return std::ranges::none_of(x->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; }) && std::ranges::all_of(x->sd->fields, [&](const Field& f) { return fits(f.ty, depth + 1); });
         };
         return fits(t, 0);
@@ -235,7 +234,7 @@ struct CxxClassRules {
         if (monitor(ty, sd)) guarded(sd);
         for (const BaseSpec& b : sd->bases) {
             if (b.ty && b.ty->sd && monitor(ty, b.ty->sd)) say(at, 182, "a class derived from one with a mutex could reach what the mutex guards without the lock: hold it as a member");
-            if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->std && q->name.ends_with("_resource")) say(at, 211, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
+            if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->is(CxxIs::Resource)) say(at, 211, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
             if (const String bad = b.ty && !k.unsafe ? ty.unlisted(b.ty) : String(); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
         }
     }
@@ -252,8 +251,7 @@ struct CxxClassRules {
         const Stmt* s = body;
         while (s && s->kind == StmtKind::Block) s = s->list().empty() ? nullptr : s->list()[0];
         if (!s || s->kind != StmtKind::Decl || !s->var) return false;
-        const CxxClass* k = ty.cls(s->var->ty);
-        if (!k || !cxx_one_of(k->name, {"std::scoped_lock", "std::lock_guard", "std::unique_lock"})) return false;
+        if (!ty.is(s->var->ty, CxxIs::Lock)) return false;
         const auto& t = p.toks_;
         usize i = cxx_token(t, p.user_start_, s->var->loc);
         // A block written first in the body would let the lock go before the rest runs.
@@ -275,8 +273,8 @@ struct CxxClassRules {
         int before = 0;
         for (++i; i < end; ++i) {
             before += t[i].kind == Tok::Semi;
-            if (before > 1 && t[i].kind == Tok::Ident && (t[i - 1].kind == Tok::Dot || t[i - 1].kind == Tok::Arrow) && t[i - 2].kind == Tok::Ident && cxx_one_of(interner().name(t[i].sym), {"wait", "wait_for", "wait_until"})
-                && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i - 2].sym && ty.cls(x.ty) && ty.cls(x.ty)->name.starts_with("std::condition_variable"); }))
+            if (before > 1 && t[i].kind == Tok::Ident && (t[i - 1].kind == Tok::Dot || t[i - 1].kind == Tok::Arrow) && t[i - 2].kind == Tok::Ident && cxx_lib_acts("condition_variable", interner().name(t[i].sym)).any(CxxAct::Waits)
+                && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i - 2].sym && ty.is(x.ty, CxxIs::Condition); }))
                 return say(t[i].loc(), 39, "waiting lets other threads change the object, and what this method read before is out of date: wait right after taking the lock");
         }
     }
