@@ -319,6 +319,7 @@ struct Parser::StrictTagFlow {
             if (r->kind == ExprKind::Var) forget([&](const TagPath& q) { return q.root == r->var; });
         }
         if (changes) forget([&](const TagPath& q) { return shared(q.root); });
+        if (fn && never_returns(fn)) st.live = false;
     }
 
     // ---- Conditions

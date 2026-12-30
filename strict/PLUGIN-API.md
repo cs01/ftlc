@@ -323,25 +323,22 @@ the other arm.
 Both versions still accept an owner in an unnamed struct that is thrown away: `(void)(struct owner){0, malloc(4)}`.
 That is a leak, not a use of freed memory.
 
-### What bounds needs next
+### What bounds needed
 
-`strict_bounds.cpp` still walks the tree, with `loop`, `arrive`, `split` and lists for `break` and `continue`.
+The bounds rules run on the graph too. For them `solve` and the graph changed for everyone:
 
-1. **Widening once for each head and sweep.** `loop` joins everything that comes back (the end of the body and each
-   `continue`) and widens the sum once. `solve` calls `join` for each edge, so a loop with a `continue` would widen
-   twice and lose limits it keeps now. `solve` should collect what arrives at a head and call `widen(old, arrived)`
-   once. Null and ownership can leave it out: their states only have finitely many steps down.
-2. **When it settles.** `loop` settles an inner loop in each round of the outer one; `solve` sweeps the whole body.
-   Widening is not monotone, so the limits found can differ. This is the likely source of changed verdicts: port it
-   behind a comparison of all messages (`strict/diff-base.sh`).
-3. **Giving up without refusing.** After 60 rounds `loop` drops every fact, which is always right. `solve` returns
-   false. `widen` needs the number of the sweep, so that it can do the same.
-4. **The end of a full expression.** `sweep()` forgets the values of finished expressions, and the size of the state
-   depends on it. The graph marks such an end only where a temporary dies.
-5. **Names for values.** `visits` counts how often a round has met an `Expr`, to tell two reads through one node
-   apart. An element's index does that already.
-6. **Annotations with expressions** (`__counted_by(n)`): the count is a tree over fields and parameters, evaluated in
-   the state of the call. It stays the family's own, as in the null rules' use of `Annotations`.
+| Changed | Why |
+|---|---|
+| a loop settles before what follows it runs: a block that changes a loop head goes back to it at once | sweeping the whole body took one more sweep for each loop in it |
+| each edge keeps the state it carries until its target runs | a state of an earlier sweep no longer mixes with a later one |
+| one confirming pass before the pass that reports, unless the analysis says `in_order` | what null and ownership forget depends on places they have met so far |
+| `unreached()` | bounds reports in code that nothing reaches, as Safe C does |
+| `Pending`, values that wait for their use, sorted by step | the size of the state no longer grows with the finished expressions |
+| `?:` between pointers with a constant condition has both arms under `as_written` | Safe C's rules look at both |
+| a failed `assert` never returns, and a string literal used as a condition is true | `assert(p)` and `assert(!"text")` are tests for every rule |
+
+A condition is a tree of parts. On a True or False edge the bounds rules find the largest part that is now decided and
+learn what follows from it, so `a && b` needs no case of its own, whether or not it contains a call.
 
 The C++ rules (`strict_cxx_flow.cpp`) have a third solver. Its `loop` stops after 6 rounds whether or not the state
-has settled, and says nothing. It should come before bounds: `solve` reports a loop that does not settle.
+has settled, and says nothing. `solve` reports a loop that does not settle.

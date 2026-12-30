@@ -1335,7 +1335,6 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         }
         hold_all();
         called_out(c);
-        if (stops_here(fn)) st->live = false;
         return result(c);
     }
     Val call_wide(const Call& c) {

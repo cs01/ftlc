@@ -136,7 +136,7 @@ struct Block {
                                   // return, a return, or a throw that leaves the function
     u32 prev = 0, prevs = 0;      // in FunctionIn::into: indices of the edges that arrive, from reachable blocks only
     bool loop_head = false;       // an edge arrives from a block that comes later in the order
-    bool reachable = true;        // blocks nothing reaches come last, and solve skips them
+    bool reachable = true;        // blocks nothing reaches come last; solve skips them unless the analysis has unreached()
 };
 
 class Annotations;

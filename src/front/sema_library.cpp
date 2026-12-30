@@ -4353,6 +4353,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         String expr = text ? String(lx_.strings[text->ival]) : String();
         shown += '\0';
         shown += assert_func_name();
+        // The runtime's source has no attributes once parsed, and what follows a failed assert never runs.
+        rt(HookId::rt_assert_fail)->attrs |= FnAttr::NoReturn;
         c->c = rt_call(HookId::rt_assert_fail,
                        {decay(str_literal(expr, loc)), decay(str_literal(shown, loc)), int_lit(line, int_type, loc)},
                        loc);

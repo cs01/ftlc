@@ -269,8 +269,8 @@ error: 'a' is still locked when the function returns
 
 To try it, run `strict/build-plugins.sh` and then `strict/plugin-test.sh`.
 
-The null and ownership rules of `--strict` run on this graph, but they are still compiled into FTLC. The other rules
-read the syntax tree. The goal is to move all of them into a plugin. [PLUGIN-API.md](PLUGIN-API.md) has the design and
+The null, bounds and ownership rules of `--strict` run on this graph, but they are still compiled into FTLC. The other
+rules read the syntax tree. The goal is to move all of them into a plugin. [PLUGIN-API.md](PLUGIN-API.md) has the design and
 what is missing.
 
 ## Source

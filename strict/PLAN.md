@@ -58,8 +58,8 @@ Not scored: CodeGen tests (they check generated code, and here nothing is genera
 ## Where the code goes
 
 - `src/front/strict.cpp`: `Parser::strict_check_function`, called once per function body from
-  `parse_decls.cpp`, walks the typed AST (`Stmt`, `Expr` in `front/ast.h`). One file per rule family once it
-  grows: `strict_null.cpp`, `strict_bounds.cpp`, `strict_own.cpp`.
+  `parse_decls.cpp`, runs each rule family. Null, bounds and ownership run on the flow graph
+  (`flow_graph.cpp`), the others walk the typed AST (`Stmt`, `Expr` in `front/ast.h`).
 - Annotations come in through `strict/include/safec.h`, which spells each one as a `__ftl_ann_` token when
   `__FTLC_STRICT__` is defined (`--strict` defines it). `strip_attributes` in `parser.cpp` takes the tokens out,
   `strict_ann.cpp` puts them on the declaration they belong to, and an annotation nothing took is an error.
@@ -129,9 +129,22 @@ attribute or builtin is a row in a table, and what isn't in the table is refused
 
 Measured 2026-12-30, about 25,000 lines in all. In order:
 
-1. `strict_bounds.cpp` (4,117 lines) has its own walk of the tree. Move it to the shared flow graph, as null and
-   ownership were, and split the prover (what follows from what) from the facts (what each statement shows).
+1. Tags and initialization (`strict_tags.cpp`, `strict_init.cpp`) still walk the tree. Move them to the flow graph.
 2. The C++ flow has its own loops and joins, which the flow graph has once.
+
+Done for bounds, 2026-12-30: one file of 4,108 lines became five of 3,992, on the flow graph. Each uses only the ones above it.
+
+| File | Lines | Holds |
+|---|---|---|
+| `strict_prove.h` | 817 | the prover: sums, limits, differences, and what follows from them. No places, no graph |
+| `strict_bounds.h` | 626 | places, pointers and their lengths, what a declaration says, and what is forgotten when one changes |
+| `strict_bounds_rules.h` | 584 | what each use requires, and its errors |
+| `strict_bounds_pairs.h` | 297 | a pointer and its count change together |
+| `strict_bounds.cpp` | 1,668 | what each step and edge of the graph makes true or forgets |
+
+One rule each: `changes` says what a write may have changed, `follows` what a decided condition shows, `as_string` that a
+buffer keeps its terminator while a call reads it. Still long: `as_string` and `beside`, because Safe C refuses seven
+different ways for the terminator to be lost, each with its own message.
 
 Done for C++, 2026-12-30: what a library function does and what a library class is are the two tables of
 `strict_cxx_lib.cpp`, which also translate FTLC's built-in forms of library calls. A call is one record (`CxxSite`) that

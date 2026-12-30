@@ -316,6 +316,9 @@ struct Parser::FlowBuilder {
                 return;
             }
             case ExprKind::Comma: return value(x->a), cond(x->b, yes, no);
+            case ExprKind::AddrOf: // 'assert(!"text")': text is never null
+                if (x->a->kind == ExprKind::Str) return jump(yes);
+                break;
             default: break;
         }
         // Left as written: '!p' and 'p != 0' stay a comparison.

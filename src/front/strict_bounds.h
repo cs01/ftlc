@@ -179,9 +179,6 @@ bool same(const Expr* a, const Expr* b) {
 bool no_effects(StringView n) {
     return Libc::has(n, Libc::WritesNothing) || n.starts_with("__builtin_") || Libc::Runtime::prints(n);
 }
-bool stops_here(const Func* f) {
-    return (f->attrs & FnAttr::NoReturn) || Libc::has(interner().name(f->name), Libc::Ends);
-}
 
 }
 
