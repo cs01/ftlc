@@ -735,7 +735,7 @@ void OwnFlow::call(u32 res) {
     const String name = through ? String("the function pointer") : String(OwnRules::plain(OwnRules::name(callee)));
     const bool contracted = callee && r.contracted(callee);
     const bool ours = through || r.ours(callee) || contracted;
-    const OwnLib lib0 = ours ? OwnLib::None : OwnRules::library(name);
+    const OwnLib lib0 = ours ? OwnLib::None : i.fn && i.fn->runtime && name.starts_with("__ftl_") ? OwnLib::Reads : OwnRules::library(name);
     static constexpr StringView reading[] = {"strlen", "strcmp", "strncmp", "memcmp", "strchr", "strrchr", "strstr", "memchr", "strspn", "strcspn", "strpbrk"};
     const bool reads_only = callee && !r.mine(callee)
         && (contains(reading, StringView(name)) || r.any_decl(callee, [](const OwnFnDecl& d) { return d.pure; }));

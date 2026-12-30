@@ -6699,7 +6699,10 @@ void Parser::top_level() {
             {
                 LexResult::AttrRec a = lx_.attrs.empty() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
                 Override alias(decl_alias_, a.fn & FnAttr::Weak ? 0 : a.alias);
+                // Declaring a name the runtime also has can parse the runtime, which has declarations of its own.
+                const StrictDecl* const noted = strict_.pending;
                 f = declare_func(decl_name, ty, dloc, params);
+                strict_.pending = const_cast<StrictDecl*>(noted);
             }
             if (strict_rules) [[unlikely]] strict_function(f, ds.from);
             if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, f, nullptr, &params);

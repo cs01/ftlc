@@ -451,8 +451,8 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     for (usize i = x.param_locs.size() + f->hidden; i < f->params.size(); ++i) x.param_locs.push_back(f->params[i]->loc);
     auto it = std::ranges::lower_bound(p.lx_.strict_recs, u32(from), {}, &LexResult::StrictRec::at);
     for (; it != p.lx_.strict_recs.end() && it->at <= p.pos_; ++it) {
-        // The compiler's own declaration of such a function wins, and drops what this one says.
-        if (it->kind == u8(Ann::InPoolOf) && !d && !x.system && !x.body && compiler_knows(name(f)))
+        // The compiler's own declaration of such a function has other parameters.
+        if (it->kind == u8(Ann::InPoolOf) && !x.system && !x.body && compiler_knows(name(f)))
             error(x.loc, "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
         if (it->kind != u8(Ann::Count) || it->args.empty()) continue;
         const Token& a = it->args[0];

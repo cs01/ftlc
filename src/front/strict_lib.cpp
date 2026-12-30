@@ -668,7 +668,8 @@ void Parser::strict_out_argument(const Expr* a, StringView name) {
 void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
     const StringView n = interner().name(f->name);
     OwnRules& r = strict_own();
-    if (f->is_static || decl_internal_) return;
+    // In C++ an overload with the same name is another function.
+    if (f->is_static || decl_internal_ || (cxx() && !f->extern_c)) return;
     const bool by_name = (OwnRules::library(n) != OwnLib::None && !(OwnRules::library(n) == OwnLib::Stops && !n.starts_with("__assert")))
         || one_of(n, {"aligned_alloc", "abs", "labs", "llabs", "getchar", "getc_unlocked", "getchar_unlocked", "isalnum", "isalpha",
                       "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit",
