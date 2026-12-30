@@ -394,6 +394,9 @@ struct LibCheck {
                 if (e->a->ty->is_struct() && r.holds_sync(e->a->ty) && copies(e->b)) sync(e->loc, e->a->ty);
                 read_only(e->b, e->a->ty);
                 kept_text(e);
+                if (!unsafe && e->a->kind == ExprKind::Var && !e->a->var->is_temp && !e->a->var->global && e->a->ty->atomic && e->a->ty->is_ptr())
+                    r.later.push_back({e->a->var->loc.line ? e->a->var->loc : e->loc,
+                                       "a pointer in an '_Atomic' has no ownership rule: keep an index, or guard the pointer with a lock"});
                 length(e);
                 return;
             case ExprKind::InitList:

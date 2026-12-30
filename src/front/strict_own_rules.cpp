@@ -632,7 +632,7 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
             error(at(i), "passing this struct by value copies the owners in it: pass a pointer");
         }
     }
-    if (!before && !d.system && !d.body && compiler_knows(name(f)))
+    if ((!before || before->system) && !d.system && !d.body && compiler_knows(name(f)))
         for (usize i = 0; d.d && d.d->type.fn && i < d.d->type.fn->params.size(); ++i)
             if (const StrictType& t = d.d->type.fn->params[i]; !t.levels.empty() && t.levels[0].has(Ann::InPoolOf))
                 error(at(i), "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));

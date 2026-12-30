@@ -1617,16 +1617,15 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
         while (e->a && (e->kind == ExprKind::Cast || (e->kind == ExprKind::AddrOf && e->a->ty->kind == TypeKind::Array))) e = e->a;
         return e;
     };
-    auto literal = [&](auto& self, const Expr* e) -> bool {
+    auto literal = [&](const Expr* e) {
         e = strip(e);
-        if (e->kind == ExprKind::Cond) return self(self, e->b) && self(self, e->c);
         if (e->kind == ExprKind::Str) return true;
         // A function annotated with 'format' may pass its own format on: its callers were checked.
         auto own = fn_ ? format_attr_.find(fn_) : format_attr_.end();
         const usize k = own == format_attr_.end() ? 0 : own->second >> 8 & 0xff;
         return k && k <= fn_->params.size() && e->kind == ExprKind::Var && e->var == fn_->params[k - 1] && !e->var->written;
     };
-    if (!literal(literal, lit))
+    if (!literal(lit))
         return error(lit->loc.line ? lit->loc : loc, "{}", "this format is not a string literal, so its conversions can't be checked against the "
                      "arguments: write the format as a literal, and pass text with \"%s\"");
     lit = strip(lit);
