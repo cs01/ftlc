@@ -112,7 +112,7 @@ struct CxxTypes {
         each_bound(sd, [&](const Type* a) {
             // A class made for a borrowing type counts as holding one, whatever its fields are.
             if (!c.closure) c.borrows |= borrows(a), c.writes |= writes(a);
-            arg_const |= is_const(a);
+            arg_const |= is_const(a) || (a->kind == TypeKind::Ptr && !writes(a));
         });
         if (arg_const && c.view) c.writes = false;
         if (!c.std && !c.owner)
@@ -196,6 +196,13 @@ struct CxxTypes {
         each_bound(t->sd, [&](const Type* a) { if (r.empty()) r = unlisted(a, depth + 1); });
         return r;
     }
+    // A std::function inside another library object: nothing says what it captured, and no annotation can.
+    bool hides_function(const Type* t) {
+        const CxxClass* k = cls(t);
+        bool hides = false;
+        if (k && k->std && k->name != "std::function") each_bound(bare(t)->sd, [&](const Type* a) { const CxxClass* q = cls(a); hides |= q && (q->name == "std::function" || hides_function(a)); });
+        return hides;
+    }
     // The object that a constructor, or a library function that builds one from its arguments, makes; null for other calls.
     static const Type* constructed(const Func* f, const CxxCallee& c) {
         if (c.ctor) return bare(f->cls);
@@ -224,13 +231,15 @@ struct CxxTypes {
         t = bare(t);
         return t && t->is_struct() && t->sd ? &cls(t->sd) : nullptr;
     }
-    // The types a class template is given, those of a pack included. A std::function's are its parameters, which it does not hold.
+    // The types a class template is given, those of a pack included; of a function type its result, since nothing holds its parameters.
     template <typename F> static void each_bound(const StructDef* sd, const F& f) {
-        for (auto& [n, a] : sd->bindings) {
+        const auto one = [&](const Type* t) { f(t->kind == TypeKind::Func ? t->base : t); };
+        // A specialization's bindings are those of its pattern.
+        for (auto& [n, a] : sd->primary_args.empty() ? sd->bindings : sd->primary_args) {
             if (!a.ty) continue;
-            if (!a.ty->pack) f(a.ty);
-            else if (const StringView n = interner().name(sd->name); !n.starts_with("function") && !n.starts_with("move_only_function") && !n.starts_with("__ftl_function"))
-                for (const Type* t : a.ty->params) f(t);
+            if (!a.ty->pack) one(a.ty);
+            else
+                for (const Type* t : a.ty->params) one(t);
         }
     }
     bool borrows(const Type* t) {
@@ -1559,7 +1568,7 @@ struct CxxFlow {
                     const Type* pt = f->ty->params[i];
                     const usize deep = q.path.size() - min(o.path.size(), q.path.size());
                     const bool inside = q.held_by(o), part = inside && (deep > 1 || (deep && !pt->rref && cxx_one_of(c.member, {"resize", "assign"})) || (q == o && pt->kind == TypeKind::Ref && !pt->copy_in) || (pt->rref && !y.loan.place.root->is_temp));
-                    if (swaps ? (inside || o.held_by(q)) : part)
+                    if (swaps ? (inside || o.held_by(q) || (q == o && pt->rref)) : part)
                         report(e->args()[i]->loc, 1, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first"),
                             (swaps || pt->rref) ? freed_by_call(inside ? y.loan : x.loan) : void();
                 }
@@ -1889,7 +1898,9 @@ struct CxxFlow {
                 continue;
             }
             const bool pair = field_of(x, &in) && in->std && x.from_caller() && !(x.root->ty->kind == TypeKind::Ref && x.root->ty->rref);
-            if ((pair || std::ranges::any_of(x.path, CxxPlace::any_elem)) && !x.root->is_temp && (fill(x, k) < Maybe || element_only(x)))
+            // Code that uses the variable itself does not see that a second name for it was emptied.
+            const bool alias = source->kind == ExprKind::Var && source->var->ty->kind == TypeKind::Ref && !source->var->ty->rref && !source->var->ty->copy_in && !std::ranges::contains(fn->params, source->var);
+            if (alias || ((pair || std::ranges::any_of(x.path, CxxPlace::any_elem)) && !x.root->is_temp && (fill(x, k) < Maybe || element_only(x))))
                 took_element = true, report(at, 216, "this moves an element out of what still holds it, which leaves an empty pointer there: take it with "
                            "std::exchange(x, std::make_unique<T>(...)), or hold std::optional elements");
             else if (x.from_caller() && x.path.size() > 1 && x.root->ty->kind == TypeKind::Ref && x.root->ty->rref && relied_field(x)

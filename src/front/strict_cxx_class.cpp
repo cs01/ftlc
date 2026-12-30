@@ -86,7 +86,7 @@ struct CxxClassRules {
                 else if (t->is_struct() && !view(t)) say(at, 19, "a class that holds a view holds views and plain values only, because a copy of it would still point into the old one: move " + n + " into a class of its own");
                 continue;
             }
-            if (borrows && !(k.owner && raw_pointer(t)) && !(k.facts && k.facts->field_lifetime.contains(x.name)))
+            if ((borrows || ty.hides_function(t)) && !(k.owner && raw_pointer(t)) && !(k.facts && k.facts->field_lifetime.contains(x.name)))
                 say(at, 14, "nothing follows what " + n + " points to once it is stored in an object: hold the value, a reference or view of its own, or an index");
         }
     }

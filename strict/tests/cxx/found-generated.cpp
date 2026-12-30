@@ -96,3 +96,24 @@ namespace g52 { void f() { auto r = [o = std::make_unique<int>(3)]() mutable { a
 // A thread built inside a container.
 namespace g53 { void f() { std::vector<std::jthread> ts; int x = 0; ts.emplace_back([&x] { sink(x); }); } } // refused
 namespace g54 { void f() { std::vector<std::jthread> ts; int x = 0; ts.emplace_back([x] { sink(x); }); } } // accepted
+
+// A std::function inside another library object, in a field.
+namespace g55 { struct A { std::vector<std::function<void()>> v; }; } // refused
+namespace g56 { struct A { std::function<void()> v; }; } // accepted
+
+// Replaced by itself.
+namespace g57 { void f() { Ints o{1}; eat(std::exchange(o, std::move(o))); } } // refused
+namespace g58 { void f() { Ints o{1}; eat(std::exchange(o, Ints{2})); } } // accepted
+
+// Specializations are given what the use says, not what their pattern found in it.
+namespace g59 { template <class T> struct C { }; template <class T> struct C<T *> { int z = 0; }; void f(C<int *> &c) { sink(c.z); } } // refused
+namespace g60 { template <class T> struct C { }; template <> struct C<int *> { int z = 0; }; void f(C<int *> &c) { sink(c.z); } } // refused
+namespace g61 { template <class T> struct C { }; template <> struct C<int> { int z = 0; }; void f(C<int> &c) { sink(c.z); } } // accepted
+
+// A smart pointer moved through a second name for it.
+namespace g62 { void f() { std::unique_ptr<int> b = std::make_unique<int>(3); auto &o = b; auto m = std::move(o); sink(m == nullptr); } } // refused
+namespace g63 { void f() { std::unique_ptr<int> b = std::make_unique<int>(3); auto m = std::move(b); sink(m == nullptr); } } // accepted
+
+// A copy parameter that is moved from as the object of a call.
+namespace g64 { int f(std::optional<Str> e) { Str s = std::move(e).value(); return (int)e->size(); } } // refused
+namespace g65 { int f(std::optional<Str> e) { if (!e) return 0; Str s = std::move(e).value(); return (int)s.size(); } } // accepted
