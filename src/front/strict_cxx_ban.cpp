@@ -144,9 +144,11 @@ struct CxxTokens {
         usize c = close(o);
         each_param(o, c, [&](int, usize b, usize e) {
             u32 n = 0;
+            SrcLoc at = t[b].loc();
             for (usize k = b; k < e && t[k].kind != Tok::Assign; ++k)
-                if (t[k].kind == Tok::Ident && k > b) n = t[k].sym;
+                if (t[k].kind == Tok::Ident && k > b) n = t[k].sym, at = t[k].loc();
             f.params.push_back(n);
+            f.param_locs.push_back(at);
         });
         // A member function's place is the token its declarator stops at.
         for (usize k = c + 1; k < t.size() && k < c + 24; ++k) {
@@ -302,6 +304,12 @@ struct CxxTokens {
         for (usize i = from; i < t.size(); ++i) {
             for (; r < lx.strict_recs.size() && lx.strict_recs[r].at == i; ++r) {
                 bool code = in.back().kind == 'x';
+                if (lx.strict_recs[r].kind == u8(Ann::Unsafe)) {
+                    usize e = i;
+                    while (e + 1 < t.size() && t[e].kind != Tok::Semi && t[e].kind != Tok::LBrace) e = opens(t[e].kind) ? close(e) + 1 : e + 1;
+                    if (t[e].kind == Tok::LBrace) e = close(e);
+                    cxx_unit.unsafe.push_back({CxxUnit::key(t[i].loc()), CxxUnit::key(t[e].loc())});
+                }
                 attach(lx.strict_recs[r], in.back().kind == 'n' || in.back().kind == 'c' ? in.back().path : String(), code);
             }
             const Tok k = t[i].kind;

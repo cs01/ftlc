@@ -27,6 +27,7 @@ struct CxxFnFacts {
     Vec<Pair<u32, u32>> binds;  // [[clang::lifetimes(name = parameter)]], as symbols
     Vec<Pair<int, u32>> stores; // parameter i, [[clang::lifetime_capture_by(name)]]; S_this for ..._by_this
     Vec<u32> params;            // the parameters' names
+    Vec<SrcLoc> param_locs;
 };
 
 struct CxxClassFacts {
@@ -40,6 +41,10 @@ struct CxxUnit {
     Vec<CxxFnFacts> fns;
     UnorderedMap<u64, u32> fn_at; // into fns, by the place of the name and of the token after the declarator
     StringMap<CxxClassFacts> classes;  // by qualified name, see cxx_plain_name
+    Vec<Pair<u64, u64>> unsafe;        // from key to key, what __unsafe covers
+    bool in_unsafe(SrcLoc l) const {
+        return std::ranges::any_of(unsafe, [&](auto& r) { return r.first <= key(l) && key(l) <= r.second; });
+    }
     UnorderedSet<u64> nullable_vars;   // by the place of the name
     const CxxFnFacts* fn(SrcLoc l) const {
         auto it = fn_at.find(key(l));

@@ -29,10 +29,10 @@ const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
 function expectedLines(lines: string[], why = new Map<number, string>()): Set<number> {
   const e = new Set<number>();
   lines.forEach((l, i) => {
-    for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+)?(?:\s+\d+\+?)?\s*\{\{/g)) {
+    for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+|@#\w+)?(?:\s+\d+\+?)?\s*\{\{/g)) {
       if (/\s0\+\s*\{\{$/.test(m[0])) continue; // "0+" is optional
       const at = m[1];
-      const n = !at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1);
+      const n = !at ? i + 1 : at[1] == "#" ? lines.findIndex(x => new RegExp(`//.*(?<!@)${at.slice(1)}\\b`).test(x)) + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1);
       const text = l.slice(m.index! + m[0].length).split("}}")[0];
       e.add(n); why.set(n, (why.has(n) ? why.get(n) + " ## " : "") + text);
     }

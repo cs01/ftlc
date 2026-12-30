@@ -3,6 +3,7 @@
 // what the rule files share.
 
 #include "front/parser_impl.h"
+#include "front/strict_cxx_facts.h"
 
 namespace Ftl {
 
@@ -94,6 +95,10 @@ void Parser::strict_cxx_dump(const Func* f, const Stmt* body) const {
 void Parser::strict_cxx_function(Func* f, Stmt* body) {
     if (soft_depth > 0 || !f || !body) return;
     if (strict_dump && !diag_line_in_system_header(f->loc.line)) strict_cxx_dump(f, body);
+    CxxTypes types{*this, {}, {}};
+    const CxxCallee& me = types.callee(f);
+    if (me.system || me.unsafe || in_runtime() || f->implicit || f->defaulted) return;
+    CxxFlow{*this, f, types}.run(body);
 }
 
 }
