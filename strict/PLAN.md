@@ -30,6 +30,20 @@ Frontend (ownership, lifetimes, libraries) and CIR for C, SemaCXX for C++. `--su
 | | cxx | 122 | 2 | 63 of 849 | 190 |
 | | all | 469 | 68 | 255 of 2,081 | 277 |
 
+| 2026-12-30, all families in, on FTLC 0.5.7 | sema | 113 | 112 | 503 of 503 | 1 |
+| | frontend | 214 | 210 | 622 of 638 | 3 |
+| | cir | 23 | 23 | 97 of 97 | 0 |
+| | cxx | 122 | 69 | 675 of 841 | 6 |
+
+`strict/all.sh` runs every gate. C suites are scored by `suite.ts`, C++ by `suite-cxx.ts` (to be made one).
+
+What is left, in order:
+1. C++ against FTLC's built-in library: checks fail open there (9 of 13 probe bugs accepted). In progress.
+2. The 166 missed C++ lines: proven bounds on containers (44), pmr (28), callables (15), view classes (10).
+3. The 16 missed C lines are all macOS-only headers or calls; 4 wrong refusals are FTLC limits (24-byte pointers, no `getlogin_r`).
+4. Known stricter than Safe C: a hand-written declaration of `memset` and the like is refused; Safe C accepts one that matches the builtin.
+5. The plugin port, `strict/PLUGIN-API.md`.
+
 Not scored: CodeGen tests (they check generated code, and here nothing is generated for the checks) and Apple's
 973 `BoundsSafety` tests (run-time wide pointers).
 
