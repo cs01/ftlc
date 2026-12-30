@@ -231,6 +231,7 @@ struct OwnRules {
     bool holds_sync(const Type* t) const;
     bool capability(const Type* t) const;
     bool owned_everywhere(OwnT a) const;
+    void check_local(const Var* v, SrcLoc loc);
     Pair<const StructDef*, i32> borrow_in(OwnT a, int depth = 0) const;
     static bool to_unchecked(OwnT a) { return ptr_ptr(a) && !a.t->base->base->is_ptr() && kind(to(a)) == OwnKind::Unchecked; }
     static bool to_static(OwnT a) {

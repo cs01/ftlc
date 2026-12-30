@@ -2062,6 +2062,9 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         if (lt->is_ptr() != rt->is_ptr() && (lt->is_ptr() ? rt : lt)->is_float()
             && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
             return soft_bad_operands(op, l, r, loc);
+        // --strict: 'p == zero' with a 'const int zero = 0;' compares with a number, not with null.
+        if (const Expr* o = lt->is_ptr() ? r : l; o->kind == ExprKind::Int && o->spelled && lt->is_ptr() != rt->is_ptr()) [[unlikely]]
+            strict_unruled(loc, "a pointer compared with a number");
         if (cxx() && lt->is_ptr() && rt->is_ptr() && lt->base->is_struct() && rt->base->is_struct()
             && lt->base->sd != rt->base->sd && !lt->mem_of && !rt->mem_of) {
             if (is_base_of(rt->base, lt->base, nullptr)) l = upcast(l, rt->base);

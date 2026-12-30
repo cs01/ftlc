@@ -36,6 +36,8 @@ struct Parser::StrictInit {
     bool settled = false, changed = false, any = false;
     int quiet = 0;
     u32 depth = 0;
+    int switch_depth = 0;
+    Vec<Known> skippable, given_one; // declared with a value
 
     static bool tracked(const Var* v) {
         return v && v->name && !v->global && !v->tls && !v->is_temp && v->ty->is_arith() && !v->ty->vol && !interner().name(v->name).starts_with("__");
@@ -270,9 +272,14 @@ struct Parser::StrictInit {
     void look(const Stmt* s) {
         if (!s) return;
         if (s->kind == StmtKind::Label) all_labels.push_back(s->label);
-        any |= s->kind == StmtKind::Decl && !s->expr && tracked(s->var);
+        if (s->kind == StmtKind::Decl && tracked(s->var)) {
+            any |= !s->expr;
+            if (s->expr) (switch_depth ? skippable : given_one).push_back({s->var});
+        }
+        switch_depth += s->kind == StmtKind::Switch;
         look_in(s->expr), look_in(s->step_expr());
         look(s->init), look(s->body), look(s->else_stmt());
+        switch_depth -= s->kind == StmtKind::Switch;
         for (const Stmt* x : s->list()) look(x);
     }
     void look_in(const Expr* e) {
@@ -283,14 +290,18 @@ struct Parser::StrictInit {
     }
     void function(const Stmt* body) {
         look(body);
-        if (!any) return;
+        // A 'goto' or a 'case' may jump into the scope of a variable past its '= value', so these have none until then.
+        if (!all_labels.empty()) skippable.insert(skippable.end(), given_one.begin(), given_one.end());
+        if (!any && skippable.empty()) return;
+        State start;
+        start.vars = std::move(skippable);
         // A variable only goes from having a value to not at a kept state, so this ends.
         for (int i = 0; i < 1000; ++i) {
             changed = false;
-            st = {}, stmt(body);
+            st = start, stmt(body);
             if (changed) continue;
             settled = true;
-            st = {}, stmt(body);
+            st = start, stmt(body);
             return;
         }
         error(f->loc, "this function is too complicated to check that its variables have values; split it up");

@@ -193,6 +193,19 @@ struct StrictTables {
     // the call is over, and the parameters it is passed on to.
     UnorderedSet<const Expr*> star_texts, va_moves; // printed by '%.*s', so read for as long as a number says
     UnorderedSet<const Expr*> asm_reads;  // '+' operands
+    // The tree writes '&*p' as 'p', '&a[1]' as 'a + 1' and 'a->x' as 'a[0].x'. The rules need to know which was written.
+    struct Address {
+        const Expr *of, *address; // 'address' is null where an array was used as a pointer
+        SrcLoc loc;
+    };
+    Vec<Address> addresses; // since the last function
+    UnorderedMap<const Expr*, const Expr*> address_of; // the value of an '&' to its operand
+
+    // C: 'const int n = 4;' is a variable to Safe C, though this parser puts its value where it is read.
+    UnorderedSet<const Var*> const_vars;
+    usize const_read_at = 0; // the token after the last such read
+    UnorderedSet<const Expr*> const_offsets; // pointers that were worked out with one
+
     struct StringUse {
         bool kept = false;
         Vec<Pair<const Func*, u32>> passed;

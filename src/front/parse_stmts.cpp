@@ -2141,6 +2141,7 @@ Stmt* Parser::local_decl() {
                             pre = comma(pre, assign(var_ref(b, dloc), fold_max0(var_ref(b, dloc), dloc)));
                         t->set_vla(var_ref(b, dloc));
                     }
+                strict_unruled(dloc, "a variable-length array");
                 Expr* bytes = size_expr(ty);
                 Type* pt = ptr(ty->base);
                 Var* v = add_local(name, pt, dloc);
@@ -2841,6 +2842,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                 && checked->kind == ExprKind::Int) {
                 v->const_init = true;
                 v->const_value = checked->ival;
+                if (strict_rules && !ds.is_constexpr) strict_.const_vars.insert(v);
             } else if (Vec<u64> l; !cxx() && ds.is_constexpr && (is_i128(ty) || ty->bitw > 64) && init && bigint_const_limbs(init, ty, &l)) {
                 v->data().assign(reinterpret_cast<u8*>(l.data()), reinterpret_cast<u8*>(l.data() + l.size()));
                 v->const_agg = true;

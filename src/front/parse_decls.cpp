@@ -3170,6 +3170,8 @@ Type* Parser::array_suffix_slow(Type* base) {
         usize size_at = pos_;
         Expr* d = conditional();
         if (!cxx() && !is(Tok::RBrack)) pos_ = size_at, d = assignment();
+        // The size is not a constant expression in C, so this is a variable-length array to Safe C.
+        if (strict_.const_read_at > size_at) [[unlikely]] strict_unruled(d->loc, "a variable-length array");
         d = fold(d);
         if (d->kind == ExprKind::Cast && d->a->kind == ExprKind::Int) d = cast(d->a, d->ty);
         if (d->kind != ExprKind::Int
@@ -8079,6 +8081,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
                 && !(tu_main_lines_ && weak_definition())) {
                 g->const_init = true;
                 g->const_value = c->ival;
+                if (strict_rules && !ds.is_constexpr) strict_.const_vars.insert(g);
             } else if (!cxx() && ds.is_constexpr
                        && (is_i128(ty) || ty->bitw > 64 || is_sf(ty) || is_cplx(ty) || ty->is_struct())
                        && c->kind == ExprKind::InitList) {

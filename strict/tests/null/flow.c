@@ -115,7 +115,7 @@ int flag_changed(int *_Nullable p, int c) {
 int flag_cut(int *_Nullable p) {
   int big = p ? 256 : 0;
   if (!(char)big) return 0;
-  return *p;
+  return *p; // refused
 }
 int flag_cut_zero(int *_Nullable p) {
   int big = p ? 0 : 256;

@@ -130,6 +130,9 @@ struct Parser::FlowBuilder {
     const Func* f;
     FlowGraph& g;
 
+    // Only '!', '&&', '||' and casts to bool are seen through, as Safe C does; '(p != 0) == 1' and '?:' stay values.
+    bool as_written = false;
+
     // As built: steps of all blocks mixed, put in order by finish().
     Vec<Element> steps;
     Vec<u32> step_block;
@@ -262,6 +265,8 @@ struct Parser::FlowBuilder {
     const Expr* truth(const Expr* e, bool& flip) const {
         for (;;) {
             if (e->kind == ExprKind::LogNot) e = e->a, flip = !flip;
+            else if (as_written && ((e->kind == ExprKind::Eq && !e->spelled) || e->kind == ExprKind::Ne
+                                    || (e->kind == ExprKind::Cast && e->spelled && e->ty->kind != TypeKind::Bool))) return e;
             else if ((e->kind == ExprKind::Eq || e->kind == ExprKind::Ne) && zero(e->b)) flip ^= e->kind == ExprKind::Eq, e = e->a;
             else if (expects(e)) e = e->args()[0];
             else if (e->kind == ExprKind::Cast && !p.strict_forge(e) && !p.strict_cast_ann(e) && e->ty->is_scalar() && e->a->ty->is_scalar()
@@ -293,6 +298,7 @@ struct Parser::FlowBuilder {
                 return cond(x->b, yes, no);
             }
             case ExprKind::Cond: {
+                if (as_written) break;
                 const u32 l = block(), r = block();
                 cond(x->a, l, r);
                 cur = l, cond(x->b, yes, no);

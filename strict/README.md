@@ -193,7 +193,7 @@ Measured against the error lines that Safe C's own test files expect:
 | | Expected error lines reported |
 |---|---:|
 | C | 1,222 of 1,238 (98.7%) |
-| C++ | 803 of 842 (95.4%) |
+| C++ | 806 of 842 (95.7%) |
 
 `strict/suite.ts` prints the current numbers. A few lines in those tests are refused that should be accepted.
 

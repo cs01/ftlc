@@ -1,0 +1,4 @@
+# Lines Safe C refuses and --strict does not, each checked by hand: 'file.c:line reason'. Read by strict/lax-c.sh.
+safe-c-locks.c:39 the same fault is reported at line 37, where the lock that is still held was taken
+safe-c-sizeof-pointer.c:4 the field is refused too (strict/tests/own/fields.c), but the file asserts that a local pointer is 24 bytes, which is false for ftlc, and after that error neither compiler goes on to ownership
+safe-c-byte-write-sdk.c:29 arc4random_buf is under #ifdef __APPLE__, and the container is Linux; the same call is refused there when it is declared

@@ -3890,13 +3890,16 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                                                                            : 0;
         expect(Tok::RParen);
         if (!fn_ || !fn_->va) fatal(loc, "va_start used outside a variadic function");
+        strict_unruled(loc, "va_start");
         return cast(assign(ap, var_ref(fn_->va, loc)), void_type);
     }
     if (name == "va_copy" || name == "__builtin_va_copy") {
+        strict_unruled(loc, "va_copy");
         auto a = call_args();
         return cast(assign(arg_at(a, 0), arg_at(a, 1)), void_type);
     }
     if (name == "va_end" || name == "__builtin_va_end") {
+        strict_unruled(loc, "va_end");
         auto a = call_args();
         return cast(arg_at(a, 0), void_type);
     }
@@ -3908,6 +3911,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         Type* t = type_name();
         expect(Tok::RParen);
         if (t->kind == TypeKind::Void) fatal(loc, "second argument to 'va_arg' is of incomplete type 'void'");
+        strict_unruled(loc, "va_arg");
         bool two = (is_sf(t) && t->size == 16) || is_i128(t);
         i64 step = two ? 16 : 8;
         if (!cxx() && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;
@@ -3927,6 +3931,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         }
         if (cxx() && t->is_class() && !(t->is_struct() && t->size <= 8))
             return deref(deref(cast(p, ptr(ptr(t))), loc), loc);
+        // Nothing says what a pointer from the list points to: as a number turned into one, it has no bounds.
+        if (strict_rules && t->is_ptr()) return cast(deref(cast(p, ptr(long_type)), loc), t);
         return pun(deref(cast(p, ptr(t)), loc));
     }
     if (name == "__builtin_bit_cast" && peek(1).kind == Tok::LParen) {

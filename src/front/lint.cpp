@@ -337,8 +337,10 @@ bool Parser::c_compatible(const Type* a, const Type* b, int depth) {
     } else if (f->is_float()) {
         how = "cannot convert '%s' to '%s'";
     } else if (f->is_integer() || is_i128(f)) {
-        if (to->mem_of || (e->kind == ExprKind::Int && e->ival == 0)) return;
-        if (i64 v; !cxx() && constant_int(e, &v) && v == 0) return;
+        // 'spelled': --strict, the value of a 'const' variable, which is no null pointer constant in C.
+        const bool variable = e->kind == ExprKind::Int && e->spelled;
+        if (to->mem_of || (e->kind == ExprKind::Int && e->ival == 0 && !variable)) return;
+        if (i64 v; !cxx() && !variable && constant_int(e, &v) && v == 0) return;
         auto zero128 = [&](auto& self, Expr* x) -> bool {
             while (x->a && (x->kind == ExprKind::Deref || x->kind == ExprKind::Cast || x->kind == ExprKind::Comma
                             || x->kind == ExprKind::AddrOf || x->kind == ExprKind::Assign))
