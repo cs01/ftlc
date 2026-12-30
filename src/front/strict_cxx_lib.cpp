@@ -265,6 +265,17 @@ __assert_fail __assert is_constant_evaluated __builtin_is_constant_evaluated bac
 inserter endl flush setprecision setw setfill boolalpha fixed hex dec
 )";
 
+// What calls the function, or uses the lock, that it is given before it returns, and keeps neither.
+static constexpr StringView cxx_lib_only_for_call = R"(
+sort stable_sort partial_sort nth_element for_each for_each_n find_if find_if_not count_if any_of all_of none_of
+transform accumulate reduce remove_if replace_if copy_if partition stable_partition generate generate_n min_element
+max_element minmax_element lower_bound upper_bound equal_range binary_search adjacent_find unique is_sorted mismatch
+equal inner_product transform_reduce erase_if is_partitioned partition_point find_end find_first_of is_permutation
+make_heap is_heap is_sorted_until remove_copy_if replace_copy_if unique_copy merge set_union set_intersection
+set_difference set_symmetric_difference lexicographical_compare includes fold_left min max minmax clamp visit
+wait wait_for wait_until
+)";
+
 static StringView cxx_word(StringView& s, StringView ends) {
     usize b = 0;
     while (b < s.size() && ends.find(s[b]) != StringView::npos) ++b;
@@ -302,6 +313,11 @@ const CxxLibClass* cxx_lib_class(StringView name) {
     static thread_local const StringMap<CxxLibClass> table = cxx_read_classes();
     auto it = table.find(String(name));
     return it == table.end() ? nullptr : &it->second;
+}
+
+bool cxx_lib_uses_once(StringView name) {
+    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_only_for_call);
+    return names.contains(interner().intern(name));
 }
 
 bool cxx_lib_type_listed(StringView name) {

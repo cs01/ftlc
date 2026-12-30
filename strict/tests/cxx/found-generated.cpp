@@ -96,3 +96,52 @@ namespace g52 { void f() { auto r = [o = std::make_unique<int>(3)]() mutable { a
 // A thread built inside a container.
 namespace g53 { void f() { std::vector<std::jthread> ts; int x = 0; ts.emplace_back([&x] { sink(x); }); } } // refused
 namespace g54 { void f() { std::vector<std::jthread> ts; int x = 0; ts.emplace_back([x] { sink(x); }); } } // accepted
+
+// A std::function inside another library object, in a field.
+namespace g55 { struct A { std::vector<std::function<void()>> v; }; } // refused
+namespace g56 { struct A { std::function<void()> v; }; } // accepted
+
+// Replaced by itself.
+namespace g57 { void f() { Ints o{1}; eat(std::exchange(o, std::move(o))); } } // refused
+namespace g58 { void f() { Ints o{1}; eat(std::exchange(o, Ints{2})); } } // accepted
+
+// Specializations are given what the use says, not what their pattern found in it.
+namespace g59 { template <class T> struct C { }; template <class T> struct C<T *> { int z = 0; }; void f(C<int *> &c) { sink(c.z); } } // refused
+namespace g60 { template <class T> struct C { }; template <> struct C<int *> { int z = 0; }; void f(C<int *> &c) { sink(c.z); } } // refused
+namespace g61 { template <class T> struct C { }; template <> struct C<int> { int z = 0; }; void f(C<int> &c) { sink(c.z); } } // accepted
+
+// A smart pointer moved through a second name for it.
+namespace g62 { void f() { std::unique_ptr<int> b = std::make_unique<int>(3); auto &o = b; auto m = std::move(o); sink(m == nullptr); } } // refused
+namespace g63 { void f() { std::unique_ptr<int> b = std::make_unique<int>(3); auto m = std::move(b); sink(m == nullptr); } } // accepted
+
+// A copy parameter that is moved from as the object of a call.
+namespace g64 { int f(std::optional<Str> e) { Str s = std::move(e).value(); return (int)e->size(); } } // refused
+namespace g65 { int f(std::optional<Str> e) { if (!e) return 0; Str s = std::move(e).value(); return (int)s.size(); } } // accepted
+
+// A generic lambda's body, which is checked with what its captures refer to.
+namespace g66 { void f() { Ints o{1}; auto h = [&](auto) { int &r = o[0]; o.push_back(2); sink(r); }; h(1); } } // refused
+namespace g67 { void f() { Ints o{1}; auto h = [&](auto) { o.push_back(2); int &r = o[0]; sink(r); }; h(1); } } // accepted
+namespace g68 { void f() { Ints o{1}; auto h = [&](auto) { auto m = std::move(o); sink(m); sink(o.size()); }; h(1); } } // refused
+namespace g69 { void f() { Ints o{1}; auto h = [&](auto) { auto m = std::move(o); o = {}; sink(m); sink(o.size()); }; h(1); } } // accepted
+namespace g70 { void f() { Ints o{1}; auto h = [o](auto) mutable { auto m = std::move(o); sink(m); sink(o.size()); }; h(1); } } // refused
+
+// A lambda that copies a pointer, and one that refers to another's init-capture.
+namespace g71 { void f() { Str s = "a"; auto a = s.c_str(); auto g = [a] { return *a; }; sink(g()); } } // refused
+namespace g72 { void f() { auto run = [o = Str{"text"}]() mutable { auto lg = [&] { sink(o); }; lg(); }; run(); } } // refused
+
+// An index before its array.
+namespace g73 { void f(int *p) { sink(1[p]); } } // refused
+
+// A raw pointer out of a shared one.
+namespace g74 { void f() { std::shared_ptr<int> o = std::make_shared<int>(3); auto b = o.get(); sink(b == nullptr); } } // refused
+namespace g75 { void f() { std::shared_ptr<const int> o = std::make_shared<const int>(3); auto b = o.get(); sink(*b); } } // accepted
+
+// An iterator that does not know its end: compared and assigned, nothing else.
+namespace g76 { void f(std::map<int, int> &o) { auto i = o.find(1); ++i; sink(i == o.end()); } } // refused
+namespace g77 { void f(std::map<int, int> &o) { auto i = o.find(1); auto j = std::move(i); sink(j == o.end()); } } // refused
+namespace g78 { void f(std::map<int, int> &o) { auto i = o.find(1); sink(i == o.end()); } } // accepted
+namespace g79 { void f(Ints &o) { auto i = o.begin(); ++i; sink(i == o.end()); } } // accepted
+
+// An element given to a library class that keeps it.
+namespace g80 { void f() { std::optional<std::unique_ptr<int>> u{std::make_unique<int>(3)}; eat(std::tuple<std::unique_ptr<int>>(std::move(u.value()))); } } // refused
+namespace g81 { void f() { std::unique_ptr<int> u = std::make_unique<int>(3); eat(std::tuple<std::unique_ptr<int>>(std::move(u))); } } // accepted

@@ -654,9 +654,18 @@ if (lax.length) {
   lax = lax.filter((i, k) => (safeAll[i] = s[k], ourAll[i] = f[k], s[k].length && !f[k].length));
 }
 // Refused by mistake: with libc++ in C++20, 'p != nullptr' is not seen as a test of a smart pointer that was empty, and 'if (p)' is.
-const mistaken = lax.filter((i) => /!= nullptr/.test(all[i]) && safeAll[i].every((e) => e.includes("[SCX0216]")));
+// So is a smart pointer given its value in braces and returned, and reading a number through dynamic_pointer_cast in a local class.
+// The global is a constant here: this library's std::unique_ptr is constexpr in C++20 too. The last is a class used before it is instantiated.
+const mistakes: [RegExp, RegExp][] = [
+  [/!= nullptr/, /SCX0216/],
+  [/(unique|shared)_ptr<\w+> o\{std::make_.*return o;/, /returning a value that may be null/],
+  [/^const int z = \[\]/, /SCX0199/],
+  [/struct B \{/, /CXXUnresolvedConstructExpr/],
+  [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],
+];
+const mistaken = lax.filter((i) => mistakes.some(([code, says]) => code.test(all[i]) && safeAll[i].every((e) => says.test(e))));
 lax = lax.filter((i) => !mistaken.includes(i));
-if (mistaken.length) console.log(`${mistaken.length} correct programs with 'p != nullptr' that Safe C++ refuses are not counted`);
+if (mistaken.length) console.log(`${mistaken.length} correct programs that Safe C++ refuses by a known mistake are not counted`);
 const strict = valid.filter((i) => !safeAll[i].length && ourAll[i].length), both = valid.filter((i) => safeAll[i].length && ourAll[i].length);
 console.log(`${pct(both.length, valid.length)} refused by both, ${strict.length} (${pct(strict.length, valid.length)}) refused only by --strict, ${lax.length} accepted only by --strict`);
 console.log(`the generator's own view: Safe C++ accepts ${valid.filter((i) => made[i].bad && !safeAll[i].length).length} of ${valid.filter((i) => made[i].bad).length} mistakes and refuses ${valid.filter((i) => !made[i].bad && safeAll[i].length).length} of ${valid.filter((i) => !made[i].bad).length} twins`);

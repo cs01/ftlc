@@ -64,8 +64,7 @@ struct CxxUnit {
         u64 moved = 0; // which arguments were std::move(x), which the tree forgets
     };
     UnorderedMap<u64, Named> named; // by the place of the call
-    UnorderedSet<u64> taken; // where something is named in std::move() inside a lambda
-    UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
+    UnorderedSet<u64> taken; // where a variable is named in std::move() or a cast to T&&, which the tree may not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
     // Verdicts of the rules run at each member access and braced list, once a class is complete. Working them out each time doubled the check's time on a large unit.
     UnorderedMap<const StructDef*, UnorderedMap<u32, bool>> closed_fields;
@@ -97,6 +96,7 @@ StringView cxx_public_function(StringView name);
 // What the runtime function a string or vector operation became does with each argument (strict_cxx_lib.cpp), or empty.
 bool cxx_builtin_known(StringView cls, StringView member);
 StringView cxx_runtime_effects(StringView name);
+bool cxx_lib_uses_once(StringView name);
 bool cxx_lib_type_listed(StringView name);
 bool cxx_lib_function_listed(StringView name);
 // Safe C++'s number for the mistake (SafeCXXErrors.def there), which its page of errors explains; 0 when it has none.
