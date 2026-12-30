@@ -72,6 +72,7 @@ void Parser::strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<E
         cxx_unit.named.try_emplace(CxxUnit::key(obj->loc), CxxUnit::Named{name, obj, {args.begin(), args.end()}, u64{args[0]->xvalue}});
         return;
     }
+    if (cxx_lib_writable_form(name)) cxx_unit.writable.insert(CxxUnit::key(obj->loc));
     const bool text = CxxTypes::pointee(obj->ty)->is_string();
     if (text && name == "operator[]" && !CxxTypes::is_const(CxxTypes::pointee(obj->ty)) && !obj_const(obj)) return cxx_error(loc, 88, "writing at s.size() would replace the string's terminator: write through at() or an iterator, or build a new string");
     if (name == "data") return cxx_error(loc, text ? 30 : 126, text ? "nothing bounds a pointer from data(): use c_str() for C, or a std::string_view" : "nothing bounds a pointer from data(): use the container, a std::span of it, or an index");

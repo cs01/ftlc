@@ -145,3 +145,24 @@ namespace g79 { void f(Ints &o) { auto i = o.begin(); ++i; sink(i == o.end()); }
 // An element given to a library class that keeps it.
 namespace g80 { void f() { std::optional<std::unique_ptr<int>> u{std::make_unique<int>(3)}; eat(std::tuple<std::unique_ptr<int>>(std::move(u.value()))); } } // refused
 namespace g81 { void f() { std::unique_ptr<int> u = std::make_unique<int>(3); eat(std::tuple<std::unique_ptr<int>>(std::move(u))); } } // accepted
+
+// What other owners of a std::shared_ptr may change is reached one number or method at a time.
+namespace g82 { void f(std::shared_ptr<std::map<int, int>> o) { eat(std::move(*o)); } } // refused
+namespace g83 { void f(std::shared_ptr<std::string> o) { sink(*o); } } // refused
+namespace g84 { void f(std::shared_ptr<std::string> o) { std::string_view v = *o; sink(v); } } // refused
+namespace g85 { struct D { std::string s; }; void f(std::shared_ptr<D> o) { sink(o->s); } } // refused
+namespace g86 { void f(std::shared_ptr<std::vector<int>> o) { for (int x : *o) sink(x); } } // refused
+namespace g87 { void f(std::shared_ptr<std::vector<int>> o) { sink(o->at(0)); } } // refused
+namespace g88 { void f(std::shared_ptr<std::map<int, int>> o) { sink(o->at(1)); } } // refused
+namespace g89 { void f(std::shared_ptr<const std::string> o) { sink(*o); } } // accepted
+namespace g90 { void f(std::shared_ptr<std::vector<int>> o) { sink(o->size()); } } // accepted
+namespace g91 { struct D { int n = 1; }; void f(std::shared_ptr<D> o) { int x = o->n; sink(x); } } // accepted
+
+// _Nullable on a function template, on a result used where it is called, and in one arm of a condition.
+namespace g92 { template <class T> void f(T *_Nullable o) { sink(*o); } template void f<int>(int *_Nullable o); } // refused
+namespace g93 { template <class T> void f(T *_Nullable o) { if (o) sink(*o); } template void f<int>(int *_Nullable o); } // accepted
+namespace g94 { template <class T> T *_Nullable k(T *o) { return o; } void f(int *p) { sink(*k(p)); } } // refused
+namespace g95 { int *_Nullable k(int *o); void f(int *p) { const int &x = *k(p); sink(x); } } // refused
+namespace g96 { int *k(int *o); void f(int *p) { const int &x = *k(p); sink(x); } } // accepted
+namespace g97 { void f(bool b, int *_Nullable p, int *q) { sink(*(b ? p : q)); } } // refused
+namespace g98 { void f(bool b, int *p, int *q) { sink(*(b ? p : q)); } } // accepted

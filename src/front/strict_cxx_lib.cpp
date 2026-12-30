@@ -265,6 +265,9 @@ __assert_fail __assert is_constant_evaluated __builtin_is_constant_evaluated bac
 inserter endl flush setprecision setw setfill boolalpha fixed hex dec
 )";
 
+// Methods of a container that a const one has in a second form, for reading.
+static constexpr StringView cxx_lib_writable_forms = "at front back begin end rbegin rend data operator[]";
+
 // What calls the function, or uses the lock, that it is given before it returns, and keeps neither.
 static constexpr StringView cxx_lib_only_for_call = R"(
 sort stable_sort partial_sort nth_element for_each for_each_n find_if find_if_not count_if any_of all_of none_of
@@ -313,6 +316,11 @@ const CxxLibClass* cxx_lib_class(StringView name) {
     static thread_local const StringMap<CxxLibClass> table = cxx_read_classes();
     auto it = table.find(String(name));
     return it == table.end() ? nullptr : &it->second;
+}
+
+bool cxx_lib_writable_form(StringView member) {
+    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_writable_forms);
+    return names.contains(interner().intern(member));
 }
 
 bool cxx_lib_uses_once(StringView name) {

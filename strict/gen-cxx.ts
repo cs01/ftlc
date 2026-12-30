@@ -661,6 +661,8 @@ const mistakes: [RegExp, RegExp][] = [
   [/(unique|shared)_ptr<\w+> o\{std::make_.*return o;/, /returning a value that may be null/],
   [/^const int z = \[\]/, /SCX0199/],
   [/struct B \{/, /CXXUnresolvedConstructExpr/],
+  [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique/, /the constructor the compiler writes for 'B'/],
+  [/auto l = \[\]\(std::function<int\(\)> &o\)/, /'l' does not live long enough/],
   [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],
 ];
 const mistaken = lax.filter((i) => mistakes.some(([code, says]) => code.test(all[i]) && safeAll[i].every((e) => says.test(e))));

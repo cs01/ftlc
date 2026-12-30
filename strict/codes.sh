@@ -8,7 +8,7 @@ export SX=${SAFECXX:-$(command -v safec++)}
 D=$top/build/codes-check; rm -rf "$D"; mkdir -p "$D/ref" "$D/our"; export D; cd "$top/strict/tests/cxx" || exit 2
 ls *.cpp | xargs -P 4 -I{} sh -c 'perl -e "alarm 40; exec @ARGV" "$SX" -std=c++20 -ferror-limit=0 -c {} -o /dev/null 2>&1 | grep -E "^{}:[0-9]+:[0-9]+: error" > "$D/ref/{}"' &
 podman run --rm --network none -e FTLC_NOCACHE=1 -v "$top:/w" -w /w/strict/tests/cxx ftlc-llvm bash -c \
-  'ls *.cpp | xargs -P 4 -I{} sh -c "timeout 40 /w/build/ftlc --strict -std=c++20 -ferror-limit=0 -fsyntax-only {} 2>&1 | grep -E \"^{}:[0-9]+:[0-9]+: error\" > /w/build/codes-check/our/{}"' &
+  'ls *.cpp | xargs -P 4 -I{} sh -c "timeout 40 /w/build/ftlc --strict -std=c++20 -ferror-limit=0 -isystem sys -include ../../include/safec.h -fsyntax-only {} 2>&1 | grep -E \"^{}:[0-9]+:[0-9]+: error\" > /w/build/codes-check/our/{}"' &
 wait
 list() { grep -hoE '^[^:]+:[0-9]+:|\[SCX[0-9]{4}\]$' "$1"/* | awk -v who="$2" '/^\[/{print who, at, $0; next}{at=$0}' | sort -u; }
 { list "$D/ref" ref; list "$D/our" our; } | awk '
