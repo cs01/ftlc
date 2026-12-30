@@ -106,6 +106,7 @@ static const Pair<const char*, long> cxx_feature_macros[] = {
 LexOptions lex_options;
 bool x87_long_double = false;
 bool c_before_c23 = false;
+bool strict_safe = false;
 i64 c_stdc_version = 202311;
 bool gnu89_inline = false;
 bool fcommon = false;

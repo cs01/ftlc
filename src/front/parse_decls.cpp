@@ -7170,6 +7170,7 @@ Stmt* Parser::function_block(u32 fn_depth) {
                 error(at, "label '{}' used but not defined", n);
             }
         if (diag_error_events() != diag_errs) fn_->body_errors = true;
+        if (strict_safe) strict_check_function(fn_, b);
         finish_function_warnings(fn_, b, diag_body_start, diag_errs);
     }
     bool nrvo = nrvo_var_ && nrvo_ok_;

@@ -422,6 +422,8 @@ struct ProgramFiles {
 };
 extern bool x87_long_double;
 extern bool c_before_c23;
+// --strict: refuse code that is not proven memory safe (front/strict.cpp).
+extern bool strict_safe;
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
 extern bool fcommon;

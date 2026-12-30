@@ -49,6 +49,7 @@
 #include "front/warnings.cpp"
 #include "front/lint.cpp"
 #include "front/lifetime.cpp"
+#include "front/strict.cpp"
 #include "ir/print.cpp"
 #include "ir/cfg.cpp"
 #if !defined(FTL_OS_LINUX)

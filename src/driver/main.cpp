@@ -263,6 +263,7 @@ struct Options {
     bool reactor = false;
     bool strip = false;
     bool c_before_c23 = false;
+    bool strict = false;
     bool gnu89_inline = false;
     bool compile_only = false;
     bool syntax_only = false;
@@ -931,6 +932,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-dM") o.dump_macros = true;
         else if (a == "-S") o.assembly = true;
         else if (a == "-fsyntax-only") o.syntax_only = true;
+        else if (a == "--strict") o.strict = true;
         else if (a.starts_with("-j") && (a.size() > 2 || i + 1 < argc)) {
             const char* n = a.size() > 2 ? a.c_str() + 2 : argv[++i];
             if (!*n || !std::all_of(n, n + std::strlen(n), [](char ch) { return ch >= '0' && ch <= '9'; }))
@@ -3154,6 +3156,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     x87_long_double = opt.x87_long_double == Options::Tri::Default ? Ftl::target_long_double == Ftl::LongDouble::X87
                                                                     : opt.x87_long_double == Options::Tri::On;
     Ftl::c_before_c23 = opt.c_before_c23;
+    Ftl::strict_safe = opt.strict;
     Ftl::c_stdc_version = opt.c_stdc_version;
     Ftl::gnu89_inline = opt.gnu89_inline;
     Ftl::fcommon = opt.link.common, Ftl::unit_common = unit_common.empty() ? nullptr : &unit_common;

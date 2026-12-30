@@ -2151,6 +2151,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void report_resource_classes();
     void check_delete_dtor(Type* t, SrcLoc loc);
     void check_moves(Func* f);
+    void strict_check_function(Func* f, Stmt* body);
     bool keeps_param(Func* f, u32 i);
     bool body_moves(usize from, u32 sym);
     bool lambda_visitor_keeps(usize lbrack);
