@@ -342,7 +342,7 @@ struct CxxRules {
         if (c.std && obj && !c.ctor && !c.dtor && c.op == CxxOp::None) {
             const String last = obj->name.substr(obj->name.rfind(':') + 1);
             if (c.effect == CxxEffect::Banned) return report(e->loc, 28, "'" + c.cls + "::" + c.member + "' cannot be used safely: use another member");
-            if (c.effect == CxxEffect::Unknown && obj->lib && !(obj->facts && obj->facts->unsafe) && !obj->lib->members.empty())
+            if (CxxTypes::unknown_member(c, obj))
                 return report(e->loc, 28, "nothing is known of what '" + c.cls + "::" + c.member + "' keeps or changes: use another member");
             if (!obj->lib && !cxx_lib_type_listed(last) && !obj->view)
                 return report(e->loc, 28, "'" + obj->name + "' is not on the list of library classes known to be safe: use another class");

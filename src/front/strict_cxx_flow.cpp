@@ -464,6 +464,10 @@ struct CxxTypes {
         if (strict_dump) std::printf("callee %s :: %s effect=%d facts=%d\n", c.cls.c_str(), c.member.c_str(), int(c.effect), bool(c.facts));
         return callees[{f, on}] = std::move(c);
     }
+    // A method of a described library class that its description leaves out.
+    static bool unknown_member(const CxxCallee& c, const CxxClass* on) {
+        return c.std && on && !c.ctor && !c.dtor && c.op == CxxOp::None && c.effect == CxxEffect::Unknown && on->lib && !(on->facts && on->facts->unsafe) && !on->lib->members.empty();
+    }
     // A method written for const and non-const objects alike hands out a reference and changes nothing.
     static bool const_twin(const Func* f) {
         return std::ranges::any_of(f->cls->sd->methods, [&](const Func* m) {
@@ -818,13 +822,19 @@ struct CxxFlow {
         const usize close = p.closer(open);
         return close < p.toks_.size() ? p.toks_[close].loc() : SrcLoc{};
     }
+    // Once a container has changed, an element found before is not known to be another one than a loop is at now.
+    static CxxPlace unplaced(CxxPlace x) {
+        for (u32& s : x.path)
+            if (CxxPlace::any_elem(s) && s < CxxPlace::inside) s = CxxPlace::elem;
+        return x;
+    }
     void end(const std::function<bool(const CxxLoan&)>& which, CxxEnd how, SrcLoc at, const Var* except = nullptr) {
         at = written(at);
         for (auto& [v, l] : st.held) {
             if (v == except) continue;
             bool any = false;
             for (CxxHeld& h : l)
-                if (h.end == CxxEnd::Live && which(h.loan)) h.end = how, h.why = at, any = true;
+                if (h.end == CxxEnd::Live && which(h.loan)) h.end = how, h.why = at, h.loan.place = unplaced(h.loan.place), any = true;
             if (any) cxx_once(l);
         }
     }
@@ -1194,6 +1204,8 @@ struct CxxFlow {
         if (const Expr* o = cxx_owner_word(strip(e->a))) return owner_store(e, o);
         referring = refers(e->a->ty) || (e->a->kind == ExprKind::Var && (refers(e->a->var->ty) || (e->a->var->is_temp && e->a->var->ty->is_ptr() && strip(e->b)->kind == ExprKind::Member))) || (e->a->kind == ExprKind::Member && e->a->ty->is_ptr() && ty.cls(e->a->a->ty) && ty.cls(e->a->a->ty)->closure);
         CxxValue v = value(e->b);
+        // An element of a braced list, where the front end puts the start of the list.
+        const SrcLoc at = !v.loans.empty() && v.loans.back().site.line && e->a->kind == ExprKind::Deref ? v.loans.back().site : e->loc;
         // std::swap of two containers: '*a = *b' through temporaries.
         const auto through_temp = [](const Expr* x) { x = strip(x); return x->kind == ExprKind::Deref && strip(x->a)->kind == ExprKind::Var && strip(x->a)->var->is_temp; };
         if (const CxxClass* k = ty.cls(e->a->ty); k && k->std && k->owner && k->borrows && k->writes && !reported_off && through_temp(e->a) && through_temp(e->b))
@@ -1218,7 +1230,7 @@ struct CxxFlow {
         if (!ty.writes(e->a->ty)) read_only(v.loans);
         if (e->a->ty->is_struct()) copy_fill(e->a, e->b);
         if (e->a->kind == ExprKind::Var && e->a->ty->kind == TypeKind::Ptr) note_pointer(e->a->var, e->b);
-        store(e->a, v.loans, e->loc);
+        store(e->a, v.loans, at);
         return v;
     }
     // A lambda called where it is written, not through the variable that keeps it.
@@ -1315,7 +1327,7 @@ struct CxxFlow {
         checks_after(x);
         moved_on(x);
         inserting(x);
-        if (c.std) library_overlap(x);
+        if (c.std && !ty.unknown_member(c, x.obj)) library_overlap(x);
         else overlap(x);
         task_temporaries(x);
         // Moved by the call, not before its other arguments are read.
@@ -1413,9 +1425,11 @@ struct CxxFlow {
             if (me && !f->const_method)
                 for (const CxxHeld& h : direct[i])
                     if (h.loan.frozen == 2) frozen(h.loan, e->args()[i]->loc);
-            // A method of a class with a writable reference writes through it even when it is const.
-            if (me && !c.std && !c.system && f->const_method && obj && obj->borrows && obj->writes && !obj->closure && !c.ctor)
+            if (me && f->const_method && writes_through(x, i)) {
                 for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc, true, a[i].via);
+                for (const CxxHeld& h : inner[i])
+                    if (h.loan.writes) change(h.loan.place, e->loc, true, a[i].via);
+            }
             const bool moves = pt->kind == TypeKind::Ref && pt->rref && !pt->copy_in;
             if (!writes_to(x, i, k, moves)) continue;
             for (const CxxHeld& h : direct[i]) {
@@ -1439,14 +1453,26 @@ struct CxxFlow {
                     }
         }
     }
+    // Whether a function of the program may write through what argument i borrows. A method may when it is const too:
+    // that covers the object, not what its references are to.
+    bool writes_through(const CxxSite& x, usize i) {
+        const Func* f = x.f;
+        if (!(x.c.method && i == x.self)) return ty.param_writes(f, i) || ty.writes(CxxTypes::pointee(f->ty->params[i]));
+        return !f->const_method || (x.obj && !x.c.system && !x.obj->closure && x.obj->borrows && x.obj->writes);
+    }
     bool writes_to(const CxxSite& x, usize i, const CxxClass* k, bool moves) {
         const Func* f = x.f;
         const CxxCallee& c = x.c;
         if (!(c.method && i == x.self))
-            return ty.param_writes(f, i) && (!c.std || moves || (!c.ctor && (c.method || c.op == CxxOp::In || c.does(CxxAct::Writes) || (c.ranges && k && k->owner))));
+            return ty.param_writes(f, i) && (!c.std || moves || (!c.ctor && ((c.method && !made_from(x)) || c.op == CxxOp::In || c.does(CxxAct::Writes) || (c.ranges && k && k->owner))));
         if (f->const_method) return false;
         if (c.std || c.effect != CxxEffect::Unknown) return c.effect != CxxEffect::Reads && !(k && k->view);
         return !(x.obj && x.obj->owner && c.system && CxxTypes::const_twin(f)) && !loop_end(x);
+    }
+    // Whether the arguments go to a constructor of a library class, which writes to none that it does not take over.
+    bool made_from(const CxxSite& x) {
+        const CxxClass* k = x.c.does(CxxAct::Builds) ? ty.cls(CxxTypes::element_of(x.f, x.c)) : nullptr;
+        return k && k->std;
     }
     // Argument i is a lambda. It may be called, and writes through what it captured by reference.
     void runs_lambda(const CxxSite& x, usize i) {
@@ -1517,8 +1543,9 @@ struct CxxFlow {
         for (usize k = first; k < n; ++k) {
             if (c.std && (c.on || ty.built_in(f->cls->sd))) view_of_owner(x, k);
             // An element built in place keeps a borrow of what its constructor is given.
-            if (c.does(CxxAct::Builds) && inner[k].empty() && ty.borrows(element) && !(ty.cls(element) && ty.cls(element)->std)) inner[k] = stepped(direct[k]);
+            if (c.does(CxxAct::Builds) && inner[k].empty() && ty.borrows(element) && !(ty.cls(element) && ty.cls(element)->std && CxxTypes::pointee(f->ty->params[k])->is_arith())) inner[k] = stepped(direct[k]);
             if (inner[k].empty() || (c.facts && !c.facts->stores.empty())) continue;
+            if (!ty.writes(element)) read_only(inner[k]);
             for (const CxxHeld& h : direct[self]) {
                 // It holds one value, which this replaces.
                 if (fallible(obj) && k == first) st.held.erase(h.loan.place.root);
@@ -1662,6 +1689,7 @@ struct CxxFlow {
                 if ((x.loan.writes || y.loan.writes) && overlaps(x.loan.place, y.loan.place) && (!copy_of_ref(v) || copy_param(v))) {
                     report(at, 11, "this view overlaps one " + name(v) + " already holds, and code given both could free what one points to through the other: "
                                                                   "keep them in separate containers, or store indices");
+                    freed_through(x.loan, x.loan.writes, y.loan, now);
                     goto done;
                 }
     done:
@@ -1706,6 +1734,15 @@ struct CxxFlow {
         l.made = call;
         report(l, 1, "this borrows from " + name(l.place.root) + ", and a call that takes both can free what it borrows: pass a copy, or make the calls apart");
     }
+    // Two borrows that a call has at once: what is written through x can free what y is to.
+    void freed_through(const CxxLoan& x, bool writes, const CxxLoan& y, SrcLoc call) {
+        if (writes && y.place.held_by(x.place)) freed_by_call(y, call);
+    }
+    // Whether an argument to be copied into a container may be gone before it is read: it is part of an element, which the
+    // container moves as it grows, or has the container in it. An element itself is read first.
+    static bool read_late(const CxxPlace& arg, const CxxPlace& container) {
+        return (arg.held_by(container) && arg.path.size() > container.path.size() + 1) || (container != arg && container.within(arg));
+    }
     void library_overlap(const CxxSite& site) {
         const auto& [e, f, c, obj, self, after, n, replaces, a, direct, inner] = site;
         if (n <= self) return;
@@ -1722,16 +1759,17 @@ struct CxxFlow {
         if (const usize x = self; swaps && x + 1 < n && ty.borrows(CxxTypes::pointee(f->ty->params[x])) && ty.writes(CxxTypes::pointee(f->ty->params[x])))
             for (const CxxHeld& p : inner[x])
                 for (const CxxHeld& q : inner[x + 1])
-                    if (overlaps(p.loan.place, q.loan.place))
+                    if (overlaps(p.loan.place, q.loan.place)) {
                         report(e->loc, 1, "both of these may point to the same memory, and code given both could free what one points to through the other: keep them apart, or store indices");
+                        freed_through(p.loan, p.loan.writes, q.loan, e->args()[x]->loc), freed_through(q.loan, q.loan.writes, p.loan, e->args()[x]->loc);
+                    }
         for (usize i = first; i < n; ++i)
             for (const CxxHeld& x : direct[self])
                 for (const CxxHeld& y : direct[i]) {
                     if (i == self) continue;
                     const CxxPlace &o = x.loan.place, &q = y.loan.place;
                     const Type* pt = f->ty->params[i];
-                    const usize deep = q.path.size() - min(o.path.size(), q.path.size());
-                    const bool inside = q.held_by(o), part = inside && (deep > 1 || (deep && !pt->rref && c.does(CxxAct::Resizes)) || (q == o && pt->kind == TypeKind::Ref && !pt->copy_in) || (pt->rref && !y.loan.place.root->is_temp));
+                    const bool inside = q.held_by(o), part = read_late(q, o) || (inside && ((q.path.size() > o.path.size() && !pt->rref && c.does(CxxAct::Resizes)) || (q == o && pt->kind == TypeKind::Ref && !pt->copy_in) || (pt->rref && !y.loan.place.root->is_temp)));
                     if (swaps ? (inside || o.held_by(q) || (q == o && pt->rref)) : part)
                         report(e->args()[i]->loc, 1, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first"),
                             (swaps || pt->rref) ? freed_by_call(inside ? y.loan : x.loan, e->loc) : void();
@@ -1746,18 +1784,17 @@ struct CxxFlow {
     }
     void overlap(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
-        if (c.std || cxx_lib_acts(c.member).any(CxxAct::Swaps)) return;
+        if (cxx_lib_acts(c.member).any(CxxAct::Swaps)) return;
         auto each = [&](usize i, auto fn) {
             const Type* pt = f->ty->params[i];
-            const bool w = (c.method && i == self) ? !f->const_method : ty.param_writes(f, i);
+            const bool w = (c.method && i == self) ? !f->const_method : ty.param_writes(f, i), through = writes_through(site, i);
             for (const CxxHeld& h : direct[i]) fn(h.loan, w && !(pt->kind == TypeKind::Ref && pt->rref));
-            for (const CxxHeld& h : inner[i]) fn(h.loan, h.loan.writes && (w || (!(c.method && i == self) && ty.writes(CxxTypes::pointee(pt)))));
+            for (const CxxHeld& h : inner[i]) fn(h.loan, h.loan.writes && through);
         };
         for (usize i = self; i < n; ++i)
             for (usize j = i + 1; j < n; ++j) {
                 if (c.ctor && i == self) continue;
                 bool bad = false;
-                CxxLoans freed;
                 // Two iterators the caller gave may be into one container; a function called with them is checked for that, and an object that keeps them is not.
                 const bool kept = c.ctor && iterator(CxxTypes::pointee(f->ty->params[i])) && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]));
                 const auto may_alias = [&](const CxxPlace& x, const CxxPlace& y) { return kept && x.from_caller() && y.from_caller(); };
@@ -1766,11 +1803,9 @@ struct CxxFlow {
                     each(j, [&](const CxxLoan& y, bool wy) { 
                         if (!(wx || wy) || (x.iter && y.iter && !c.ctor && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]))) || !(overlaps(x.place, y.place) || may_alias(x.place, y.place))) return;
                         bad = true;
-                        if (wx && y.place.held_by(x.place)) freed.push_back({y});
-                        if (wy && x.place.held_by(y.place)) freed.push_back({x});
+                        freed_through(x, wx, y, e->args()[i]->loc), freed_through(y, wy, x, e->args()[i]->loc);
                     });
                 });
-                for (const CxxHeld& h : freed) freed_by_call(h.loan, e->loc);
                 if (bad)
                     return report(e->args()[j]->loc, 1, "two arguments of this call may refer to the same memory and the function can write through one of "
                                                      "them: pass a copy of one, or pass the whole object once");
