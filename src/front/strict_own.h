@@ -260,8 +260,10 @@ struct OwnRules {
     bool no_rule(const Func* f, bool report);
     bool needs_unsafe(const Func* f) { return no_rule(f, false); }
 
-    UnorderedMap<String, bool> types_files;
-    bool types_file(SrcLoc loc);
+    UnorderedMap<String, bool> pragma_files;
+    bool pragma_file(SrcLoc loc, StringView word);
+    bool types_file(SrcLoc loc) { return pragma_file(loc, "types"); }
+    bool legacy_file(SrcLoc loc) { return pragma_file(loc, "legacy"); }
     Vec<Pair<SrcLoc, String>> later; // found while parsing, reported if nothing else is wrong with the file
     void check_initializer(const Expr* e, SrcLoc loc);
     void declare(Func* f, usize from, const StrictDecl* d);

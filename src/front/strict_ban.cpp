@@ -752,6 +752,8 @@ void Parser::strict_function(Func* f, usize from) {
                      "'_Owned'");
     if (body && !in_unsafe && compiler_calls(name))
         error(loc, "the compiler calls '{}' itself, so this definition would replace part of its checks: give the function another name", name);
+    else if (body && !in_unsafe)
+        strict_library_definition(f, loc);
 
     was.bits |= now.bits, was.defined |= body;
     if (!was.def.line) was.def = loc;
@@ -1424,6 +1426,7 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     if (soft_depth || in_runtime() || f->cls) return;
     const StringView n = interner().name(f->name);
     if (n.starts_with("__ftl") || n.find('<') != StringView::npos) return;
+    strict_library_call(f, args, loc);
     // Reading the tokens for __unsafe costs more than the rules, so it is asked last.
     auto refuse = [&](const Expr* at, const String& text) {
         const SrcLoc l = at && at->loc.line ? at->loc : loc;
@@ -1708,10 +1711,12 @@ void Parser::strict_builtins() {
         const Token& t = toks_[k];
         if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen) continue;
         const StringView n = interner().name(t.sym);
-        if (!n.starts_with("__") && n != "va_arg") continue;
+        if (!n.starts_with("__") && n != "va_arg" && n != "atomic_init") continue;
         const bool sync = n.starts_with("__atomic_") || n.starts_with("__sync_");
         String why;
-        if (n == "va_arg" || n == "__builtin_va_arg") {
+        if (n == "atomic_init") {
+            why = "it is not an atomic operation, so another thread's access races with it: assign the variable, or use 'atomic_store'";
+        } else if (n == "va_arg" || n == "__builtin_va_arg") {
             why = "nothing checks how many arguments there are or their types: pass an array and its length";
         } else if (sync && n.find("fence") == StringView::npos && n != "__sync_synchronize" && !n.ends_with("lock_free")) {
             why = "it accesses memory without any check: use the '_Atomic' type and the functions of <stdatomic.h>";

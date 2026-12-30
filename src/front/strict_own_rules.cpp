@@ -406,20 +406,20 @@ bool OwnRules::returns_owner(const Func* f) const {
 }
 
 // '#pragma clang safe_c types': the header's declarations of library functions are contracts, believed as written.
-bool OwnRules::types_file(SrcLoc loc) {
+bool OwnRules::pragma_file(SrcLoc loc, StringView word) {
     const char* f;
     u32 l;
     map_line(loc.line, &f, &l, false);
-    auto [it, fresh] = types_files.try_emplace(String(f), false);
+    auto [it, fresh] = pragma_files.try_emplace(String(word) + String(f), false);
     if (fresh) {
         String text;
-        if (read_regular_file(it->first, text))
+        if (read_regular_file(String(f), text))
             for (usize b = 0; b < text.size() && !it->second;) {
                 const usize e = min(text.find('\n', b), text.size());
                 String words;
                 for (char c : StringView(text).substr(b, e - b))
                     if (!std::isspace(u8(c))) words += c;
-                it->second = words == "#pragmaclangsafe_ctypes";
+                it->second = words == "#pragmaclangsafe_c" + String(word);
                 b = e + 1;
             }
     }

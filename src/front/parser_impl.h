@@ -574,6 +574,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     friend struct OwnRules;
     friend struct OwnLower;
     friend struct OwnFlow;
+    friend struct LibCheck;
     friend struct Loader;
     friend struct ViewMaker;
 
@@ -2166,6 +2167,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
     void strict_own_function(Func* f, Stmt* body);
+    // What the C library does behind a call (strict_lib.cpp).
+    void strict_library_function(Func* f, Stmt* body);
+    void strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
+    void strict_library_definition(const Func* f, SrcLoc loc);
+    void strict_out_argument(const Expr* a, StringView name);
     OwnRules& strict_own();
     OwnRules* strict_own_ = nullptr;
     // One declaration of a variable that lives as long as the program.
