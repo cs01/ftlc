@@ -1,0 +1,49 @@
+# `ftlc --strict`: Safe C's checks in FTLC
+
+Goal: `ftlc --strict` refuses every program Safe C refuses and accepts what it accepts. Nothing is checked at
+run time, so what the compiler can't prove is an error (Safe C's `-fsafe-c-bounds=proven`, plus its null,
+ownership, lifetime and "no way around the checks" rules).
+
+## The number
+
+`bun strict/check.ts` runs Safe C's own tests (`clang/test/Sema/safe-c-*.c`) and compares verdicts per line.
+
+| Date | Exact tests | Refused lines caught | Wrongly refused lines |
+|---|---|---|---|
+| 2026-12-30, before any check | 13 of 106 | 39 of 496 | 41 |
+
+`strict/build.sh` builds `build/ftlc` in the container (4 s). `--show NAME` prints one test's misses.
+
+## Where the code goes
+
+- `src/front/strict.cpp`: `Parser::strict_check_function`, called once per function body from
+  `parse_decls.cpp`, walks the typed AST (`Stmt`, `Expr` in `front/ast.h`). One file per rule family once it
+  grows: `strict_null.cpp`, `strict_bounds.cpp`, `strict_own.cpp`.
+- Annotations come in through `strict/include/safec.h`, which spells each one as an attribute this parser keeps.
+- Errors use `error(loc, ...)`, which does not stop the parse.
+
+## Order
+
+Each step is done when its tests move in the table and none regress.
+
+1. **Read the annotations.** `_Nullable`, `_Nonnull`, `__counted_by(n)`, `__sized_by`, `__ended_by`,
+   `__null_terminated`, `__single`, `_Owned`, `_Static`, `__unsafe`, `__bounds_proven`, `_Pre`. Keep them on the
+   variable, field, parameter and return type. Fix the 41 wrongly refused lines (qualifier after `*`, tagged
+   unions, atomics builtins, test headers).
+2. **Things with no safe use.** Inline assembly, casts that read memory as another type, unions that mix
+   pointers, addresses of packed fields, `va_arg`, calls through unprototyped functions. About 90 lines.
+3. **Null.** Nonnull by default; `_Nullable` must be tested before use. Flow-sensitive over `if`, `&&`, `||`,
+   early return, loops. About 110 lines.
+4. **Bounds, proven.** Constant index into an array, loop index with a known range, `__counted_by` buffers,
+   `_Pre` conditions at call sites, single pointers not indexed. About 80 lines.
+5. **Lifetimes and ownership.** Address of a local stored or returned, `_Owned` freed once and not used after,
+   leaks, "may keep the pointer". Safe C runs these on ClangIR; here they run on the AST with a CFG built for it.
+6. **The rest of the C tests**, by count: threads and locks, tagged unions, libc strings, format strings.
+7. **Safe C++** (`clang/test/SemaCXX/safe-cxx-*.cpp`, 123 tests): a second column in the table.
+8. **Safe C's other gates** as inputs: holes (must refuse), corpus verdicts (must accept).
+
+## Rules of the work
+
+- Refuse unless proven: an unknown construct in `--strict` is an error, never a pass.
+- A check lands with the tests it moves; the harness is the judge, not hand-written cases.
+- This tree is a local branch of rysana-os/ftlc. Nothing is pushed anywhere.

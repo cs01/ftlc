@@ -35,7 +35,7 @@ const run = list.filter(t => !t.skip);
 rmSync(out, {recursive: true, force: true}); mkdirSync(out, {recursive: true});
 writeFileSync(join(out, "list"), run.map(t => t.name).join("\n") + "\n");
 // One container for the whole run: starting one per file would cost more than the checks.
-const sh = `cd /w && xargs -P 8 -I{} sh -c 'FTLC_NOCACHE=1 timeout 20 build/ftlc --strict -fsyntax-only -include strict/safec.h --diagnostics-format=json /t/{} > build/strict-out/{}.json 2>&1; echo $? > build/strict-out/{}.rc' < build/strict-out/list`;
+const sh = `cd /w && xargs -P 8 -I{} sh -c 'FTLC_NOCACHE=1 timeout 20 build/ftlc --strict -fsyntax-only -I strict/include -I /t -I /t/Inputs -include strict/include/safec.h --diagnostics-format=json /t/{} > build/strict-out/{}.json 2>&1; echo $? > build/strict-out/{}.rc' < build/strict-out/list`;
 const r = spawnSync("podman", ["run", "--rm", "--network", "none", "-v", `${top}:/w`, "-v", `${tests}:/t:ro`, "ftlc-llvm", "bash", "-c", sh], {encoding: "utf8"});
 if (r.status !== 0) console.error(r.stderr.slice(0, 2000));
 
