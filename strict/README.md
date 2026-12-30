@@ -5,6 +5,9 @@ memory safe. The rules come from [Safe C and Safe C++](https://github.com/safe-c
 
 This is an unofficial fork, not a Rysana release. The work is on the `strict` branch, based on FTLC 0.5.8.
 
+The branch also extends FTLC's plugin system, so a plugin can check the code inside functions:
+see [Plugins](#plugins).
+
 **It is a prototype. Code it accepts can still be unsafe.** It accepts some code that Safe C and Safe C++ refuse.
 
 ## Examples
@@ -218,9 +221,43 @@ git clone https://github.com/safe-c-project/safe-c ~/git/safe-c   # or set SAFE_
 strict/gate.sh
 ```
 
-## How it works
+## Plugins
 
-- The rules are in `src/front/strict_*.cpp`.
-- The null and ownership rules run on a control-flow graph of each function (`src/plugin/analysis.h`). Plugins can use
-  the same graph through a new `analyze` hook. The other rules still read the syntax tree.
-- [PLUGIN-API.md](PLUGIN-API.md) describes the hook. [PLAN.md](PLAN.md) lists what is left.
+In FTLC 0.5.8 a plugin sees declarations and lists of calls, but not the code inside a function. This branch adds two
+fields to a plugin:
+
+| Field | What it does |
+|---|---|
+| `analyze` | is called with each function's body as a control-flow graph |
+| `flags` | names command-line flags that turn the plugin on |
+
+[`src/plugin/analysis.h`](../src/plugin/analysis.h) has the graph, and a `solve` function that runs an analysis over it.
+The plugin says what one step does and how two paths combine. `solve` handles the order of the blocks and repeats loops
+until the result stops changing.
+
+[`strict/tests/plugins/locks.cpp`](tests/plugins/locks.cpp) is a complete plugin in about 60 lines. It adds
+`--check-locks`, which reports a lock that is still held when a function returns:
+
+```c
+int early(int n) {
+    lock(&a);
+    if (n) return 1;   // returns with 'a' locked
+    unlock(&a);
+    return 0;
+}
+```
+
+```
+error: 'a' is still locked when the function returns
+```
+
+To try it, run `strict/build-plugins.sh` and then `strict/plugin-test.sh`.
+
+The null and ownership rules of `--strict` run on this graph, but they are still compiled into FTLC. The other rules
+read the syntax tree. The goal is to move all of them into a plugin. [PLUGIN-API.md](PLUGIN-API.md) has the design and
+what is missing.
+
+## Source
+
+The rules are in `src/front/strict_*.cpp`, and the graph is built in `src/front/flow_graph.cpp`. [PLAN.md](PLAN.md)
+lists what is left.
