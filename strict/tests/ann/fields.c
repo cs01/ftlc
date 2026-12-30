@@ -15,4 +15,4 @@ struct _Capability("mutex") mutex { int state; };
 struct shape { union _Tagged_by(kind) { double r _When(0); double w _When(1, 2); }; int kind; };
 struct guarded { struct mutex m; int hits _Guarded_by(m); int *_Nullable p _Pt_guarded_by(m); };
 struct ends { char *_Nonnull end; char *__ended_by(end) at; };
-int width(struct shape *s, struct outer *o) { return s->w > 0 && o->p[0]; }
+int width(struct shape *s, struct outer *o) { return s->w > 0 && o->n > 0 && o->p[0]; }

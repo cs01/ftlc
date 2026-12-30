@@ -157,7 +157,7 @@ int through_unknown(int *_Nullable p, int *_Nullable q, int c) {
   return *p; // refused
 }
 int filled(void) {
-  int *_Nullable p = 0;
+  int *_Nullable __single p = 0;
   fill(&p);
   return *p; // refused
 }
@@ -167,7 +167,7 @@ int emptied(int *_Nullable p) {
   return *p; // refused
 }
 int filled_nonnull(void) {
-  int *p;
+  int *__single p;
   fill_nonnull(&p);
   return *p;
 }
@@ -197,7 +197,8 @@ int callback(struct Ops *o) {
 }
 int gnu_or(int *_Nullable p, int *q) { return *(p ?: q); }
 int gnu_or_null(int *_Nullable p, int *_Nullable q) { return *(p ?: q); } // refused
-int element(int *_Nullable *a, int i) {
+int element(int *_Nullable *__counted_by(4) a, int i) {
+  if (i < 0 || i > 3) return 0;
   a[i] = 0;
   return use(a[i]); // refused
 }

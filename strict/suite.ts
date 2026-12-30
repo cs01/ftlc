@@ -27,6 +27,7 @@ function expectedLines(lines: string[]): Set<number> {
   const e = new Set<number>();
   lines.forEach((l, i) => {
     for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+)?(?:\s+\d+\+?)?\s*\{\{/g)) {
+      if (/\s0\+\s*\{\{$/.test(m[0])) continue; // "0+" is optional
       const at = m[1];
       e.add(!at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1));
     }

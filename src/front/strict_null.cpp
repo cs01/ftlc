@@ -1230,6 +1230,7 @@ void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, S
     if (!d && v) d = strict_.pending;
     if (d && d->own.has(Ann::Unsafe)) return;
     const StrictType* ann = d ? &d->type : nullptr;
+    strict_bounds_static(v, t, init, ann, loc);
     Func none{};
     StrictNull n{*this, &none};
     n.settled = true;

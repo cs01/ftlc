@@ -30,6 +30,15 @@ Ann ann_token(u32 sym) {
     return Ann::Count;
 }
 
+Ann ann_attribute(u32 sym) {
+    StringView n = interner().name(sym);
+    if (n.size() > 4 && n.starts_with("__") && n.ends_with("__")) n = n.substr(2, n.size() - 4);
+    for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::TerminatedBy, Ann::Single,
+                  Ann::Indexable, Ann::BidiIndexable, Ann::UnsafeIndexable, Ann::Noescape})
+        if (ann_info(a).tok == n) return a;
+    return Ann::Count;
+}
+
 static constexpr u64 ann_bit(Ann a) { return u64{1} << u32(a); }
 static constexpr u64 null_kinds = ann_bit(Ann::Nullable) | ann_bit(Ann::Nonnull) | ann_bit(Ann::NullUnspecified);
 static constexpr u64 bounds_kinds = ann_bit(Ann::Single) | ann_bit(Ann::Indexable) | ann_bit(Ann::BidiIndexable)
@@ -595,14 +604,19 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
         auto* f = static_cast<Func*>(p);
         StrictDecl*& slot = strict_.funcs[f];
         strict_.pending = nullptr;
+        // A name the C library has too may be declared a second time from the same tokens.
+        const Func* was = exchange(strict_.last_func, f);
+        if (!d && !slot && was && was != f && was->name == f->name)
+            if (auto it = strict_.funcs.find(was); it != strict_.funcs.end()) slot = it->second;
         if (!d) {
-            if (!slot) return void(strict_.funcs.erase(f));
+            if (!slot) return strict_.plain_funcs.insert(f), void(strict_.funcs.erase(f));
             d = arena().make<StrictDecl>();
             d->name = f->name, d->loc = f->loc;
             d->type.fn = arena().make<StrictFn>();
             for (usize i = 0; params && i < params->size(); ++i) d->type.fn->vars.push_back((*params)[i]);
         }
         strict_use(*d);
+        strict_bounds_declared(f, *d, slot);
         if (slot && slot != d) StrictMerge().decl(*d, *slot);
         slot = d;
         StrictFn* fn = d->type.fn;
@@ -618,6 +632,7 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
     if (!d) return;
     strict_places(*d, kind == EntryKind::Type ? 't' : 'v');
     if (kind == EntryKind::Var) {
+        strict_bounds_declared(nullptr, *d, nullptr);
         StrictDecl*& slot = strict_.vars[static_cast<Var*>(p)];
         if (slot && slot != d) StrictMerge().decl(*d, *slot);
         slot = d;
@@ -723,6 +738,14 @@ Expr* Parser::strict_value(Expr* e, usize at, SrcLoc loc) {
         it->used = true;
         StrictNote* n = strict_note(u32(it - recs.begin()));
         strict_resolve(*n);
+        if (n->kind == Ann::Take)
+            for (usize i = at, k; i < at + 32 && i + 1 < toks_.size(); ++i)
+                if (toks_[i].kind == Tok::Amp && toks_[i + 1].kind == Tok::LParen) {
+                    auto open = [&](usize q) { while (toks_[q].kind == Tok::LParen) ++q; return q; };
+                    k = open(i + 1);
+                    n->by_address = toks_[k].kind == Tok::Star && toks_[open(k + 1)].kind == Tok::Amp;
+                    break;
+                }
         e = strict_own_node(e, loc);
         strict_.forges[e] = n;
         strict_forged(e, *n, at);

@@ -4324,6 +4324,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
             if (pt->kind == TypeKind::Array && !cxx() && params && pname && static_extent(pos_, pname)) [[unlikely]]
                 param_rare_ |= u32(min(max<i64>(pt->vla() ? 1 : pt->count, 1), i64{1} << 16)
                                     * std::clamp<i64>(pt->base->size, 1, 1 << 12));
+            const Type* as_written = pt;
             if (pt->kind == TypeKind::Array) {
                 u8 ecv = (pcv & Var::obj_const ? Type::cv_const : 0) | (pcv & Var::obj_vol ? Type::cv_volatile : 0);
                 pt = !cxx() && c_pconst ? const_ptr(pt->base)
@@ -4383,6 +4384,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 if (explicit_this) explicit_this_ = v;
                 if (size_effects) param_size_effects_[v] = size_effects;
                 params->push_back(v);
+                if (strict_safe && as_written->kind == TypeKind::Array) [[unlikely]] strict_array_param(v, as_written, peek().loc());
                 if (dflt_names && pname) dflt_names->push_back(v);
                 if (param_scope && pname) declare(pname, EntryKind::Var, v, 0, peek().loc());
             } else if (pname && (param_scope || (c_fnptr && is(Tok::Comma) && brackets()))) {

@@ -88,6 +88,8 @@ struct AnnInfo {
 const AnnInfo& ann_info(Ann a);
 // The annotation this token spells, or Ann::Count.
 Ann ann_token(u32 sym);
+// The one '__attribute__((name))' means, or Ann::Count.
+Ann ann_attribute(u32 sym);
 
 // One annotation as written, with what its argument names.
 struct StrictNote {
@@ -99,6 +101,7 @@ struct StrictNote {
     SrcLoc loc{};
     Ann kind = Ann::Count;
     bool resolved = false;
+    bool by_address = false; // '_Take(*(&s->p))': no longer a field by name
 };
 
 // The annotations of one pointer level (or of a declaration as a whole).
@@ -178,6 +181,17 @@ struct StrictTables {
     };
     Vec<NullArg> null_args;
     UnorderedMap<const Func*, u64> takes_null; // by parameter, for the bodies checked so far
+    UnorderedMap<const Var*, const Expr*> array_params; // the length of a parameter written as an array
+    u32 last_line = 0; // the end of the file being compiled: library code is parsed after it on demand
+    const Func* last_func = nullptr;
+    UnorderedSet<const Func*> plain_funcs; // declared so far with no annotation
+    // What a body does with a string parameter: whether anything may keep it once
+    // the call is over, and the parameters it is passed on to.
+    struct StringUse {
+        bool kept = false;
+        Vec<Pair<const Func*, u32>> passed;
+    };
+    UnorderedMap<const Func*, Vec<StringUse>> string_uses;
     int unsafe_depth = 0; // __unsafe statements being parsed
 
     UnorderedSet<const Stmt*> unsafe_stmts;

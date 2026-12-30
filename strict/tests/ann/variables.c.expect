@@ -24,7 +24,7 @@
 28: local x: [0] _Nullable
 29: type name int*: [0] _Nonnull
 29: local y: [0] _Nonnull
-33: function casts: param 0 p {[0] _Nullable}
+33: function casts: __unsafe; param 0 p {[0] _Nullable}
 34: local deep: [1] _Nullable
 34: type name int**: [1] _Nullable
 35: type name int*: [0] _Nonnull
@@ -39,6 +39,8 @@
 42: local __safec_t: [0] _Nullable
 42: value _Take:
 43: type name int*[]: [0] _Nonnull
+33: body casts: 3 reads or writes through a pointer inside __unsafe, 0 outside
+33: unsafe declaration: to line 45
 46: function slice: param 0 out {[0] __counted_by(n) -> param 1}
 47: local from: [0] __counted_by(from_n) -> local from_n
 exit 0
