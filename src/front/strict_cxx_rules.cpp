@@ -194,7 +194,8 @@ struct CxxRules {
         if (!c.std && !c.system && c.sret && ty.freeing_views(f->ty->params[0])) cxx_unit.unseen.push_back({e->loc, f});
         callables(e, f, c, obj, self, first, n);
         if (c.std) iterators(e, f, c, first, n);
-        if (c.std && !c.method && !f->cls && !cxx_reserved(c.member)) {
+        if (c.cls.ends_with("coroutine_handle") || (obj && obj->name.ends_with("coroutine_handle"))) return report(e->loc, "nothing follows what a coroutine handle refers to: await the task, or use a generator");
+        if (c.std && ((!c.method && !f->cls && !cxx_reserved(c.member)) || (c.member == "operator()" && c.cls.contains("ranges")))) {
             for (usize i = first; i < n; ++i) {
                 const Type* pt = CxxTypes::pointee(f->ty->params[i]);
                 if (cxx_one_of(c.member, {"make_exception_ptr", "throw_with_nested"}) && ty.borrows(pt))

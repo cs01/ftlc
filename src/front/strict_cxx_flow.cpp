@@ -387,6 +387,7 @@ struct CxxFlow {
     const Var* extended = nullptr;
 
     void report(SrcLoc at, const String& text) {
+        if (strict_dump && !reported_off) std::printf("  report %d:%d%s: %s\n", int(file_line(at.line)), int(at.col), cxx_unit.sites.contains(CxxUnit::key(at)) ? "" : " (not the unit's)", text.c_str());
         if (reported_off || !cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || !reported.insert(at.line).second) return;
         error(at, "{}", text);
     }
@@ -689,6 +690,7 @@ struct CxxFlow {
         Vec<CxxValue> a(e->args().size());
         // What each argument lets the callee reach: the object it refers to, and what a view passed on points to.
         Vec<CxxLoans> direct(a.size()), inner(a.size());
+        Vec<const Var*> slots(a.size(), nullptr);
         const bool replaces = n > self && c.method && (c.op_assign || c.ctor || c.member == "clear" || c.member == "reset" || (c.facts && c.facts->reinit));
         for (usize i = 0; i < a.size(); ++i) {
             if (i < self || (i == self && replaces)) {
@@ -698,6 +700,12 @@ struct CxxFlow {
             }
             a[i] = value(e->args()[i]);
             use(a[i].loans);
+            // A later argument's call can end what this one borrows.
+            if (i >= first && i + 1 < a.size() && !a[i].loans.empty() && !c.std) {
+                waiting.push_back(std::make_unique<Var>());
+                waiting.back()->is_temp = 1, waiting.back()->ty = e->args()[i]->ty;
+                st.held[waiting.back().get()] = a[i].loans, slots[i] = waiting.back().get();
+            }
             const Type* pt = i < n ? f->ty->params[i] : nullptr;
             if (!pt) continue;
             const bool ref = pt->kind == TypeKind::Ref || pt->kind == TypeKind::Ptr;
@@ -719,6 +727,11 @@ struct CxxFlow {
             }
             use(inner[i]);
         }
+        for (const Var* w : slots)
+            if (w) {
+                if (auto it = st.held.find(w); it != st.held.end()) use(CxxLoans(it->second));
+                st.held.erase(w);
+            }
         if (c.std && (c.member == "move" || c.member == "forward" || c.member == "as_const") && a.size() == self + 1) {
             if (rt->kind == TypeKind::Ref && rt->rref) moving(a[self].loans, e->args()[self]->loc);
             return a[self];
@@ -816,6 +829,9 @@ struct CxxFlow {
         // A container of views takes on what is put in it.
         if (c.method && obj && obj->borrows && !c.op_assign && !c.ctor && !f->const_method && !obj->closure && n > self)
             for (usize k = first; k < n; ++k) {
+                // An element built in place keeps a borrow of what its constructor is given.
+                if (c.std && c.member.starts_with("emplace") && inner[k].empty() && ty.borrows(CxxTypes::element_of(CxxTypes::bare(f->cls))) && !(ty.cls(CxxTypes::element_of(CxxTypes::bare(f->cls))) && ty.cls(CxxTypes::element_of(CxxTypes::bare(f->cls)))->std))
+                    for (CxxHeld h : direct[k]) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(inner[k], {h});
                 if (inner[k].empty() || (c.facts && !c.facts->stores.empty())) continue;
                 for (const CxxHeld& h : direct[self]) {
                     // It holds one value, which this replaces.
@@ -1173,7 +1189,9 @@ struct CxxFlow {
         for (const CxxHeld& h : from) {
             const CxxPlace& x = h.loan.place;
             String what;
-            if (std::ranges::any_of(x.path, CxxPlace::any_elem) && !x.root->is_temp && fill(x, k) < Maybe)
+            const CxxClass* in = nullptr;
+            const bool pair = field_of(x, &in) && in->std && x.from_caller() && !(x.root->ty->kind == TypeKind::Ref && x.root->ty->rref);
+            if ((pair || std::ranges::any_of(x.path, CxxPlace::any_elem)) && !x.root->is_temp && fill(x, k) < Maybe)
                 report(at, "this moves an element out of what still holds it, which leaves an empty pointer there: take it with "
                            "std::exchange(x, std::make_unique<T>(...)), or hold std::optional elements");
             else if (relied_on(x, &what) && !(fn->is_ctor || fn->ref_qual == 2 || cxx_bare_name(interner().name(fn->name)).ends_with("operator=")))
@@ -1316,6 +1334,7 @@ struct CxxFlow {
         end([&](const CxxLoan& l) { return l.place.root->is_temp && l.place.root != keep && !kept.contains(l.place.root); }, CxxEnd::Temporary, {});
         for (CxxState* t : tries) t->join(st);
     }
+    Vec<std::unique_ptr<Var>> waiting; // arguments already evaluated, while the others are
     UnorderedSet<const Var*> kept; // temporaries a reference keeps alive
 
     // The temporary a reference is bound to directly.
@@ -1505,6 +1524,16 @@ struct CxxFlow {
             }
             case StmtKind::While:
                 stmt(s->init);
+                // Copying an iterator with no fields leaves nothing in the tree that says where it went.
+                if (s->init && s->init->expr && s->init->expr->kind == ExprKind::Comma && s->expr)
+                    for (const Expr* c = strip(s->expr); c; c = c->a ? strip(c->a) : nullptr)
+                        if (c->kind == ExprKind::Call && c->args().size() == 2) {
+                            const Expr* from[2] = {s->init->expr->a, s->init->expr->b};
+                            for (int k = 0; k < 2; ++k)
+                                if (const Expr* o = strip(c->args()[usize(k)]); from[k] && o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && o->a->var->is_temp && !st.held.contains(o->a->var))
+                                    if (CxxLoans l = value_quiet(from[k]).loans; !l.empty()) kept.insert(o->a->var), set(o->a->var, l);
+                            break;
+                        }
                 return loop(s, [&](CxxState& f) { condition(s->expr, f); }, [] {}, false);
             case StmtKind::DoWhile: return loop(s, [&](CxxState& f) { condition(s->expr, f); }, [] {}, true);
             case StmtKind::For:

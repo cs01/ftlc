@@ -323,7 +323,8 @@ struct CxxTokens {
                     usize e = i;
                     while (e + 1 < t.size() && t[e].kind != Tok::Semi && t[e].kind != Tok::LBrace) e = opens(t[e].kind) ? close(e) + 1 : e + 1;
                     if (t[e].kind == Tok::LBrace) e = close(e);
-                    cxx_unit.unsafe.push_back({CxxUnit::key(t[i].loc()), CxxUnit::key(t[e].loc())});
+                    // An __unsafe class's functions are checked one by one.
+                    if (!class_key(i) && !(i > from && class_key(i - 1))) cxx_unit.unsafe.push_back({CxxUnit::key(t[i].loc()), CxxUnit::key(t[e].loc())});
                 }
                 attach(lx.strict_recs[r], in.back().kind == 'n' || in.back().kind == 'c' ? in.back().path : String(), code);
             }
