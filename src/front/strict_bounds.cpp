@@ -858,7 +858,8 @@ struct Parser::StrictBounds {
     u32 child(u32 up, Cell::Kind kind, u64 off, const StructDef* sd, const Type* ty) {
         if (!up) return 0;
         for (u32 k : places[up].kids)
-            if (places[k].kind == kind && places[k].off == off) return k;
+            // Members of a union have one offset, and only one of them may be a pointer.
+            if (places[k].kind == kind && places[k].off == off && (places[k].followed || places[k].ty == ty)) return k;
         const Cell& u = places[up];
         Cell x;
         x.up = up, x.kind = kind, x.off = off, x.sd = sd, x.ty = ty, x.through = u.through || kind == Cell::Deref;

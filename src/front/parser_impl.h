@@ -2267,6 +2267,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     // One conversion to a pointer type, as it is parsed. True when it needs no further check.
     bool strict_convert(Expr* e, Type* to, SrcLoc loc, bool written);
     bool strict_plain(const Type* t, bool void_is = false) const;
+    bool strict_plain(const StructDef* sd, bool void_is = false) const;
     void strict_reads(const Type* t, Vec<const void*>& out) const;
     bool strict_may_alias(const Type* from, const Type* to) const;
     bool strict_same_struct(const Type* a, const Type* b);

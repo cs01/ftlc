@@ -990,10 +990,6 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
                 count = r.args[2].sym;
         strict_ban().flexible[sd] = {name, count};
     }
-    if (const StrictLevel* u = t->sd && t->sd->is_union ? strict_ann(t->sd) : nullptr; u && u->has(Ann::TaggedBy) && !strict_plain(t))
-        strict_error(loc, SafeC::UnionDeclaration,
-                     "this union holds pointers or a bool, and following its tag is not checked: use a struct with one field per member and "
-                   "leave the others null");
     const StrictLevel* on = strict_ann(sd);
     const bool tagged = sd->is_union && on && on->has(Ann::TaggedBy);
     const StrictNote* when = d ? d->own.get(Ann::When) : nullptr;
@@ -1010,6 +1006,13 @@ void Parser::strict_tags(const StrictTables::Frame& f) {
     if (!strict_rules) return;
     if (soft_depth) return;
     for (auto& [members, note] : f.tags) {
+        // At the member of this type, or at the tag of a union with no name.
+        auto member = find_if(f.names, [&](const auto& x) { return x.second->ty->sd == members; });
+        const SrcLoc at = member == f.names.end() ? note->loc : member->second->loc;
+        if (!diag_line_in_system_header(at.line) && !strict_plain(members))
+            strict_error(at, SafeC::UnionDeclaration,
+                         "this union holds pointers or a bool, and following its tag is not checked: use a struct with one field per member and "
+                         "leave the others null");
         if (note->exprs.empty() || note->exprs[0]->kind != ExprKind::Var) continue; // reported already
         const Var* tag = note->exprs[0]->var;
         const auto [in, field] = strict_field_of(tag);
@@ -1084,20 +1087,19 @@ void Parser::strict_ban_end() {
 
 // Whether values of this type hold no pointers and no other type whose bytes
 // can't be just anything, at any depth.
+bool Parser::strict_plain(const StructDef* sd, bool void_is) const {
+    return none_of(sd->fields, [&](const Field& f) {
+        const StrictDecl* d = f.ty->kind == TypeKind::Array ? strict_ann(sd, f) : nullptr;
+        // One of its bytes is the terminator.
+        return !strict_plain(f.ty, void_is) || (d && (d->type.array.has(Ann::NullTerminated) || d->type.array.has(Ann::TerminatedBy)));
+    });
+}
 bool Parser::strict_plain(const Type* t, bool void_is) const {
     switch (t->kind) {
         case TypeKind::Void: return void_is;
         case TypeKind::Bool: return false;
         case TypeKind::Array: return strict_plain(t->base, void_is);
-        case TypeKind::Struct:
-            if (!t->sd || !t->sd->complete) return false;
-            for (const Field& f : t->sd->fields) {
-                if (!strict_plain(f.ty, void_is)) return false;
-                const StrictDecl* d = f.ty->kind == TypeKind::Array ? strict_ann(t->sd, f) : nullptr;
-                // One of its bytes is the terminator.
-                if (d && (d->type.array.has(Ann::NullTerminated) || d->type.array.has(Ann::TerminatedBy))) return false;
-            }
-            return true;
+        case TypeKind::Struct: return t->sd && t->sd->complete && strict_plain(t->sd, void_is);
         default: return t->is_arith() && (!t->bitw || t->bitw % 8 == 0);
     }
 }
