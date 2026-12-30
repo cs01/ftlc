@@ -1013,9 +1013,13 @@ struct NullFlow {
     }
     void starts(const NullValue& v) {
         const Expr* e = global->init;
-        if (v.null == MayBeNull && written(global->ann, 0) == NonNull)
-            report(e && e->loc.line ? e->loc : global->loc,
-                   "'{}' is nonnull and starts out null; give it a value, or declare it '_Nullable'", interner().name(global->var->name));
+        if (v.null == MayBeNull && written(global->ann, 0) == NonNull) {
+            const SrcLoc at = e && e->loc.line ? e->loc : global->loc;
+            if (global->var)
+                report(at, "'{}' is nonnull and starts out null; give it a value, or declare it '_Nullable'", interner().name(global->var->name));
+            else // a compound literal: no variable, and what its type was annotated with is not kept
+                report(at, "this compound literal is a pointer that starts out null; declare a '_Nullable' variable and use its address");
+        }
         if (e) check_function_type(e, global->ann, global->type, global->loc);
     }
 
