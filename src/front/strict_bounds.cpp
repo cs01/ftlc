@@ -71,7 +71,11 @@ Lin plus(const Lin& a, const Lin& b, i64 k = 1) {
 }
 Lin plus(const Lin& a, i64 c) { return plus(a, lin(c)); }
 Lin minus(const Lin& a, const Lin& b) { return plus(a, b, -1); }
-Lin times(const Lin& a, i64 k) { return plus(lin(0), a, k); }
+Lin times(const Lin& a, i64 k) {
+    Lin r = plus(lin(0), a, k);
+    r.written = a.written && r.ok;
+    return r;
+}
 // l / k, if that is exact for every value of the variables.
 Lin divided(Lin l, i64 k) {
     if (!l.ok || k <= 0 || l.c % k) return unknown();
@@ -2842,6 +2846,14 @@ struct Parser::StrictBounds {
             sink = {vals[0].p.local, b.known && b.base && is_const(b.off, 0) && proves(plus(lin(1), numbers[2], -1)) ? b.base : 0};
         }
 
+        if (c.name.ends_with("scanf"))
+            for (const Expr* a : args)
+                if (const Expr* s = bare(a); s->kind == ExprKind::AddrOf && s->a->kind == ExprKind::Str) {
+                    if (reads_without_end(p.lx_.strings[usize(s->a->ival)]))
+                        flat(e->loc, "{} with no width can write past the end of the buffer; write the width, as in {} for 16 bytes", "'%s' or '%['", "'%15s'");
+                    break;
+                }
+
         // What it leaves behind.
         if (c.system && writes_nothing(c.name)) {
         } else if (c.system && writes_arguments(c.name)) {
@@ -2855,6 +2867,15 @@ struct Parser::StrictBounds {
         }
         if (stops_here(fn)) st.live = false;
         return result(e, c, vals, where, numbers, in);
+    }
+    static bool reads_without_end(StringView s) {
+        for (usize i = 0; i + 1 < s.size(); ++i) {
+            if (s[i] != '%') continue;
+            if (s[++i] == '%' || s[i] == '*' || (s[i] >= '0' && s[i] <= '9')) continue;
+            while (i < s.size() && contains(StringView("hlLjztqm"), s[i])) ++i;
+            if (i < s.size() && (s[i] == 's' || s[i] == '[' || s[i] == 'S')) return true;
+        }
+        return false;
     }
     static bool opaque_file(const Type* t) {
         static constexpr StringView names[] = {"FILE", "_IO_FILE", "__sFILE", "__ftl_FILE"};
