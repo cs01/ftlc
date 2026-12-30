@@ -84,7 +84,7 @@ struct CxxTypes {
         c.unsafe = c.facts && c.facts->unsafe;
         c.borrows = c.view || (c.facts && !c.facts->lifetimes.empty()) || (c.lib && c.lib->kind == 'n');
         c.writes = c.view && (c.std || sd->fields.empty()) && !(c.lib && c.lib->kind == 'w') && !c.name.ends_with("string_view");
-        c.plain = !sd->dtor || sd->dtor->defaulted;
+        c.plain = (!sd->dtor || sd->dtor->defaulted) && !(c.std && c.owner);
         bool arg_const = false;
         for (auto& [n, a] : sd->bindings)
             if (a.ty) {
@@ -597,8 +597,15 @@ struct CxxFlow {
             const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
             if (k && k->closure) {
                 // It may be called, and writes through what it captured by reference.
-                for (const CxxHeld& h : inner[i])
-                    if (h.loan.writes) change(h.loan.place, e->loc, true, a[i].loans.empty() ? nullptr : a[i].loans[0].loan.place.root);
+                for (const CxxHeld& h : CxxLoans(inner[i]))
+                    if (h.loan.writes) change(h.loan.place, e->loc);
+                for (const CxxHeld& h : a[i].loans)
+                    if (auto it = st.held.find(h.loan.place.root); it != st.held.end()) use(CxxLoans(it->second));
+                for (usize j = first; c.std && j < n; ++j)
+                    for (const CxxHeld& x : j == i ? CxxLoans() : a[j].loans)
+                        for (const CxxHeld& y : inner[i])
+                            if (y.loan.writes && !k_scalar(y.loan.place) && x.loan.place.within(y.loan.place))
+                                report(e->args()[i]->loc, "this lambda can change " + name(x.loan.place.root) + ", which the algorithm is still reading: collect the changes and make them after the call");
                 continue;
             }
             bool writes = me ? !f->const_method : ty.param_writes(f, i), elements = true;
@@ -622,7 +629,8 @@ struct CxxFlow {
                 for (const CxxHeld& h : inner[i])
                     if (h.loan.writes) change(h.loan.place, e->loc, true, a[i].via);
         }
-        overlap(e, f, c, direct, inner, self, n);
+        if (c.std && n > self) library_overlap(e, f, c, direct, self, c.method ? first : self + 1, n);
+        else overlap(e, f, c, direct, inner, self, n);
         filled(e, f, c, obj, a, direct, self, first, n);
 
         // What its result borrows.
@@ -742,6 +750,11 @@ struct CxxFlow {
             for (const CxxHeld& h : CxxLoans(st.held[v]))
                 if (h.loan.place.root != v && h.loan.place.path.empty()) cxx_add(st.held[h.loan.place.root], in);
     }
+    // A number or enum: changing it moves nothing.
+    bool k_scalar(const CxxPlace& x) const {
+        const Type* t = CxxTypes::pointee(x.root->ty);
+        return x.path.size() <= 1 && t->is_arith();
+    }
     static bool is_const_object(const Expr* e) {
         e = strip(e);
         if (e->kind == ExprKind::AddrOf) e = e->a;
@@ -760,6 +773,21 @@ struct CxxFlow {
                     if (x.loan.writes) change(x.loan.place, at, true, h.loan.place.root);
     }
     static bool overlaps(const CxxPlace& a, const CxxPlace& b) { return a.within(b) || b.within(a); }
+    void library_overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, usize self, usize first, usize n) {
+        const bool swaps = c.member == "swap" || c.member == "exchange";
+        if (!swaps && !(c.method && !f->const_method && (c.effect == CxxEffect::Keeps || c.effect == CxxEffect::Invalidates) && !c.ctor)) return;
+        for (usize i = first; i < n; ++i)
+            for (const CxxHeld& x : direct[self])
+                for (const CxxHeld& y : direct[i]) {
+                    if (i == self) continue;
+                    const CxxPlace &o = x.loan.place, &q = y.loan.place;
+                    const Type* pt = f->ty->params[i];
+                    const usize deep = q.path.size() - min(o.path.size(), q.path.size());
+                    const bool inside = q.held_by(o), part = inside && (deep > 1 || (pt->rref && !y.loan.place.root->is_temp));
+                    if (swaps ? (inside || o.held_by(q)) : part)
+                        report(e->args()[i]->loc, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first");
+                }
+    }
     void overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize n) {
         if (c.std || c.member.starts_with("swap")) return;
         auto each = [&](usize i, auto fn) {
@@ -907,7 +935,8 @@ struct CxxFlow {
             if (first < n) take_from(f->ty->params[first], direct[first], e->loc);
             set_fill(direct[self], obj, s, e->loc, c.ctor ? "initializing" : "assigning a value that may be null to");
         } else if (c.std && mine && (c.member == "reset" || c.member == "release")) {
-            const u8 s = first < n && !null_literal(e->args()[first]) ? Full : Empty;
+            const Expr* to = first < n ? strip(e->args()[first]) : nullptr;
+            const u8 s = to && to->kind != ExprKind::Int && !null_literal(to) ? Full : Empty;
             set_fill(direct[self], obj, s, e->loc, c.member == "reset" ? "resetting" : "releasing");
         } else if (c.std && mine && c.member == "emplace") {
             set_fill(direct[self], obj, Full, e->loc, "");
@@ -988,7 +1017,9 @@ struct CxxFlow {
     // Evaluates e; st becomes the state when it is true, f when it is false.
     void condition(const Expr* e, CxxState& f) {
         const Expr* x = strip(e);
-        if (x->kind == ExprKind::LogNot) {
+        auto zero = [](const Expr* y) { return y->kind == ExprKind::Int && !y->ival; };
+        if (x->kind == ExprKind::Ne && zero(x->b) && x->a->ty->kind == TypeKind::Bool) return condition(x->a, f);
+        if (x->kind == ExprKind::LogNot || (x->kind == ExprKind::Eq && zero(x->b) && x->a->ty->kind == TypeKind::Bool)) {
             condition(x->a, f);
             std::swap(st, f);
             return;
@@ -1145,6 +1176,11 @@ struct CxxFlow {
                 if (t) kept.insert(t);
                 CxxValue x = value(s->expr);
                 const Expr* top = strip(s->expr);
+                if (const CxxClass* k = ty.cls(v->ty); smart(k) || fallible(k)) {
+                    const Expr* from = top;
+                    while (from->kind == ExprKind::Comma) from = strip(from->b);
+                    if (from->kind == ExprKind::Var && from->var != v) st.fill[{v, {}}] = fill({from->var, {}}, k);
+                }
                 if (ty.borrows(v->ty) && !(top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) && !x.loans.empty()
                     && !initialized_by_call(top, v))
                     set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));

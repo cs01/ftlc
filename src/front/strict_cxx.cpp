@@ -92,6 +92,19 @@ void Parser::strict_cxx_dump(const Func* f, const Stmt* body) const {
     std::fwrite(d.out.data(), 1, d.out.size(), stdout);
 }
 
+bool Parser::strict_cxx_unused() {
+    bool any = false;
+    for (usize i = 0; i < prog_.funcs.size(); ++i) {
+        Func* f = &*prog_.funcs[i];
+        if (f->body || f->queued || !f->lazy || f->runtime || f->implicit || f->defaulted || !f->cls || f->cls->sd->tmpl || in_class_instance(f->cls)
+            || f->tmpl_inst || !f->loc.line || diag_line_in_system_header(f->loc.line))
+            continue;
+        f->queued = any = true;
+        lazy_queue_.push_back(f);
+    }
+    return any;
+}
+
 void Parser::strict_cxx_function(Func* f, Stmt* body) {
     if (soft_depth > 0 || !f || !body) return;
     if (strict_dump && !diag_line_in_system_header(f->loc.line)) strict_cxx_dump(f, body);

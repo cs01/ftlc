@@ -1698,6 +1698,7 @@ void Parser::end_translation_unit() {
         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
             if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime && f->address_used)
                 f->queued = more = true, lazy_queue_.push_back(f);
+        if (strict_cxx) more |= strict_cxx_unused();
         if (more) drain_lazy();
     }
     fid_unit_start_ = func_by_id_.size();
