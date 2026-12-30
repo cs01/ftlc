@@ -505,7 +505,7 @@
     // The library's classes whose fields are part of what they promise; the others' are read by their own functions only.
     bool library_storage(const Type* t) {
         const CxxClass* k = ty.cls(t);
-        return k && cxx_one_of(k->name, {"std::variant", "std::function", "std::expected", "std::optional"}) && ty.built_in(CxxTypes::bare(t)->sd);
+        return k && cxx_one_of(k->name, {"std::variant", "std::function", "std::expected", "std::optional", "std::array"}) && ty.built_in(CxxTypes::bare(t)->sd);
     }
     void library_field(const Expr* e) {
         const CxxClass* k = ty.cls(e->a->ty);
