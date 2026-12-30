@@ -521,7 +521,7 @@ struct CxxTypes {
 // A place: a variable, then fields (their offsets), what an owner holds, or
 // what a reference parameter refers to.
 struct CxxPlace {
-    static constexpr u32 elem = ~0u, target = ~0u - 1;
+    static constexpr u32 elem = ~0u, target = ~0u - 1, inside = ~0u - 2; // inside: anywhere in it, at any depth
     const Var* root = nullptr;
     Vec<u32> path;
     bool operator==(const CxxPlace&) const = default;
@@ -534,7 +534,7 @@ struct CxxPlace {
     // Three elements deep, a place also stands for everything deeper: what a call returned from inside
     // what a call returned would otherwise be a new place each time a loop goes round.
     bool inner_elem() const { return path.size() >= 3 && std::all_of(path.end() - 3, path.end(), any_elem); }
-    bool cut_short() const { return path.size() >= 8 || inner_elem(); }
+    bool cut_short() const { return path.size() >= 8 || inner_elem() || std::ranges::contains(path, inside); }
     // Whether it may be part of o, given that what is past the end of a place cut short is not known.
     bool maybe_within(const CxxPlace& o) const {
         return within(o) || (cut_short() && root == o.root && path.size() < o.path.size() && std::equal(path.begin(), path.end(), o.path.begin(), meets));
@@ -546,6 +546,7 @@ struct CxxPlace {
     static bool any_elem(u32 s) { return s >= passes && s != target; }
     static bool meets(u32 a, u32 b) {
         if (a == b) return true;
+        if (a == inside || b == inside) return a != target && b != target;
         return any_elem(a) && any_elem(b) && (a ^ b) != 1;
     }
     bool within(const CxxPlace& o) const {
@@ -553,6 +554,8 @@ struct CxxPlace {
     }
     // Whether it is storage that o manages, not part of o itself.
     bool held_by(const CxxPlace& o) const {
+        // Two uses of one result, which is not inside itself.
+        if (*this == o && !path.empty() && path.back() == inside) return false;
         return maybe_within(o) && (cut_short() || std::any_of(path.begin() + isize(o.path.size()), path.end(), any_elem));
     }
     bool from_caller() const { return !path.empty() && path[0] == target; }
@@ -1139,7 +1142,7 @@ struct CxxFlow {
             if (!(k && k->view) && (!(k && k->borrows) || ref_result || k->owner || (k->facts && k->facts->noted) || (k->closure && i == self)) && !(c.ctor && k == obj))
                 for (CxxHeld h : direct[i]) {
                     if (k && k->closure && h.loan.place.root->ty->is_struct() && h.loan.place.root->ty->sd->fields.empty()) continue;
-                    h.loan.place = h.loan.place.step(CxxPlace::elem);
+                    h.loan.place = h.loan.place.step(c.std || c.system ? CxxPlace::elem : CxxPlace::inside); // the library hands out its elements, another function anything
                     h.loan.iter = c.std && iterator(rt);
                     cxx_add(in, {h});
                 }
@@ -1149,7 +1152,7 @@ struct CxxFlow {
                     if (h.loan.place.root->is_temp && h.loan.place.path.empty()) cxx_add(in, {h});
             // What a lambda returns can point into what it captured by reference.
             if (k && k->closure && !c.std)
-                for (CxxHeld h : inner[i]) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(in, {h});
+                for (CxxHeld h : inner[i]) h.loan.place = h.loan.place.step(CxxPlace::inside), cxx_add(in, {h});
             for (CxxHeld& h : in) {
                 if (!result_writes) h.loan.writes = false;
                 if (c.std && obj && (c.member == "operator*" || c.member == "operator->" || c.member == "get") && result_writes) {
@@ -1559,7 +1562,7 @@ struct CxxFlow {
                     if (x.loan.writes) {
                         CxxPlace o = x.loan.place;
                         // What an __unsafe class points to is the object it was given, not only what that holds.
-                        if (k->unsafe && !o.path.empty() && o.path.back() == CxxPlace::elem) o.path.pop_back();
+                        if (k->unsafe && !o.path.empty() && CxxPlace::any_elem(o.path.back())) o.path.pop_back();
                         change(o, at, true, h.loan.place.root);
                     }
             }
@@ -2354,7 +2357,7 @@ struct CxxFlow {
                 full();
                 return;
             }
-            case StmtKind::Expr:
+            case StmtKind::Expr: case StmtKind::Empty: // a deduced result is stored by an empty statement
                 value(s->expr);
                 if (fn->is_ctor) built_empty(s->expr);
                 // Returning an empty class copies nothing, so only the value is left.

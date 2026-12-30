@@ -660,7 +660,8 @@ const mistakes: [RegExp, RegExp][] = [
   [/!= nullptr/, /SCX0216/],
   [/(unique|shared)_ptr<\w+> o\{std::make_.*return o;/, /returning a value that may be null/],
   [/^const int z = \[\]/, /SCX0199/],
-  [/struct B \{/, /CXXUnresolvedConstructExpr/],
+  [/struct [BS] \{/, /CXXUnresolvedConstructExpr/],
+  [/std::function<T\(\)> ?& ?o\)/, /SCX0022/], // the same with int for T is accepted
   [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique/, /the constructor the compiler writes for 'B'/],
   [/auto l = \[\]\(std::function<int\(\)> &o\)/, /'l' does not live long enough/],
   [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],

@@ -1,5 +1,6 @@
 // Reduced from programs that strict/gen-cxx.ts made: one per line, each with its correct twin.
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -166,3 +167,15 @@ namespace g95 { int *_Nullable k(int *o); void f(int *p) { const int &x = *k(p);
 namespace g96 { int *k(int *o); void f(int *p) { const int &x = *k(p); sink(x); } } // accepted
 namespace g97 { void f(bool b, int *_Nullable p, int *q) { sink(*(b ? p : q)); } } // refused
 namespace g98 { void f(bool b, int *p, int *q) { sink(*(b ? p : q)); } } // accepted
+
+// What a function of the unit returns can be anywhere in its argument, at any depth; so can what a lambda returns.
+namespace g99 { char &h(std::vector<std::string> &v [[clang::lifetimebound]]); void f(std::vector<std::string> &v) { auto &b = h(v); v[0].clear(); sink(b); } } // refused
+namespace g100 { char &h(std::vector<std::string> &v [[clang::lifetimebound]]); void f(std::vector<std::string> &v) { v[0].clear(); auto &b = h(v); sink(b); } } // accepted
+namespace g101 { void f(std::optional<Ints> o) { if (!o) return; auto g = [&]() -> auto & { return o.value().front(); }; auto &b = g(); o.value().clear(); sink(b); } } // refused
+namespace g102 { void f(std::array<Str, 2> o) { auto g = [&]() -> auto & { return o.front().front(); }; auto &b = g(); o = {}; sink(b); } } // refused
+namespace g103 { void f(std::array<Str, 2> o) { auto g = [&]() -> auto & { return o.front().front(); }; o = {}; auto &b = g(); sink(b); } } // accepted
+
+// The deduced result of a generic lambda.
+namespace g104 { void f() { auto l = [](auto w, Str o) { sink(w); View r = o; return r; }; (void)l(1, Str("a")); } } // refused
+namespace g105 { void f() { auto l = [](auto w) { sink(w); Str o = "a"; View r = o; return r; }; (void)l(1); } } // refused
+namespace g106 { void f() { auto l = [](auto w, Str o) { sink(w); return o; }; (void)l(1, Str("a")); } } // accepted
