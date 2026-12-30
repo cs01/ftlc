@@ -1,7 +1,7 @@
 // Scores `ftlc --strict` against Safe C's own tests, by verdict per line:
 // a line Safe C refuses must get an error here, and no other line may.
 // Usage: bun strict/check.ts [--tests DIR] [--filter RE] [--show NAME]
-import {readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync} from "fs";
+import {readdirSync, readFileSync, writeFileSync} from "fs";
 import {spawnSync} from "child_process";
 import {join, resolve} from "path";
 
@@ -10,7 +10,6 @@ const top = resolve(import.meta.dir, "..");
 const tests = resolve(arg("--tests", process.env.SAFEC_TESTS ?? `${process.env.HOME}/git/safe-c-release-0.5.26/src/clang/test/Sema`));
 const filter = new RegExp(arg("--filter", "."));
 const show = arg("--show");
-const out = join(top, "build/strict-out");
 
 type T = {name: string; expected: Set<number>; skip?: string};
 const list: T[] = [];
@@ -32,19 +31,26 @@ for (const name of readdirSync(tests).filter(f => /^safe-c-.*\.c$/.test(f) && fi
   list.push({name, expected, skip});
 }
 const run = list.filter(t => !t.skip);
-rmSync(out, {recursive: true, force: true}); mkdirSync(out, {recursive: true});
-writeFileSync(join(out, "list"), run.map(t => t.name).join("\n") + "\n");
 // One container for the whole run: starting one per file would cost more than the checks.
-const sh = `cd /w && xargs -P 8 -I{} sh -c 'FTLC_NOCACHE=1 timeout 20 build/ftlc --strict -fsyntax-only -I strict/include -I /t -I /t/Inputs -include strict/include/safec.h --diagnostics-format=json /t/{} > build/strict-out/{}.json 2>&1; echo $? > build/strict-out/{}.rc' < build/strict-out/list`;
-const r = spawnSync("podman", ["run", "--rm", "--network", "none", "-v", `${top}:/w`, "-v", `${tests}:/t:ro`, "ftlc-llvm", "bash", "-c", sh], {encoding: "utf8"});
+// Results come back on stdout: files written to the mount right after a previous run's may not be seen.
+const sh = `mkdir /tmp/o; cd /w && xargs -P 8 -I{} sh -c 'FTLC_NOCACHE=1 timeout 20 build/ftlc --strict -fsyntax-only -I strict/include -I /t -I /t/Inputs -include strict/include/safec.h --diagnostics-format=json /t/{} > /tmp/o/{}.json 2>&1; echo "@@{} $?" > /tmp/o/{}.rc'; cd /tmp/o && for f in *.rc; do cat $f "\${f%.rc}.json"; echo; done`;
+const r = spawnSync("podman", ["run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-v", `${tests}:/t:ro`, "ftlc-llvm", "bash", "-c", sh], {encoding: "utf8", maxBuffer: 1 << 28, input: run.map(t => t.name).join("\n") + "\n"});
 if (r.status !== 0) console.error(r.stderr.slice(0, 2000));
+
+const results = new Map<string, {rc: number; lines: string[]}>();
+for (const part of (r.stdout ?? "").split(/^@@/m).slice(1)) {
+  const [head, ...lines] = part.split("\n");
+  results.set(head.split(" ")[0], {rc: +head.split(" ")[1], lines});
+}
 
 let exact = 0, caught = 0, missed = 0, extra = 0, crashed = 0;
 const rows: string[] = [];
 for (const t of run) {
-  const rc = +readFileSync(join(out, t.name + ".rc"), "utf8");
+  const res = results.get(t.name);
+  if (!res) throw new Error(`no result for ${t.name}`);
+  const rc = res.rc;
   const got = new Set<number>(); const msgs: string[] = [];
-  for (const l of readFileSync(join(out, t.name + ".json"), "utf8").split("\n")) {
+  for (const l of res.lines) {
     if (!l.startsWith("{")) continue;
     try {
       const d = JSON.parse(l);

@@ -11,15 +11,22 @@ ownership, lifetime and "no way around the checks" rules).
 | Date | Exact tests | Refused lines caught | Wrongly refused lines |
 |---|---|---|---|
 | 2026-12-30, before any check | 13 of 106 | 39 of 496 | 41 |
+| 2026-12-30, annotations read and kept | 15 of 106 | 40 of 496 | 7 |
 
 `strict/build.sh` builds `build/ftlc` in the container (4 s). `--show NAME` prints one test's misses.
+`strict/ann-test.sh` checks what is recorded for each annotation, by comparing `--strict-dump` with
+`strict/tests/ann/NAME.c.expect` (`--update` rewrites those).
 
 ## Where the code goes
 
 - `src/front/strict.cpp`: `Parser::strict_check_function`, called once per function body from
   `parse_decls.cpp`, walks the typed AST (`Stmt`, `Expr` in `front/ast.h`). One file per rule family once it
   grows: `strict_null.cpp`, `strict_bounds.cpp`, `strict_own.cpp`.
-- Annotations come in through `strict/include/safec.h`, which spells each one as an attribute this parser keeps.
+- Annotations come in through `strict/include/safec.h`, which spells each one as a `__ftl_ann_` token when
+  `__FTLC_STRICT__` is defined (`--strict` defines it). `strip_attributes` in `parser.cpp` takes the tokens out,
+  `strict_ann.cpp` puts them on the declaration they belong to, and an annotation nothing took is an error.
+- Checkers ask through the `strict_*` queries next to `strict_check_function` in `parser_impl.h`. The list of
+  annotations and the record types are in `strict_ann.h`.
 - Errors use `error(loc, ...)`, which does not stop the parse.
 
 ## Order
