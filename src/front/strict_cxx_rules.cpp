@@ -213,6 +213,9 @@ struct CxxRules {
         if (c.std && (c.member.starts_with("make_") || c.member.starts_with("emplace")))
             if (const Type* made = CxxTypes::element_of(c.sret > 0 ? CxxTypes::pointee(f->ty->params[0]) : f->cls ? CxxTypes::bare(f->cls) : CxxTypes::pointee(f->ty->base)); const CxxClass* k = ty.cls(made))
                 if (k->facts && k->facts->noted && k->borrows && n > first) return report(e->loc, "the object may keep a pointer to an argument, and nothing follows it inside a library object: build it in a variable of its own");
+        if (const Type* r = c.sret > 0 ? CxxTypes::pointee(f->ty->params[0]) : f->ty->base; c.std && (c.member == "operator()" ? c.cls.contains("ranges") : !f->cls) && r->kind == TypeKind::Ptr
+            && cxx_one_of(c.cls.substr(c.cls.rfind("__") + 2), {"find", "find_if", "lower_bound", "upper_bound", "max_element", "min_element", "search", "adjacent_find", "copy", "copy_n", "transform"}))
+            report(e->loc, "this result is a raw pointer, and nothing checks it against the end: use a container whose iterators check their bounds, or an index");
         if (obj && obj->name == "std::function" && c.ctor)
             for (auto& [x, b] : f->cls->sd->bindings)
                 if (b.ty && b.ty->kind == TypeKind::Func && ty.borrows(b.ty->base))
@@ -488,6 +491,10 @@ struct CxxRules {
             for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) writes |= fn->ty->params[i]->kind == TypeKind::Ref && !fn->ty->params[i]->copy_in && ty.param_writes(fn, i);
             if (writes) report(fn->loc, "the library may compare an object with itself while others read it, and this operator can write: make it const and take const references");
         }
+        for (usize i = fn->hidden; facts && i < fn->ty->params.size(); ++i)
+            if (const Type* pt = fn->ty->params[i]; (pt->kind == TypeKind::Struct || pt->copy_in) && !(ty.cls(CxxTypes::pointee(pt)) && ty.cls(CxxTypes::pointee(pt))->view)
+                && std::ranges::any_of(facts->stores, [&](auto& x) { return i - fn->hidden < facts->params.size() && x.second == facts->params[i - fn->hidden]; }))
+                report(ty.param_loc(fn, facts, i - fn->hidden), "this parameter is a copy the caller never sees, so nothing is stored for the caller: take it by reference");
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* pt = fn->ty->params[i];
             // What it may be pointed at is written.

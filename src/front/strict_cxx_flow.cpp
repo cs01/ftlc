@@ -994,7 +994,7 @@ struct CxxFlow {
     void library_overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize first, usize n) {
         const bool swaps = c.member == "swap" || c.member == "exchange";
         if (!swaps && !(c.method && !f->const_method && (c.effect == CxxEffect::Keeps || c.effect == CxxEffect::Invalidates) && !c.ctor)) return;
-        if (const usize x = first - c.method; swaps && x + 1 < n && ty.borrows(CxxTypes::pointee(f->ty->params[x])) && ty.writes(CxxTypes::pointee(f->ty->params[x])))
+        if (const usize x = self; swaps && x + 1 < n && ty.borrows(CxxTypes::pointee(f->ty->params[x])) && ty.writes(CxxTypes::pointee(f->ty->params[x])))
             for (const CxxHeld& p : inner[x])
                 for (const CxxHeld& q : inner[x + 1])
                     if (overlaps(p.loan.place, q.loan.place))
@@ -1463,6 +1463,10 @@ struct CxxFlow {
                     return;
                 }
                 const bool ref = v->ty->kind == TypeKind::Ref;
+                if (const CxxClass* k = ty.cls(v->ty); k && !v->is_temp && (k->name == "std::pair" || k->name == "std::tuple") && !v->ty->sd->bindings.empty())
+                    for (auto& [b, x] : v->ty->sd->bindings)
+                        if (const CxxClass* q = x.ty ? ty.cls(x.ty) : nullptr; q && q->std && q->view && q->name.contains("iterator"))
+                            report(v->loc.line && cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc, "nothing follows how long the iterator in this pair stays valid: keep only the bool, or call find after the insert");
                 const Var* t = ref ? bound_temp(s->expr) : nullptr;
                 if (t) {
                     kept.insert(t);
