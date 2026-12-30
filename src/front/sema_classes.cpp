@@ -3690,6 +3690,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     }
     flush_access();
     sd->body_begin = u32(body_begin), sd->body_end = u32(pos_);
+    if (strict_cxx && sd->user_class && !in_pattern_ && soft_depth == 0) [[unlikely]] strict_cxx_made_.push_back(sd);
     if (sd->is_union) off = union_size;
     if (implicit_nx_dtor && sd->dtor && dtor_may_throw(st, false))
         sd->dtor->is_noexcept = sd->dtor->strict_noexcept = false;
@@ -5295,6 +5296,7 @@ bool Parser::is_init_list(Type* t) { return t->kind == TypeKind::Struct && init_
 
 Expr* Parser::make_init_list(Type* il_ty, Expr* list, SrcLoc loc) {
     Type* et = il_ty->sd->bindings.at(0).second.ty;
+    if (strict_cxx) [[unlikely]] strict_cxx_list(et, list, loc);
     i64 n = i64(list->args().size());
     Var* arr = new_temp(array(et, n ? n : 1), loc);
     Expr* seq = nullptr;

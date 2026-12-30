@@ -229,8 +229,8 @@ class string_view {
   constexpr const char& front() const { return __p[(__builtin_ftl_hardened() ? __ftl_hard_index((long)0, (long)__n) : (long)0)]; }
   constexpr const char& back() const { return __p[(__builtin_ftl_hardened() ? __ftl_hard_index((long)(__n - 1), (long)__n) : (long)(__n - 1))]; }
   constexpr const char* data() const { return __p; }
-  constexpr void remove_prefix(unsigned long k) { __p += k; __n -= k; }
-  constexpr void remove_suffix(unsigned long k) { __n -= k; }
+  constexpr void remove_prefix(unsigned long k) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)k, (long)__n + 1); __p += k; __n -= k; }
+  constexpr void remove_suffix(unsigned long k) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)k, (long)__n + 1); __n -= k; }
   constexpr void swap(string_view& o) {
     string_view t = *this;
     *this = o;

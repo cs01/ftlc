@@ -42,6 +42,7 @@
     CxxLoans elements(const Expr* o, SrcLoc at) {
         CxxLoans l = borrow(o, at);
         for (CxxHeld& h : l) read(h.loan.place, at), h.loan.place = h.loan.place.step(CxxPlace::elem);
+        cxx_once(l);
         return l;
     }
     CxxValue owner_word(const Expr* e, const Expr* o) {
@@ -71,7 +72,11 @@
         const Expr* source = cxx_owner_word(from);
         const bool zero = from->kind == ExprKind::Int && !from->ival, pinned = o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && strip(o->a)->var->is_temp;
         CxxLoans in;
-        if (source && from->ival == data_word) in = content(borrow(source, e->loc));
+        if (source && from->ival == data_word) {
+            const CxxLoans whole = borrow(source, e->loc);
+            for (const CxxHeld& h : whole) read(h.loan.place, e->loc);
+            in = content(whole);
+        }
         else if (!source) value(e->b);
         const Var* via = nullptr;
         CxxLoans through;
@@ -212,6 +217,7 @@
         bool any = false;
         const Var* v = iterator_in(e->a, &any);
         if (v) st.in_range.erase(v);
+        if (const Expr* x = strip(e->a); x->kind == ExprKind::Var) st.sizes.drop({var_of(x), {}});
         if (!any && e->a->ty->is_ptr() && !(strip(e->a)->kind == ExprKind::Var && strip(e->a)->var->is_temp))
             report(e->loc, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
         return r;
@@ -303,13 +309,20 @@
         return !l.empty() && std::ranges::all_of(l, [&](const CxxHeld& h) { return st.some.contains(h.loan.place); });
     }
     void needs_element(const CxxLoans& l, SrcLoc at) {
-        if (!holds_element(l)) report(at, "nothing checks that there is an element to remove: test empty() just before");
+        CxxPlace of;
+        if (!holds_element(l) || (proving && !(container_at(l, &of) && st.sizes.asked.contains(of)))) report(at, "nothing checks that there is an element to remove: test empty() just before");
     }
     // After push_back() there is one.
     void library_added(const Expr* e) {
         if (!e->fn) return;
         const StringView n = interner().name(e->fn->name);
         usize self = 0;
+        // A checked read of an element stops the program when there is none.
+        if (n == "__ftl_hard_index" && e->args().size() == 2) {
+            if (const Expr* o = size_of(e->args()[1]))
+                if (const CxxLoans l = sized_object(o); l.size() == 1) st.some[l[0].loan.place] = true;
+            return;
+        }
         const auto count = [&](usize i) { return e->args().size() > i && strip(e->args()[i])->kind == ExprKind::Int && strip(e->args()[i])->ival > 0; };
         if (n != "__ftl_vec_push_slot" && n != "__ftl_str_push" && !(n == "__ftl_vec_resize" && count(1)) && !(n == "__ftl_str_set" && count(2))) {
             const CxxCallee& c = ty.callee(e->fn, e);
@@ -438,7 +451,6 @@
         if (!(c.member.starts_with("pop") || c.member.starts_with("remove_"))) return;
         const CxxLoans object = value_quiet(e->args()[self]).loans;
         if (cxx_one_of(c.member, {"pop_front", "pop_back", "pop"}) && !c.cls.contains("filesystem")) needs_element(object, e->loc);
-        if ((c.member == "remove_prefix" || c.member == "remove_suffix") && !(strip(e->args().back())->kind == ExprKind::Int && strip(e->args().back())->ival == 1 && holds_element(object))) report(e->loc, "nothing checks that the view is this long: use substr(), which does");
     }
     // A call that may move an iterator, or shorten a view, it is given.
     void moved_on(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize n) {
@@ -463,6 +475,9 @@
                     while (!x.path.empty() && CxxPlace::any_elem(x.path.back())) x.path.pop_back();
                     const Expr* o = strip(e->args()[i]);
                     if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+                    for (usize k = c.method ? n : self; k < n; ++k)
+                        if (k != i && (std::ranges::any_of(inner[k], [&](const CxxHeld& y) { return y.loan.place.held_by(x); }) || std::ranges::any_of(direct[k], [&](const CxxHeld& y) { return !y.loan.place.root->is_temp && overlaps(y.loan.place, x); })))
+                            report(e->loc, "this adds to the container it is reading, which can move what it reads: collect the new elements in another one first");
                     change(x, e->loc, true, o->kind == ExprKind::Var ? var_of(o) : nullptr);
                     // What the algorithm read may be, or may hold, what the new elements borrow.
                     if (!ty.borrows(CxxTypes::element_of(CxxTypes::pointee(x.root->ty)))) continue;
@@ -516,6 +531,32 @@
         no_rule(e->loc, "this use of '" + k->name + "'");
     }
 
+    // s.append(s), or of a view of s: the callee has one object under two names.
+    void shares(const Expr* e) {
+        auto it = cxx_unit.named.find(CxxUnit::key(e->loc));
+        if (it == cxx_unit.named.end() || !cxx_unit.sites.contains(CxxUnit::key(e->loc)) || reported_off) return;
+        const CxxUnit::Named& c = it->second;
+        const bool text = CxxTypes::pointee(c.obj->ty)->is_string();
+        auto reach = [&](const Expr* x) { return CxxTypes::bare(x->ty)->is_struct() || CxxTypes::bare(x->ty)->is_owning() ? borrow_quiet(x) : value_quiet(x).loans; };
+        if (c.name == "=") {
+            // The parts are written one at a time, and none of them is read.
+            if (const Expr* o = strip(c.obj); e->is_lvalue() && (o->kind == ExprKind::Var || (o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && copy_param(strip(o->a)->var))))
+                for (const CxxHeld& h : borrow_quiet(o)) std::erase_if(st.moved, [&](auto& m) { return m.first.within(h.loan.place); });
+            if (!c.moved) return;
+        }
+        const CxxLoans self = reach(c.obj);
+        for (usize i = 0; i < c.args.size(); ++i) {
+            const Expr* x = c.args[i];
+            const Type* t = CxxTypes::pointee(x->ty);
+            if (t->is_arith() || (!text && !x->xvalue && !(c.moved >> min(i, usize(63)) & 1))) continue;
+            CxxLoans with = x->is_lvalue() || x->xvalue ? reach(x) : CxxLoans();
+            if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
+            for (const CxxHeld& a : self)
+                for (const CxxHeld& b : with)
+                    if (!a.loan.place.root->is_temp && overlaps(a.loan.place, b.loan.place)) return report(x->loc, "this argument is part of what the call changes, or may be: copy it to a variable first");
+        }
+    }
+
     CxxValue runtime_call(const Expr* e, StringView name) {
         CxxValue r;
         // Nothing after a throw runs, and a handler starts from what holds here.
@@ -536,6 +577,10 @@
             return r;
         }
         if (name == "__ftl_str_resize_zeroed" && args.size() > 1 && strip(args[1])->kind == ExprKind::Sub && size_of(strip(args[1])->a)) needs_element(value_quiet(args[0]).loans, e->loc);
+        // An iterator of a list, map, set or deque says nothing of where its container ends.
+        if (name.starts_with("__ftl_range_assign") && args.size() >= 3)
+            if (const CxxClass* k = ty.cls(CxxTypes::pointee(e->fn->ty->params.back())); k && k->std && std::ranges::any_of(Vec<StringView>{"list", "map", "set", "deque", "tree", "hash", "node"}, [&](StringView w) { return k->name.contains(w); }))
+                report(e->loc, "nothing checks that these two iterators belong to one container: add the elements in a loop");
         if (name.starts_with("__ftl_range_assign") && args.size() >= 3)
             if (const Spot x = spot(args[args.size() - 2]), y = spot(args.back()); (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
                 report(args[args.size() - 2]->loc, "nothing checks that these two iterators are the start and end of one container: pass the whole container");

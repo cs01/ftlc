@@ -439,6 +439,8 @@ extern bool strict_cxx;
 extern bool strict_apinotes;
 // --strict-bounds=runtime: only functions annotated __bounds_proven prove every index.
 extern bool strict_bounds_runtime;
+// --strict-bounds=proven given: every C++ function proves its indexes too, which without it is left to checks as the program runs.
+extern bool strict_bounds_proven;
 // --strict-dump: print what was recorded for each annotated declaration.
 extern bool strict_dump;
 // --flow-dump: print the control-flow graph of every function (front/flow_graph.cpp).

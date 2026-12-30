@@ -20,6 +20,7 @@ enum class CxxEffect : u8 {
 
 struct CxxFnFacts {
     bool unsafe = false, nullable = false, nonnull = false, buffer = false, trusted = false, reinit = false;
+    bool proven = false, unproven = false; // __bounds_proven, __bounds_unproven
     bool pre = false; // a _Pre, which nothing proves for C++
     CxxEffect effect = CxxEffect::Unknown;
     u64 bound = 0;              // [[clang::lifetimebound]]: bit 0 is 'this', bit i + 1 parameter i
@@ -53,6 +54,15 @@ struct CxxUnit {
     };
     Vec<Range> ranges;
     Vec<Pair<SrcLoc, const Func*>> unseen; // calls whose result is judged by type unless the function's body is checked
+    UnorderedSet<const Expr*> letters; // where s[i] is, for a std::string s that is not const
+    // Members of std::string and std::vector as called, which become calls of the runtime.
+    struct Named {
+        StringView name;
+        const Expr* obj;
+        Vec<const Expr*> args;
+        u64 moved = 0; // which arguments were std::move(x), which the tree forgets
+    };
+    UnorderedMap<u64, Named> named; // by the place of the call
     UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
     UnorderedSet<String> own_std; // the classes the unit's own standard headers declare

@@ -1,7 +1,10 @@
 // Scores `ftlc --strict` against every Safe C and Safe C++ test that states its
 // verdicts with -verify: Sema, Frontend and CIR for C, SemaCXX for C++.
 // gate.sh is what fails; this prints the scores.
-// Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx] [--filter RE] [--show NAME] [--misses]
+// Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx|c] [--filter RE] [--show NAME] [--misses] [--plain]
+// --suite c is the three C suites. --misses prints every missed line and every extra error.
+// --plain compiles without --strict: what fails then is FTLC's own front end, not a rule.
+// build/strict-suite.tsv gets each unit's counts, build/strict-messages.tsv every error and every missed line.
 import {readdirSync, readFileSync, writeFileSync} from "fs";
 import {spawnSync} from "child_process";
 import {join, resolve} from "path";
@@ -9,32 +12,40 @@ import {join, resolve} from "path";
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
 const top = resolve(import.meta.dir, "..");
 const root = resolve(process.env.SAFEC_TESTS_ROOT ?? `${process.env.HOME}/git/safe-c-release-0.5.26/src/clang/test`);
-const only = arg("--suite"), filter = new RegExp(arg("--filter", ".")), show = arg("--show"), misses = process.argv.includes("--misses");
+const only = arg("--suite"), filter = new RegExp(arg("--filter", ".")), show = arg("--show"), misses = process.argv.includes("--misses"), plain = process.argv.includes("--plain");
 const suites = [
   {id: "sema", dir: "Sema", re: /^safe-c-.*\.c$/},
   {id: "frontend", dir: "Frontend", re: /^safe-c-.*\.c$/},
   {id: "cir", dir: "CIR", re: /\.c$/, deep: true},
-].filter(s => !only || s.id == only);
+  {id: "cxx", dir: "SemaCXX", re: /^safe-cxx-.*\.cpp$/},
+].filter(s => !only || s.id == only || (only == "c" && s.id != "cxx"));
 
 // One compile whose verdicts a test states: a whole test file, or one part of a split-file test.
-type Unit = {id: string; suite: string; test: string; part: string; expected: Set<string>; text: (at: string) => string; flags: string; proven: boolean; own: boolean; unbounded: boolean};
+type Unit = {id: string; suite: string; test: string; part: string; expected: Set<string>; allowed: Set<string>; why: Map<string, string>; text: (at: string) => string; flags: string; proven: boolean; own: boolean; unbounded: boolean};
 const units: Unit[] = [];
 const skipped = new Map<string, number>();
 const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
 
 // Lines are "12" in the unit's own file and "sys/a.h:12" in another part of its split test.
 // The prefixes are the ones '-verify=a,b' names; '-verify' alone reads 'expected'.
-function expectedLines(lines: string[], prefixes: string[], part = ""): string[] {
-  const e: number[] = [];
-  const want = new RegExp(`(?<![\\w-])(?:${prefixes.join("|")})-error(?:-re)?(@[-+]?\\d+)?(?:\\s+\\d+\\+?)?\\s*\\{\\{`, "g");
-  lines.forEach((l, i) => {
+function expectedLines(lines: string[], prefixes: string[], part = "") {
+  const expected: string[] = [], allowed: string[] = [], why = new Map<string, string>();
+  const want = new RegExp(`(?<![\\w-])(?:${prefixes.join("|")})-error(?:-re)?(@[-+]?\\d+|@#\\w+)?(?:\\s+\\d+(?:\\+|-\\d+)?)?\\s*\\{\\{`, "g");
+  lines.forEach((l, line) => {
+    // A // comment ending in a backslash goes on, and clang counts all of it as being where it starts.
+    let i = line;
+    while (i > 0 && /\/\/.*\\$/.test(lines[i - 1])) i--;
     for (const m of l.matchAll(want)) {
-      if (/\s0\+\s*\{\{$/.test(m[0])) continue; // "0+" is optional
       const at = m[1];
-      e.push(!at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1));
+      const n = !at ? i + 1 : at[1] == "#" ? lines.findIndex(x => new RegExp(`//.*(?<!@)${at.slice(1)}\\b`).test(x)) + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1);
+      const id = part ? `${part}:${n}` : `${n}`;
+      if (/\s0\+\s*\{\{$/.test(m[0])) continue; // "0+": neither asked for nor counted as allowed
+      if (/\s0(-\d+)?\s*\{\{$/.test(m[0])) { allowed.push(id); continue; }
+      expected.push(id);
+      why.set(id, (why.has(id) ? why.get(id) + " ## " : "") + l.slice(m.index! + m[0].length).split("}}")[0]);
     }
   });
-  return e.map(n => part ? `${part}:${n}` : `${n}`);
+  return {expected, allowed, why};
 }
 const verifies = (run: string) => {
   const m = run.match(/-verify(?:=([\w,-]+))?(?=["\s]|$)/);
@@ -95,15 +106,20 @@ for (const s of suites) {
       const part = input == "%s" ? "" : input.slice(3);
       if (seen.has(part)) continue;
       seen.add(part);
-      const dirs = [...r.matchAll(/(?:-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[0].startsWith("-isystem") ? "-isystem" : "-I"} ${x[1] == "%t" ? "@T@" : "@S@"}${x[2] ?? ""}`).join(" ");
+      // ftlc has no -iquote for C, where nothing depends on the difference.
+      const dirs = [...r.matchAll(/(-I|-isystem|-iquote|--embed-dir=)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => {
+        const as = x[1] == "-iquote" && s.id != "cxx" ? "-I" : x[1];
+        return `${as}${as.endsWith("=") ? "" : " "}${x[2] == "%t" ? "@T@" : "@S@"}${x[3] ?? ""}`;
+      }).join(" ") + (/-fapinotes\b/.test(r) ? " -fapinotes" : "");
       // What the test defines and the C version it asks for change what the file says.
       const defs = [...r.matchAll(/(?<=\s)-(?:[DU]\s*\w+(?:=\S*)?|std=\S+)/g)].map(x => x[0]).join(" ");
       const own = part ? parts.get(part)! : lines, prefixes = verifies(r);
       const searched = [...r.matchAll(/(?:-I|-isystem)\s*%t(\/[\w./+-]+)?(?=\s|$)/g)]
         .sort((a, b) => +a[0].startsWith("-isystem") - +b[0].startsWith("-isystem")).map(x => (x[1] ?? "").slice(1));
       const headers = part ? [...included(parts, part, searched)] : [];
+      const stated = [expectedLines(own, prefixes), ...headers.map(h => expectedLines(parts.get(h)!, prefixes, h))];
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
-        expected: new Set([...expectedLines(own, prefixes), ...headers.flatMap(h => expectedLines(parts.get(h)!, prefixes, h))]),
+        expected: new Set(stated.flatMap(x => x.expected)), allowed: new Set(stated.flatMap(x => x.allowed)), why: new Map(stated.flatMap(x => [...x.why])),
         text: at => { const k = at.lastIndexOf(":"); return ((k < 0 ? own : parts.get(at.slice(0, k)))?.[+at.slice(k + 1) - 1] ?? "").trim(); },
         flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : "", /%clang_cc1/.test(r) && !/-include safec\.h/.test(r) ? "--strict-macros=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r),
         // The driver turns bounds safety on by itself, cc1 only where the test says so.
@@ -119,7 +135,7 @@ split() { # test file, directory
 }
 one() { # index, source, flags...
   i=$1; src=$2; shift 2
-  FTLC_NOCACHE=1 timeout 20 build/ftlc --strict -fsyntax-only -I strict/include "$@" -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
+  FTLC_NOCACHE=1 timeout 20 build/ftlc ${plain ? "" : "--strict"} -fsyntax-only -I strict/include "$@" -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
   echo $? > /tmp/o/$i.rc
 }
 `];
@@ -128,13 +144,15 @@ units.forEach((u, i) => {
   const S = `/t/${u.test.split("/").slice(0, -1).join("/")}`, T = `/tmp/s/${i}`;
   if (u.part) script.push(`split /t/${u.test} ${T}`);
   const src = u.part ? `${T}/${u.part}` : `/t/${u.test}`;
-  const bounds = u.proven ? "" : u.unbounded ? "--strict-bounds=off" : "--strict-bounds=runtime";
+  const bounds = u.proven ? "--strict-bounds=proven" : u.unbounded ? "--strict-bounds=off" : "--strict-bounds=runtime";
   script.push(`one ${i} ${src} ${bounds} ${u.own ? "" : "--strict-own=off"} -I ${S} -I ${S}/Inputs ${u.flags.replaceAll("@T@", T).replaceAll("@S@", S)} &`);
   if (i % 8 == 7) script.push("wait");
 });
 script.push("wait", `for i in $(seq 0 ${units.length - 1}); do echo "@@$i $(cat /tmp/o/$i.rc)"; cat /tmp/o/$i; done`);
 const hasBoundsFlag = /strict-bounds/.test(readFileSync(join(top, "src/driver/main.cpp"), "utf8"));
-const r = spawnSync("podman", ["run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-v", `${root}:/t:ro`, "ftlc-llvm", "bash", "-s"],
+const r = spawnSync("podman", ["run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-v", `${root}:/t:ro`,
+  // Where %S/../../../safe-cxx-std leads from inside the container.
+  "-v", `${resolve(root, "../../safe-cxx-std")}:/safe-cxx-std:ro`, "ftlc-llvm", "bash", "-s"],
   {encoding: "utf8", maxBuffer: 1 << 29, input: hasBoundsFlag ? script.join("\n") : script.join("\n").replaceAll("--strict-bounds=runtime", "")});
 if (r.status !== 0) console.error(r.stderr.slice(0, 2000));
 const results = new Map<number, {rc: number; lines: string[]}>();
@@ -144,7 +162,7 @@ for (const p of (r.stdout ?? "").split(/^@@/m).slice(1)) {
 }
 
 const tot = new Map<string, {units: number; exact: number; caught: number; missed: number; extra: number; crashed: number}>();
-const rows: string[] = [];
+const rows: string[] = [], said: string[] = [];
 units.forEach((u, i) => {
   const res = results.get(i) ?? {rc: 99, lines: []};
   const file = (u.part || u.test).split("/").pop()!;
@@ -161,23 +179,27 @@ units.forEach((u, i) => {
     } catch {}
   }
   const c = [...u.expected].filter(x => got.has(x)).length, m = u.expected.size - c;
-  const e = [...got].filter(x => !u.expected.has(x)).length;
+  const wrong = (x: string) => !u.expected.has(x) && !u.allowed.has(x);
+  const e = [...got].filter(wrong).length;
   const t = tot.get(u.suite) ?? tot.set(u.suite, {units: 0, exact: 0, caught: 0, missed: 0, extra: 0, crashed: 0}).get(u.suite)!;
   t.units++; t.caught += c; t.missed += m; t.extra += e;
   if (res.rc > 1) t.crashed++;
   if (!m && !e && res.rc <= 1) t.exact++;
+  for (const [at, x] of msgs) said.push(`${wrong(at) ? "extra" : "expected"}\t${u.id}\t${at}: ${x}`);
+  for (const x of u.expected) said.push(`${got.has(x) ? "caughtline" : "missed"}\t${u.id}\t${x}: ${u.why.get(x) ?? ""}`);
   rows.push(`${u.id}\t${res.rc}\t${c}\t${m}\t${e}`);
   if (misses && (m || e)) {
     console.log(`== ${u.id} missed ${m} extra ${e}`);
     for (const x of [...u.expected].filter(x => !got.has(x))) console.log(`  M${x}: ${u.text(x)}`);
-    for (const [at, x] of msgs.filter(x => !u.expected.has(x[0]))) console.log(`  E${at}: ${x} | ${u.text(at)}`);
+    for (const [at, x] of msgs.filter(x => wrong(x[0]))) console.log(`  E${at}: ${x} | ${u.text(at)}`);
   }
   if (show && u.id.includes(show)) {
     console.log(`${u.id}: rc ${res.rc}; missed lines ${[...u.expected].filter(x => !got.has(x)).join(" ")}`);
-    console.log("extra:\n  " + msgs.filter(x => !u.expected.has(x[0])).map(x => x.join(": ")).slice(0, 40).join("\n  "));
+    console.log("extra:\n  " + msgs.filter(x => wrong(x[0])).map(x => x.join(": ")).slice(0, 40).join("\n  "));
   }
 });
 writeFileSync(join(top, "build/strict-suite.tsv"), "unit\trc\tcaught\tmissed\textra\n" + rows.join("\n") + "\n");
+writeFileSync(join(top, "build/strict-messages.tsv"), said.join("\n") + "\n");
 console.log("suite     units  exact  refused lines caught  wrongly refused  crashes");
 const sum = {units: 0, exact: 0, caught: 0, missed: 0, extra: 0, crashed: 0};
 for (const [k, t] of tot) {

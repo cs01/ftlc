@@ -97,8 +97,12 @@ class Cache {
 public:
     std::shared_ptr<const std::string> get(const std::string &key) {
         if (known_.contains(key)) {
-            ++hits_;
-            return known_.at(key);
+            // An element that is a pointer may be empty as far as anything shows.
+            std::shared_ptr<const std::string> found = known_.at(key);
+            if (found) {
+                ++hits_;
+                return found;
+            }
         }
         auto made = std::make_shared<const std::string>("<" + key + ">");
         known_[key] = made;
@@ -112,7 +116,7 @@ private:
 };
 
 bool all_different(std::span<const std::string> names) {
-    std::unordered_set<std::string_view> seen;
+    std::unordered_set<std::string> seen;
     for (const std::string &n : names)
         if (!seen.insert(n).second) return false;
     return true;

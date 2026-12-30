@@ -387,6 +387,7 @@ Expr* Parser::require_owning_member(Expr* obj, StringView name, Vec<Expr*>& args
 
 Expr* Parser::owning_member_call(Expr* obj, u32 sym, Vec<Expr*>& args, SrcLoc loc, Func* selected) {
     StringView name = interner().name(sym);
+    if (strict_cxx) [[unlikely]] strict_cxx_owner_call(obj, name, args, loc);
     if (name == "operator[]") {
         if (args.size() != 1) return soft_error(loc, "operator[] takes one argument");
         return index(obj, args[0], loc);

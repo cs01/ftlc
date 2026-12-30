@@ -130,6 +130,7 @@ bool strict_safe = false;
 bool strict_cxx = false;
 bool strict_apinotes = false;
 bool strict_bounds_runtime = false;
+bool strict_bounds_proven = false;
 bool strict_dump = false;
 bool strict_ownership = true;
 bool strict_bounds_off = false;

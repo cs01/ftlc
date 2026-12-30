@@ -955,6 +955,7 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
             && none_of(a->sd->methods, conversion_fn))
             return lib_call(HookId::lib_range_assign, {v, list->args()[0], list->args()[1]}, list->loc);
     }
+    if (strict_cxx) [[unlikely]] strict_cxx_list(et, list, list->loc);
     bool plain_et = trivial_copy_type(et) && !elem_needs_dtor(et);
     if (reassign && cxx() && !in_runtime()
         && (et->is_owning()
@@ -2258,6 +2259,7 @@ Expr* Parser::printf_call(Vec<Expr*>& args, SrcLoc loc, usize fmt_at, bool to_fi
     bool sink = fmt_at > 0;
     if (args.empty()) fatal(loc, "printf requires a format");
     if (strict_rules && !sink) strict_format(args, 0, 1, false, loc);
+    if (strict_cxx && !sink) [[unlikely]] strict_cxx_format(args, 0, loc);
     if (!sink && warn_on(Warn::Format) && !in_runtime() && !in_template_code()) {
         warn_format_security(args, 0, 1, loc);
         check_format(args, 0, 1, false);
@@ -3234,12 +3236,14 @@ Expr* Parser::finish_hooked_call(u32 sym, Vec<Expr*>& a, bool qualified, bool ad
                 && !t->is_class();
         if (own_beats_hook(sym, a, lib)) return nullptr;
     }
+    if (strict_cxx && swap && !a.empty()) [[unlikely]] strict_cxx_hooked(true, a, loc);
     if (swap) return swap_expand(a, false, qualified, loc);
     if (invoke && !a.empty() && in_runtime()) return invoke_expand(a, loc);
     if (!(adl && adl_adds_own(sym, a))) {
         if (sort && a.size() >= 2 && a.size() <= (is_hook(sym, HookId::lib_reverse) ? 2u : 3u)
             && same_type(Types::unqual(rvalue(a[0])->ty), Types::unqual(rvalue(a[1])->ty)))
             return algorithm_call(interner().name(sym), a, loc);
+        if (strict_cxx && invoke) [[unlikely]] strict_cxx_hooked(false, a, loc);
         if (invoke && !a.empty()) return invoke_expand(a, loc);
         if (Expr* x = to_str && a.size() == 1 ? rvalue(a[0]) : nullptr;
             x && (x->ty->is_arith() || x->ty->is_enum || is_sf(x->ty)) && !scoped_enum(Types::unqual(x->ty))

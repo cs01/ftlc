@@ -4,8 +4,8 @@
 #include <vector>
 
 struct N { int v = 0; std::unique_ptr<int> l = std::make_unique<int>(1); };
-void r1(N n) { auto x = std::move(n.l); } // accepted, refused by Safe C++
-void r2() { N n; auto x = std::move(n.l); } // accepted, refused by Safe C++
+void r1(N n) { auto x = std::move(n.l); } // refused
+void r2() { N n; auto x = std::move(n.l); } // refused
 void r3() { N n; N m = std::move(n); } // accepted
 int r4() { N n; N m = std::move(n); return n.v; } // refused
 int r5(std::vector<N> &v) { N n; v.push_back(std::move(n)); return n.v; } // refused
@@ -19,12 +19,12 @@ void r12(std::vector<N> &v) { N n; v[0] = std::move(n); } // accepted
 void r13(std::vector<N> &v, std::vector<N> &w) { v.push_back(std::move(w[0])); } // refused
 struct W { N n; };
 void r14(std::vector<N> &v, W &w) { v.push_back(std::move(w.n)); } // refused
-void r15(std::vector<N> &v) { W w; v.push_back(std::move(w.n)); } // accepted, refused by Safe C++
+void r15(std::vector<N> &v) { W w; v.push_back(std::move(w.n)); } // refused
 int r16(std::vector<N> &v) { W w; v.push_back(std::move(w.n)); return *w.n.l; } // refused
 int r17(N n) { N m = std::move(n); return *n.l + *m.l; } // refused
 int r18(bool b) { N n; if (b) { N m = std::move(n); } return *n.l; } // refused
 int r19() { N n; for (int i = 0; i < 2; ++i) { N m = std::move(n); } return 0; } // refused
-int r20() { N n; N m = std::move(n); n = N{}; return *n.l + *m.l; } // refused, stricter than Safe C++
+int r20() { N n; N m = std::move(n); n = N{}; return *n.l + *m.l; } // accepted
 struct Z { N n; N take() { return std::move(n); } }; // refused
 struct Z2 { N n; N take() { N m = std::move(n); return m; } }; // refused
 void r21(const N &a) { N n; auto f = [&] { N m = std::move(n); }; f(); f(); } // refused, stricter than Safe C++

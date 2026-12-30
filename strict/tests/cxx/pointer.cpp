@@ -117,12 +117,20 @@ int good_unique_checked(std::unique_ptr<int> p) { // accepted
     if (!p) return 0;
     return *p;
 }
+int unique_vector() {
+    std::vector<std::unique_ptr<Node>> v;
+    v.push_back(std::make_unique<Node>());
+    int t = 0;
+    for (const auto &p : v) t += p->value; // refused, stricter than Safe C++: nothing shows an element is not empty
+    return t;
+}
 int good_unique_vector() { // accepted
     std::vector<std::unique_ptr<Node>> v;
     v.push_back(std::make_unique<Node>());
     int t = 0;
-    for (const auto &p : v) t += p->value;
-    return t + v[0]->value;
+    for (const auto &p : v)
+        if (p) t += p->value;
+    return t;
 }
 int good_shared() { // accepted
     auto p = std::make_shared<const Node>();

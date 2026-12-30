@@ -3,7 +3,6 @@
 #include <bitset>
 #include <cstdio>
 #include <deque>
-#include <forward_list>
 #include <list>
 #include <memory_resource>
 #include <queue>
@@ -14,7 +13,6 @@
 int read_past(int n) {
     std::deque<int> d;
     std::list<int> l;
-    std::forward_list<int> fl;
     std::queue<int> q;
     std::stack<int> s;
     std::priority_queue<int> p;
@@ -26,13 +24,14 @@ int read_past(int n) {
     std::vector<int> v;
     std::string st;
     std::string_view sv;
+    std::wstring_view wv;
     switch (n) {
         case 1: return d[n];
         case 2: return d.front();
         case 3: return d.back();
         case 4: return l.front();
         case 5: return l.back();
-        case 6: return fl.front();
+        case 6: return pv.front();
         case 7: return q.front();
         case 8: return q.back();
         case 9: return s.top();
@@ -51,11 +50,15 @@ int read_past(int n) {
         case 22: return st.back();
         case 23: return sv[n];
         case 24: return sv.front();
+        case 25: return sv.remove_prefix(n), 1;
+        case 26: return sv.remove_suffix(n), 1;
+        case 27: return wv.remove_prefix(n), 1;
+        case 28: return wv.remove_suffix(n), 1;
         default: return 0;
     }
 }
 int main(int argc, char **) {
-    if (argc > 25) return 9;
+    if (argc > 29) return 9;
     std::printf("read %d\n", read_past(argc - 1) * 0);
     return 0;
 }

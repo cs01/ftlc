@@ -1,0 +1,343 @@
+// MIT License, see LICENSE
+// --strict on C++ input: rules on a class as a whole (its fields, its bases,
+// and the classes that guard themselves with a mutex).
+
+#include "front/parser_impl.h"
+#include "front/strict_cxx_facts.h"
+
+namespace Ftl {
+
+struct CxxClassRules {
+    Parser& p;
+    CxxTypes& ty;
+    UnorderedSet<u64>& told;
+
+    void say(SrcLoc at, const String& text) {
+        if (cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && !diag_line_in_system_header(at.line) && told.insert(CxxUnit::key(at)).second) error(at, "{}", text);
+    }
+    // The class's own members, not those of a class or function inside it.
+    template <typename F> void each_token(const StructDef* sd, const F& f) {
+        const auto& t = p.toks_;
+        usize i = sd->body_begin;
+        if (t[i - 1].kind != Tok::LBrace) {
+            while (i < sd->body_end && t[i].kind != Tok::LBrace) ++i;
+            ++i;
+        }
+        for (; i < sd->body_end; ++i) {
+            if (t[i].kind == Tok::LBrace || t[i].kind == Tok::LParen || t[i].kind == Tok::LBrack) {
+                i = p.closer(i);
+                continue;
+            }
+            f(i);
+        }
+    }
+    SrcLoc field_at(const StructDef* sd, u32 name) {
+        SrcLoc r = p.toks_[sd->def_pos].loc();
+        bool found = false, value = false;
+        each_token(sd, [&](usize i) {
+            const auto& t = p.toks_;
+            if (t[i].kind == Tok::Semi || t[i].kind == Tok::Comma) value = false;
+            if (t[i].kind == Tok::Assign) value = true;
+            if (found || value || t[i].kind != Tok::Ident || t[i].sym != name || t[i - 1].kind == Tok::ColonColon) return;
+            switch (t[i + 1].kind) {
+                case Tok::Semi: case Tok::Comma: case Tok::Assign: case Tok::LBrace: case Tok::LBrack: case Tok::Colon: r = t[i].loc(), found = true; break;
+                // What an attribute written after the name became.
+                default: if (cxx_unit.names.contains(CxxUnit::key(t[i].loc())) && t[i + 1].kind != Tok::LParen && t[i + 1].kind != Tok::ColonColon && t[i + 1].kind != Tok::Lt && t[i + 1].kind != Tok::Ident) r = t[i].loc(), found = true;
+            }
+        });
+        return r;
+    }
+    static bool raw_pointer(const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func; }
+    // A view or iterator, held by value.
+    bool view(const Type* t) {
+        const CxxClass* k = t->kind == TypeKind::Ref ? nullptr : ty.cls(t);
+        return k && !k->closure && k->borrows && (k->view || (!k->std && ty.view_class(CxxTypes::bare(t)->sd)));
+    }
+    static bool mutex(CxxTypes& ty, const Type* t) {
+        const CxxClass* k = t->kind == TypeKind::Ref ? nullptr : ty.cls(t);
+        return k && k->name == "std::mutex";
+    }
+    static bool monitor(CxxTypes& ty, const StructDef* sd) {
+        if (!sd || sd->is_closure) return false;
+        const CxxClass& k = ty.cls(sd);
+        if (k.std || k.unsafe || ty.built_in(sd) || (sd->def_pos && diag_line_in_system_header(ty.p.toks_[sd->def_pos].line))) return false;
+        return std::ranges::any_of(sd->fields, [&](const Field& f) { return mutex(ty, f.ty); });
+    }
+    // The first library class in t that is not on the list.
+    String unlisted(const Type* t, int depth = 0) {
+        t = CxxTypes::pointee(t);
+        while (t->kind == TypeKind::Array || t->kind == TypeKind::Ptr) t = CxxTypes::bare(t->base);
+        const CxxClass* k = ty.cls(t);
+        if (!k || !k->std || depth > 12) return {};
+        const String last = k->name.substr(k->name.rfind(':') + 1);
+        if (last == "reference_wrapper" || (!k->view && !k->closure && !cxx_reserved(last) && !cxx_lib_type_listed(last))) return k->name;
+        String r;
+        CxxTypes::each_bound(t->sd, [&](const Type* a) { if (r.empty()) r = unlisted(a, depth + 1); });
+        return r;
+    }
+    void fields(const StructDef* sd, const CxxClass& k, bool viewing) {
+        const String cls = "'" + String(interner().name(sd->name)) + "'";
+        if (k.facts && k.facts->owner && !k.unsafe && !sd->polymorphic && sd->nonpub.empty() && std::ranges::none_of(sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit; }))
+            say(ty.p.toks_[sd->def_pos].loc(), "braces could set what the owner class " + cls + " holds from outside it: give it a constructor");
+        for (const Field& x : sd->fields) {
+            if (!x.name || interner().name(x.name).starts_with("__")) continue;
+            const SrcLoc at = field_at(sd, x.name);
+            const String n = "'" + String(interner().name(x.name)) + "'";
+            const Type* t = CxxTypes::bare(x.ty);
+            const bool borrows = ty.borrows(t);
+            // An __unsafe class may have fields a checked one may not.
+            if (k.unsafe && (borrows || !unlisted(t).empty())) continue;
+            if (!x.init && !x.init_pos && ty.starts_unset(t))
+                say(at, "field " + n + " has no value until something sets it: give it one here, as in 'int n = 0;'");
+            if (k.unsafe) continue;
+            if (ty.holds_pmr(t)) say(at, "nothing says which memory resource the containers inside " + n + " are on: use a std::pmr container for it too");
+            if (const String bad = unlisted(t); !bad.empty()) say(at, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+            if (viewing) {
+                if (t->kind == TypeKind::Ref && ty.borrows(t->base)) say(at, "this refers to a view, which may be a temporary: hold the view itself");
+                else if (t->kind == TypeKind::Array) say(at, "a class that holds a view holds views and plain values only: move this array into a class of its own");
+                else if (t->is_struct() && !view(t)) say(at, "a class that holds a view holds views and plain values only, because a copy of it would still point into the old one: move " + n + " into a class of its own");
+                continue;
+            }
+            if (borrows && !(k.owner && raw_pointer(t)) && !(k.facts && k.facts->field_lifetime.contains(x.name)))
+                say(at, "nothing follows what " + n + " points to once it is stored in an object: hold the value, a reference or view of its own, or an index");
+        }
+    }
+    void view_members(const StructDef* sd) {
+        auto plain = [&](SrcLoc at, StringView what) { say(at, "a class that holds a view is copied and dropped without its code being followed, and this has " + String(what) + ": leave it to the compiler"); };
+        for (const Func* m : sd->methods) {
+            if (m->implicit || m->defaulted) continue;
+            const Type* last = m->ty->params.size() == usize(m->hidden) + 1 ? m->ty->params.back() : nullptr;
+            if (m->method == S_dtor) plain(m->loc, "a destructor");
+            else if (m->is_ctor && last && last->kind == TypeKind::Ref && !last->copy_in && CxxTypes::pointee(last)->is_struct() && CxxTypes::pointee(last)->sd == sd) plain(m->loc, "a copy or move constructor");
+            else if (interner().name(m->method) == "operator=") plain(m->loc, "an assignment operator");
+            else if (m->is_virtual) plain(m->loc, "a virtual method");
+        }
+        if (!sd->bases.empty()) plain(p.toks_[sd->def_pos].loc(), "a base class");
+    }
+    static bool has_method(const StructDef* sd, u32 name, int depth = 0) {
+        return std::ranges::any_of(sd->methods, [&](const Func* m) { return m->method == name && !m->is_static && !m->is_ctor; })
+            || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_method(b.ty->sd, name, depth + 1); }));
+    }
+    // What a member's initializer, at tokens b to e, uses of the object: the members are built in the order they are declared.
+    void unbuilt(const StructDef* sd, usize own, usize b, usize e, const UnorderedSet<u32>& hidden) {
+        const auto& t = p.toks_;
+        for (usize k = b; k < e; ++k) {
+            if (t[k].kind != Tok::Ident) continue;
+            const bool mine = k > b + 1 && t[k - 1].kind == Tok::Arrow && t[k - 2].kind == Tok::Ident && t[k - 2].sym == S_this;
+            if (!mine && (hidden.contains(t[k].sym) || t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow || t[k - 1].kind == Tok::ColonColon || t[k + 1].kind == Tok::ColonColon)) continue;
+            if (t[k + 1].kind == Tok::LParen && has_method(sd, t[k].sym)) return say(t[k].loc(), "the members after this one are not built yet, and this method could read them: call it in the constructor's body");
+            for (usize i = own; i < sd->fields.size(); ++i)
+                if (sd->fields[i].name == t[k].sym) return say(t[k].loc(), "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter, or declare it first");
+        }
+    }
+    // A constructor's initializers are not kept in the tree by name, so they are read as written.
+    void constructors(const StructDef* sd) {
+        const auto& t = p.toks_;
+        for (const Func* m : sd->methods) {
+            if (!m->is_ctor || m->implicit || m->defaulted) continue;
+            usize i = cxx_token(t, p.user_start_, m->loc);
+            // The place is the name, or what follows the parameters.
+            while (i && i < t.size() && t[i].kind != Tok::LParen && t[i].kind != Tok::Semi && t[i].kind != Tok::Colon && t[i].kind != Tok::LBrace) i += t[i].kind == Tok::ColonColon ? 2 : 1;
+            if (!i || i >= t.size() || t[i].kind == Tok::Semi) continue;
+            if (t[i].kind == Tok::LParen) i = p.closer(i) + 1;
+            while (i < t.size() && t[i].kind != Tok::Colon && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi && t[i].kind != Tok::Assign) i = t[i].kind == Tok::LParen ? p.closer(i) + 1 : i + 1;
+            if (i >= t.size() || t[i].kind == Tok::Semi || t[i].kind == Tok::Assign) continue;
+            UnorderedSet<u32> set;
+            if (t[i].kind == Tok::Colon)
+                for (++i; i < t.size();) {
+                    u32 last = 0;
+                    int angles = 0;
+                    for (; i < t.size() && (angles > 0 || (t[i].kind != Tok::LParen && t[i].kind != Tok::LBrace)); ++i) {
+                        if (t[i].kind == Tok::Lt) ++angles;
+                        else if (t[i].kind == Tok::Gt) --angles;
+                        else if (t[i].kind == Tok::Shr) angles -= 2;
+                        else if (t[i].kind == Tok::Ident && !angles) last = t[i].sym;
+                    }
+                    if (i >= t.size()) break;
+                    set.insert(last);
+                    usize own = 0;
+                    while (own < sd->fields.size() && sd->fields[own].name != last) ++own;
+                    if (own < sd->fields.size()) {
+                        UnorderedSet<u32> params;
+                        for (const Var* v : m->params)
+                            if (v) params.insert(v->name);
+                        unbuilt(sd, own, i + 1, p.closer(i), params);
+                    }
+                    i = p.closer(i) + 1;
+                    while (i < t.size() && t[i].kind == Tok::Ellipsis) ++i;
+                    if (i >= t.size() || t[i].kind != Tok::Comma) break;
+                    ++i;
+                }
+            if (set.contains(sd->name)) continue; // another constructor does the work
+            for (const Field& x : sd->fields)
+                if (x.name && CxxTypes::bare(x.ty)->is_scalar() && !x.init && !x.init_pos && !set.contains(x.name) && !cxx_unit.in_unsafe(field_at(sd, x.name))) {
+                    say(m->loc, "this constructor leaves '" + String(interner().name(x.name)) + "' unset: give the field a default, or set it in the initializer list");
+                    break;
+                }
+        }
+    }
+    void guarded(const StructDef* sd) {
+        const SrcLoc me = p.toks_[sd->def_pos].loc();
+        int mutexes = 0;
+        for (const Field& x : sd->fields) {
+            mutexes += mutex(ty, x.ty);
+            const auto hidden = std::ranges::find_if(sd->nonpub, [&](auto& n) { return n.first == x.name; });
+            if (hidden == sd->nonpub.end() || hidden->second != 2) say(field_at(sd, x.name), "'" + String(interner().name(x.name)) + "' is guarded by this class's mutex, and code outside could reach it without the lock: make it private");
+        }
+        if (mutexes > 1) say(me, "two mutexes in one class can be locked in either order, and then neither thread goes on: use one, or split the class");
+        if (!sd->bases.empty()) say(me, "a base class could reach what the mutex guards without the lock: hold it as a member");
+        bool friends = false, nested = false;
+        SrcLoc inner = me;
+        each_token(sd, [&](usize i) {
+            const auto& t = p.toks_;
+            friends |= t[i].kind == Tok::Ident && interner().name(t[i].sym) == "friend";
+            if ((t[i].kind == Tok::KwStruct || t[i].kind == Tok::KwClass) && t[i + 1].kind == Tok::Ident && (t[i + 2].kind == Tok::LBrace || t[i + 2].kind == Tok::Colon || t[i + 2].kind == Tok::Semi)) nested = true, inner = t[i + 1].loc();
+        });
+        if (friends) say(me, "a friend could reach what the mutex guards without the lock: use a method");
+        if (nested) say(inner, "a class inside this one could reach what the mutex guards without the lock: declare it outside");
+        for (const Func* m : sd->methods)
+            if (!m->implicit && !m->defaulted && m->is_static) say(m->loc, "a static method could reach what the mutex guards of any object without its lock: make it a function outside the class");
+    }
+    // Whether a compiler can build a global of this type at compile time from what is written after its name, at p.toks_[at].
+    static bool ready_made(const Parser& p, CxxTypes& ty, const Type* t, usize at, const UnorderedSet<const Var*>& built) {
+        bool any = false;
+        for (++at; p.toks_[at].kind != Tok::Semi; ++at)
+            switch (p.toks_[at].kind) {
+                case Tok::Assign: case Tok::LBrack: case Tok::RBrack: case Tok::LBrace: case Tok::RBrace: case Tok::LParen: case Tok::RParen: case Tok::Comma: case Tok::Minus: break;
+                case Tok::StrLit:
+                    // What fits inside the string object itself.
+                    if (p.lx_.strings[p.toks_[at].str].size() > 22) return false;
+                    any = true;
+                    break;
+                case Tok::IntLit: case Tok::FloatLit: case Tok::CharLit: case Tok::KwNullptr: any = true; break;
+                case Tok::Ident:
+                    any = true;
+                    if (interner().name(p.toks_[at].sym) == "nullptr" || interner().name(p.toks_[at].sym) == "true" || interner().name(p.toks_[at].sym) == "false") break;
+                    if (std::ranges::none_of(p.prog_.globals, [&](const Var* v) { return v && v->name == p.toks_[at].sym && v->ty->kind != TypeKind::Ref && !built.contains(v) && (v->is_const || (v->cv & Var::obj_const) || CxxTypes::is_const(v->ty) || (v->ty->kind == TypeKind::Array && CxxTypes::is_const(v->ty->base))); })) return false;
+                    break;
+                default: return false;
+            }
+        std::function<bool(const Type*, int)> fits = [&](const Type* x, int depth) {
+            x = CxxTypes::bare(x);
+            while (x->kind == TypeKind::Array) x = CxxTypes::bare(x->base);
+            const CxxClass* k = ty.cls(x);
+            if (!k) return x->is_scalar();
+            if (depth > 6) return false;
+            if (k->name == "std::array") return fits(CxxTypes::element_of(x), depth + 1);
+            if (k->std) return !any || k->name == "std::basic_string";
+            return std::ranges::none_of(x->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; }) && std::ranges::all_of(x->sd->fields, [&](const Field& f) { return fits(f.ty, depth + 1); });
+        };
+        return fits(t, 0);
+    }
+    void check(const StructDef* sd) {
+        const CxxClass& k = ty.cls(sd);
+        const SrcLoc at = p.toks_[sd->def_pos].loc();
+        if (k.std || sd->is_closure || sd->is_union || !sd->def_pos || sd->def_pos < p.user_start_ || diag_line_in_system_header(at.line) || cxx_unit.in_unsafe(at)) return;
+        const bool viewing = !k.unsafe && ty.view_class(sd);
+        fields(sd, k, viewing);
+        constructors(sd);
+        for (usize i = 0; i < sd->fields.size(); ++i)
+            if (usize b = sd->fields[i].init_pos) {
+                const auto& t = p.toks_;
+                usize e = b;
+                while (e < t.size() && t[e].kind != Tok::Semi && t[e].kind != Tok::Comma) e = t[e].kind == Tok::LParen || t[e].kind == Tok::LBrace ? p.closer(e) + 1 : e + 1;
+                unbuilt(sd, i, b, e, {});
+            }
+        if (viewing) view_members(sd);
+        if (monitor(ty, sd)) guarded(sd);
+        for (const BaseSpec& b : sd->bases) {
+            if (b.ty && b.ty->sd && monitor(ty, b.ty->sd)) say(at, "a class derived from one with a mutex could reach what the mutex guards without the lock: hold it as a member");
+            if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->std && q->name.ends_with("_resource")) say(at, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
+            if (const String bad = b.ty && !k.unsafe ? unlisted(b.ty) : String(); !bad.empty()) say(at, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+        }
+    }
+
+    // ---- Methods of a class with a mutex
+
+    // 'std::lock_guard g(mu_);' first: more arguments could leave the mutex unlocked.
+    bool locks_first(const Func* f, const Stmt* body) {
+        const Stmt* s = body;
+        while (s && s->kind == StmtKind::Block) s = s->list().empty() ? nullptr : s->list()[0];
+        if (!s || s->kind != StmtKind::Decl || !s->var) return false;
+        const CxxClass* k = ty.cls(s->var->ty);
+        if (!k || !cxx_one_of(k->name, {"std::scoped_lock", "std::lock_guard", "std::unique_lock"})) return false;
+        const auto& t = p.toks_;
+        usize i = cxx_token(t, p.user_start_, s->var->loc);
+        if (!i || i + 4 >= t.size()) return false;
+        if (t[i].kind == Tok::Ident && t[i].sym != s->var->name) ++i;
+        if (t[++i].kind != Tok::LParen && t[i].kind != Tok::LBrace) return false;
+        const usize end = p.closer(i);
+        if (t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_this && t[i + 2].kind == Tok::Arrow) i += 2;
+        return i + 2 == end && t[i + 1].kind == Tok::Ident && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i + 1].sym && mutex(ty, x.ty); });
+    }
+    // Waiting lets other threads in, which may change what was read before it.
+    void waits_first(const Func* f, const Stmt* body) {
+        const auto& t = p.toks_;
+        usize i = cxx_token(t, p.user_start_, f->loc);
+        while (i && i < t.size() && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi) i = t[i].kind == Tok::LParen ? p.closer(i) + 1 : i + 1;
+        if (!i || i >= t.size() || t[i].kind != Tok::LBrace) return;
+        const usize end = p.closer(i);
+        int before = 0;
+        for (++i; i < end; ++i) {
+            before += t[i].kind == Tok::Semi;
+            if (before > 1 && t[i].kind == Tok::Ident && (t[i - 1].kind == Tok::Dot || t[i - 1].kind == Tok::Arrow) && t[i - 2].kind == Tok::Ident && cxx_one_of(interner().name(t[i].sym), {"wait", "wait_for", "wait_until"})
+                && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i - 2].sym && ty.cls(x.ty) && ty.cls(x.ty)->name.starts_with("std::condition_variable"); }))
+                return say(t[i].loc(), "waiting lets other threads change the object, and what this method read before is out of date: wait right after taking the lock");
+        }
+        (void)body;
+    }
+    static const Expr* bare_expr(const Expr* e) {
+        while (e && (e->kind == ExprKind::Cast || e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref) && e->a) e = e->a;
+        return e;
+    }
+    void method(const Func* f, const Stmt* body) {
+        if (!f->cls || !f->cls->sd) return;
+        const StructDef* sd = f->cls->sd;
+        if (!monitor(ty, sd) || cxx_unit.in_unsafe(p.toks_[sd->def_pos].loc())) return;
+        const CxxFnFacts* facts = cxx_unit.fn(f->loc);
+        const bool instance = !f->is_static && !f->is_ctor && f->method != S_dtor;
+        const Type* r = ty.callee(f).sret > 0 ? f->ty->params[0]->base : f->ty->base;
+        if (instance && r->kind != TypeKind::Void && (ty.borrows(r) || !ty.sendable(r))) say(f->loc, "what this returns is used after the lock is let go, by any thread: return a value");
+        for (usize i = f->hidden; i < f->ty->params.size(); ++i)
+            if (const Type* t = f->ty->params[i]; ty.cls(CxxTypes::pointee(t)) && (!ty.sendable(t) || CxxTypes::pointee(t)->sd == sd))
+                say(ty.param_loc(f, facts, i - f->hidden), "this could reach what another thread changes, without its lock: pass a value");
+        if (!instance) return;
+        const bool locked = locks_first(f, body);
+        waits_first(f, body);
+        const Var* self = f->hidden ? f->params[usize(f->hidden) - 1] : nullptr;
+        bool names = false;
+        std::function<void(const Stmt*)> in_stmt;
+        std::function<void(const Expr*)> in = [&](const Expr* e) {
+            if (!e) return;
+            if (e->kind == ExprKind::Var && e->var == self) names = true;
+            if (e->kind == ExprKind::Call && e->fn && e->fn->cls && !e->fn->is_static && !e->args().empty()) {
+                const usize at = usize(max(ty.callee(e->fn).sret, 0));
+                const Expr* o = at < e->args().size() ? bare_expr(e->args()[at]) : nullptr;
+                if (o && o->kind == ExprKind::Var && o->var == self && e->fn->cls->sd == sd) {
+                    if (locked) say(e->loc, "this method locks the mutex this one already holds, and waits for ever: move the shared work into a function outside the class");
+                    for (usize i = 0; i < e->args().size(); ++i)
+                        if (i != at) in(e->args()[i]);
+                    return;
+                }
+            }
+            in(e->a), in(e->b), in(e->third());
+            for (const Expr* x : e->args()) in(x);
+            if (e->body_stmt()) in_stmt(e->body_stmt());
+        };
+        in_stmt = [&](const Stmt* s) {
+            if (!s) return;
+            in(s->expr), in(s->step_expr()), in_stmt(s->init), in_stmt(s->body), in_stmt(s->else_stmt());
+            for (const Stmt* x : s->list()) in_stmt(x);
+        };
+        in_stmt(body);
+        if (!locked && names) say(f->loc, "another thread may be in this object: make 'std::lock_guard lock(mu_);' the first statement");
+    }
+};
+
+void Parser::strict_cxx_classes() {
+    CxxTypes ty{*this, {}, {}};
+    UnorderedSet<u64> told;
+    for (const StructDef* sd : strict_cxx_made_) CxxClassRules{*this, ty, told}.check(sd);
+}
+
+}

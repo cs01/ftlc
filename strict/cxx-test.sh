@@ -2,6 +2,7 @@
 # Checks the C++ rules on programs that use the built-in standard library
 # (strict/tests/cxx/*.cpp): a line whose comment says 'refused' must get an
 # error, and no other line may. 'accepted' marks correct code, for the count.
+# A first line '// -std=c++23' names another version than C++20.
 # Usage: strict/cxx-test.sh        (after strict/build.sh)
 set -u
 top=$(cd "$(dirname "$0")/.." && pwd)
@@ -9,10 +10,11 @@ podman run --rm --network none -v "$top:/w" -w /w -e FTLC_NOCACHE=1 ftlc-llvm ba
 bad=0 lines=0 good=0
 for f in strict/tests/cxx/*.cpp; do
   want=$(grep -n "// refused" "$f" | cut -d: -f1 | sort)
-  out=$(build/ftlc -std=c++20 -ferror-limit=0 --strict -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1)
+  std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$f") std=${std:--std=c++20}
+  out=$(build/ftlc $std -ferror-limit=0 --strict -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1)
   rc=$?
-  # An ordinary mistake in a case would pass for a refusal.
-  build/ftlc -std=c++20 -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" >/dev/null 2>&1 || { echo "$f: does not compile without --strict"; bad=1; }
+  # An ordinary mistake in a case would pass for a refusal; a file about such mistakes says so at its top.
+  head -3 "$f" | grep -q "^// not valid C++" || build/ftlc $std -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" >/dev/null 2>&1 || { echo "$f: does not compile without --strict"; bad=1; }
   # A crash would otherwise look like a file with nothing to refuse.
   [ $rc -le 1 ] || { echo "$f: the compiler died with $rc"; bad=1; }
   got=$(echo "$out" | grep -o "^[^ ]*$(basename "$f"):[0-9]*:[0-9]*: error" | sed "s/.*\.cpp:\([0-9]*\):.*/\1/" | sort -u)

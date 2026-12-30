@@ -9,7 +9,17 @@
     friend struct CxxTypes;
     friend struct CxxFlow;
     friend struct CxxRules;
+    friend struct CxxClassRules;
+    Vec<const StructDef*> strict_cxx_made_; // the unit's own classes, as they are finished
+    void strict_cxx_classes();
+    void strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc);
     void strict_cxx_globals();
+    void strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<Expr*>& args, SrcLoc loc);
+    void strict_cxx_list(const Type* element, const Expr* list, SrcLoc loc);
+    void strict_cxx_aggregate(const Expr* obj, SrcLoc loc);
+    void strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc);
+    void strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc);
+    void strict_cxx_format(const Vec<Expr*>& args, usize fmt, SrcLoc loc);
     void strict_cxx_moved(const Expr* v);
     void strict_cxx_address(const Expr* e, usize amp);
     void strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc);

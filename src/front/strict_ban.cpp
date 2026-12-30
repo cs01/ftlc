@@ -63,6 +63,10 @@ static bool unsafe_at(const Vec<LexResult::StrictRec>& recs, usize at) {
 // back over the statement it is in, then over each statement around that one.
 // inside: tokens[at - 1] belongs to that code, so a '}' there does not end the statement before it.
 static bool covered_by_unsafe(const Vec<Token>& t, const Vec<LexResult::StrictRec>& recs, usize from, usize at, bool inside) {
+    // Nothing before the first __unsafe can be inside one, and this runs for every cast and call of a long file.
+    const auto first_unsafe = std::ranges::find_if(recs, [](const LexResult::StrictRec& r) { return Ann(r.kind) == Ann::Unsafe; });
+    if (first_unsafe == recs.end()) return false;
+    const usize lowest = max(from, usize(first_unsafe->at));
     bool here = true; // still in the statement (or an enclosing one), not in one before it
     usize k = at;
     if (inside && k > from && t[k - 1].kind == Tok::Semi) --k;
@@ -75,7 +79,7 @@ static bool covered_by_unsafe(const Vec<Token>& t, const Vec<LexResult::StrictRe
         return k;
     };
     bool first = inside;
-    while (k > from) {
+    while (k > lowest) {
         --k;
         Tok kd = t[k].kind;
         if (closes(kd)) {

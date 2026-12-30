@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#include "front/strict_cxx_facts.h"
 
 namespace Ftl {
 namespace {
@@ -327,6 +328,7 @@ Expr* Parser::assign_expr(Expr* l, Expr* r, SrcLoc loc) {
     if (l->ty->is_struct() && cxx())
         if (Expr* t = assign_through_refs(l, r)) return t;
     if (strict_rules) [[unlikely]] strict_kept_address(l, r, loc);
+    if (strict_cxx && !l->ty->is_scalar()) [[unlikely]] strict_cxx_owner_call(l, "=", {r}, loc);
     Expr* e = assign(l, r, l->ty->is_struct());
     if (implicit_check && soft_depth == 0 && !(fn_ && fn_->inst_of)) check_implicit_assign(l, r, loc);
     return at_operator(e, ExprKind::Assign, loc);
@@ -1773,6 +1775,7 @@ Expr* Parser::unary_full() {
                 }
                 Expr* operand = unary();
                 strict_.last_cast = written;
+                if (strict_cxx) [[unlikely]] strict_cxx_cast(Tok::LParen, t, operand, loc);
                 Expr* r = finish_cast(t, operand, loc);
                 strict_.last_cast = nullptr;
                 if (r != operand && r->kind == ExprKind::Cast) r->spelled = true;
@@ -2247,6 +2250,7 @@ Expr* Parser::postfix_field(Expr* e, bool arrow) {
     qualified_call_ = false;
     check_member_access(e->ty, name, loc);
     bool xv = e->xvalue || (!arrow && cxx() && is_rvalue(e));
+    if (strict_cxx) [[unlikely]] strict_cxx_member(e, fd, name_loc);
     return postfix(field_of(e, off, fd, xv, sanitize.checks && cxx() ? &name_loc : nullptr));
 }
 
@@ -2602,7 +2606,10 @@ Expr* Parser::finish_subscript(Expr* e, Expr* i, SrcLoc loc) {
         && is_rvalue(e->a);
     const Expr* last = cxx() && e->ty->kind == TypeKind::Array ? comma_last(e) : nullptr;
     bool arr_rv = last && (e->xvalue || (last->kind == ExprKind::Var && last->var->prvalue));
+    const bool letter = strict_cxx && unref(e->ty)->is_string() && !obj_const(e);
     e = index(e, i, loc);
+    if (letter) [[unlikely]]
+        if (const Expr* d = comma_last(e); d->kind == ExprKind::Deref) cxx_unit.letters.insert(d->a);
     if (e->kind == ExprKind::Deref) e->spelled = true;
     if ((xv && (member_moves(e) || e->ty->is_scalar() || e->ty->kind == TypeKind::Array)) || arr_rv) e = as_xvalue(e);
     return e;
@@ -2849,6 +2856,7 @@ Expr* Parser::finish_member(Expr* e, u32 name, const MemberSyntax& syntax, Membe
         member_entities(e->ty, nm, loc);
         fatal(loc, "no member named '{}' in '{}'", nm, Types::display(Types::unqual(e->ty)));
     }
+    if (strict_cxx) [[unlikely]] strict_cxx_member(e, fd, loc);
     return field_of(e, off, fd, e->xvalue || syntax.of_prvalue);
 }
 
@@ -5294,6 +5302,7 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
             && (ty->kind != v->ty->kind || !same_type(Types::unqual(ty->mem_of), Types::unqual(v->ty->mem_of))
                 || !similar(similar, ty->base, v->ty->base)))
             bad = "invalid 'const_cast' from type '%s' to type '%s'";
+        if (strict_cxx && name == "static_cast") [[unlikely]] strict_cxx_cast(Tok::Lt, ty, v, loc);
         if (!bad && name == "static_cast" && !static_cast_classes_ok(v, ty)) {
             Type* to = ty->kind == TypeKind::Ref || ty->kind == TypeKind::Ptr ? ty->base : nullptr;
             Type* from = ty->kind == TypeKind::Ref ? v->ty : v->ty->kind == TypeKind::Ptr ? v->ty->base : nullptr;
@@ -5565,6 +5574,7 @@ Expr* Parser::finish_decay_copy(Expr* e, SrcLoc loc) {
 Expr* Parser::scalar_functional_cast(Type* ty, const Vec<Expr*>& args, SrcLoc loc) {
     if (in_pattern_ && ty->kind == TypeKind::Dep && args.empty()) return dependent_value_ref(loc);
     if (args.size() > 1) fatal(loc, "too many arguments for a functional cast to a scalar");
+    if (strict_cxx && !args.empty()) [[unlikely]] strict_cxx_cast(Tok::Ident, ty, args[0], loc);
     if (args.empty() && ty->kind == TypeKind::Ref && cxx())
         fatal(loc, "invalid value-initialization of reference type '{}'", Types::display(ty));
     if (args.empty() || (ty->is_arith() && args[0]->ty->is_arith()))

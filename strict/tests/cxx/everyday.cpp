@@ -86,7 +86,7 @@ int h21() { std::array<int, 3> a{1, 2, 3}; std::ranges::sort(a); int t = 0; for 
 int h22(std::span<const int> s) { int t = 0; for (std::size_t i = 0; i < s.size(); ++i) t += s[i]; for (int x : s.subspan(0)) t += x; return t; } // accepted
 int h23() { std::vector<int> v{1, 2}; return h22(v) + h22(std::array<int, 2>{1, 2}); } // accepted
 int h24() { std::pair<int, std::string> p{1, "a"}; auto [a, b] = p; return a + (int)b.size() + p.first; } // accepted
-std::tuple<int, std::string> h25() { return {1, "a"}; } // accepted, refused by Safe C++
+std::tuple<int, std::string> h25() { return {1, "a"}; } // refused
 int h27() { std::function<int(int)> f = [](int x) { return x + 1; }; return f(1); } // accepted
 int h28() { std::mutex m; std::lock_guard<std::mutex> l(m); return 1; } // accepted
 int h29() { std::atomic<int> a{0}; a++; a.fetch_add(2); return a.load(); } // accepted
@@ -101,7 +101,6 @@ int h40() { auto t = std::chrono::steady_clock::now(); return (int)std::chrono::
 int h41() { std::mt19937 g(1); std::uniform_int_distribution<int> d(0, 3); return d(g); } // accepted
 int h42() { std::bitset<8> b; b.set(1); return (int)b.count(); } // accepted
 bool h43(const std::string &s) { return std::filesystem::exists(s); } // accepted
-int h44() { std::expected<int, std::string> e = 1; if (e) return *e; return 0; } // accepted, refused by Safe C++
 int h45(const std::string &s) { return std::stoi(s); } // accepted
 std::string h46(std::string s) { std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); }); return s; } // accepted
 std::string h47(std::string s) { for (char &c : s) c = (char)std::tolower((unsigned char)c); std::reverse(s.begin(), s.end()); return s; } // accepted

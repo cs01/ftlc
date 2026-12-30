@@ -29,7 +29,7 @@ void c4(int &x) { std::shared_ptr<int> p(&x); } // refused
 void c5(const S &s) { char b[2] = {}; s.copy(b, 9); } // refused
 void c6(V &v) { std::memset(v.data(), 0, 100); } // refused
 void c7(V &v, V &w) { std::memcpy(v.data(), w.data(), 100); } // refused
-int c8(const S &s) { return (int)std::strlen(s.data()); } // accepted, refused by Safe C++
+int c8(const S &s) { return (int)std::strlen(s.data()); } // refused
 int c9(std::unordered_map<int, S> &m) { const S &r = m.at(1); for (int i = 0; i < 9; ++i) m[i] = "x"; return (int)r.size(); } // refused
 int c10(std::map<int, S> &m) { for (auto &[k, v] : m) m.erase(k + 1); return 0; } // refused
 int c11(std::map<int, S> &m) { for (auto &[k, v] : m) if (k == 1) m[k + 1] = v; return 0; } // refused
@@ -39,7 +39,7 @@ int c14(std::list<int> &d) { int &r = d.front(); d.push_back(1); return r; } // 
 int c15(std::queue<S> &q) { const S &r = q.front(); q.pop(); return (int)r.size(); } // refused
 int c16(std::priority_queue<S> &q) { const S &r = q.top(); q.push("a"); return (int)r.size(); } // refused
 int c17(std::variant<int, S> &v) { S &r = std::get<S>(v); v = 1; return (int)r.size(); } // refused
-int c18() { std::tuple<S, int> t{S("a"), 1}; S &r = std::get<0>(t); t = std::tuple<S, int>{S("bbbbbbbbbbbbbbbbbbbbbbbb"), 2}; return (int)r.size(); } // accepted, refused by Safe C++
+int c18() { std::tuple<S, int> t{S("a"), 1}; S &r = std::get<0>(t); t = std::tuple<S, int>{S("bbbbbbbbbbbbbbbbbbbbbbbb"), 2}; return (int)r.size(); } // refused
 int c19() { std::function<std::string_view()> f = [] { S s = "a"; return std::string_view(s); }; return (int)f().size(); } // refused
 std::function<int()> c20() { int x = 1; return [&] { return x; }; } // refused
 int c21() { std::vector<std::function<int()>> f; { int x = 1; f.push_back([&] { return x; }); } return f[0](); } // refused
