@@ -4,7 +4,7 @@
 # and any that strict/baseline/lax-c.txt does not list with a reason makes this fail.
 # Usage: strict/lax-c.sh            (after strict/build.sh)
 top=$(cd "$(dirname "$0")/.." && pwd)
-export T=$HOME/git/safe-c-release-0.5.26/src/clang/test C=$HOME/git/safe-c-release-0.5.26/src/build/bin/clang D=$top/build/lax
+export T=${SAFE_C_SRC:-$HOME/git/safe-c}/clang/test C=${SAFE_C_SRC:-$HOME/git/safe-c}/build/bin/clang D=$top/build/lax
 rm -rf "$D"; mkdir -p "$D/sc" "$D/ft"; cd "$T" || exit 1
 export SDKROOT=$(xcrun --show-sdk-path)
 [ -x "$C" ] || { echo "no Safe C compiler at $C"; exit 1; }

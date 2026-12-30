@@ -11,7 +11,7 @@ const rnd = (k: number) => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5;
 const seeds: [string, string][] = [];
 const add = (dir: string, re: RegExp) => { for (const f of readdirSync(dir)) if (re.test(f)) seeds.push([f, readFileSync(join(dir, f), "utf8")]); };
 for (const d of ["ann", "null", "bounds", "own", "cxx", "flow"]) add(join(top, "strict/tests", d), /\.(c|cpp)$/);
-const clang = join(process.env.HOME!, "git/safe-c-release-0.5.26/src/clang/test");
+const clang = join(process.env.SAFE_C_SRC ?? join(process.env.HOME!, "git/safe-c"), "clang/test");
 add(join(clang, "Sema"), /^safe-c-.*\.c$/); add(join(clang, "SemaCXX"), /^safe-cxx.*\.cpp$/);
 const toks = seeds.map(([, s]) => s.replace(/\/\/[^\n]*/g, "").match(/\s+|\w+|"[^"\n]*"|[^\s\w]/g) ?? []);
 const work = join(top, "build/fuzz"); rmSync(work, { recursive: true, force: true }); mkdirSync(work, { recursive: true });

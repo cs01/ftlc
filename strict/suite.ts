@@ -11,7 +11,7 @@ import {join, resolve} from "path";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
 const top = resolve(import.meta.dir, "..");
-const root = resolve(process.env.SAFEC_TESTS_ROOT ?? `${process.env.HOME}/git/safe-c-release-0.5.26/src/clang/test`);
+const root = resolve(`${process.env.SAFE_C_SRC ?? `${process.env.HOME}/git/safe-c`}/clang/test`);
 const only = arg("--suite"), filter = new RegExp(arg("--filter", ".")), show = arg("--show"), misses = process.argv.includes("--misses"), plain = process.argv.includes("--plain");
 const suites = [
   {id: "sema", dir: "Sema", re: /^safe-c-.*\.c$/},

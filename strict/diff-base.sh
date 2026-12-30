@@ -6,7 +6,7 @@
 # Usage: strict/diff-base.sh [DIR] [NAME-GLOB] [extra ftlc flags...]
 set -u
 top=$(cd "$(dirname "$0")/.." && pwd)
-dir=${1:-$HOME/git/safe-c-release-0.5.26/src/clang/test}
+dir=${1:-${SAFE_C_SRC:-$HOME/git/safe-c}/clang/test}
 glob=${2:-*.c}
 shift; shift
 [ -x "$top/build/ftlc-base" ] || { echo "no build/ftlc-base: copy build/ftlc there before the change"; exit 2; }
