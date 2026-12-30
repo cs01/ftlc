@@ -317,6 +317,9 @@ bool cxx_lib_function_listed(StringView name) {
 
 // ---- The built-in library's own names
 
+// The names here are compared, not asked for: without the mark, each would add its declaration to the library image that every build carries.
+//@names-reported (compared)
+
 static StringView cxx_pair(InitList<Pair<StringView, StringView>> table, StringView n) {
     for (auto& [from, to] : table)
         if (n == from) return to;
@@ -332,9 +335,6 @@ StringView cxx_public_function(StringView n) {
     return cxx_pair({{"__ftl_sort_any", "sort"}, {"__ftl_reverse_any", "reverse"}}, n);
 }
 
-// A letter an argument. n: an object given a new value, o: one changed, f: one destroyed, p: elements written or destroyed,
-// r: only read, t: text only read, by address and then length, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
-// into the arguments; 0: a count of zero empties the object; *: all the others are read.
 // Members and functions of the built-in library that the tables above leave out, since Safe C++ knows them in another
 // way, and for which what the flow walk assumes of any call is right: the result may borrow from every
 // argument, and a call on a non-const object changes it. What is in no table is refused.
@@ -428,6 +428,10 @@ bool cxx_builtin_known(StringView cls, StringView member) {
     return known.contains(key);
 }
 
+// What each runtime function does with its arguments, by letters.
+// n: an object given a new value, o: one changed, f: one destroyed, p: elements written or destroyed,
+// r: only read, t: text only read, by address and then length, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
+// into the arguments; 0: a count of zero empties the object; *: all the others are read.
 static constexpr StringView cxx_runtime_table = R"(
 str_set nt
 str_copy nr
@@ -522,6 +526,8 @@ StringView cxx_runtime_effects(StringView n) {
     auto it = table.find(String(n));
     return it == table.end() ? StringView() : it->second;
 }
+
+//@end
 
 String cxx_plain_name(String s) {
     for (StringView from : {StringView("__ftl_own_std"), StringView("__1::")})

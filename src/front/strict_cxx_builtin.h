@@ -9,6 +9,7 @@
 // borrow of its elements, a write to any of its words ends those borrows, and
 // each runtime function says what it does with its arguments
 // (cxx_runtime_effects). A word or a function none of this explains is refused.
+//@names-reported (compared, so the library image need not carry what they name)
 
     static constexpr i64 data_word = 0, size_word = 8, inline_length = 23;
 
@@ -585,3 +586,4 @@
                     }
         return r;
     }
+//@end

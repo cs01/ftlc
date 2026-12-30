@@ -289,7 +289,9 @@ struct CxxRules {
         const Type* made = nullptr;
         if (c.member == "__ctor_array_fwd" && !f->ty->params.empty()) return left_empty(f->ty->params[0]);
         if (!c.std) return nullptr;
+        //@names-reported (compared)
         if (!c.method && cxx_one_of(c.member, {"make_unique", "make_shared", "make_optional"})) made = CxxTypes::element_of(CxxTypes::pointee(c.sret >= 0 ? f->ty->params[0] : f->ty->base));
+        //@end
         else if (c.method && cxx_one_of(c.member, {"resize", "emplace", "emplace_back", "emplace_front", "try_emplace", "operator[]"}) && !cxx_one_of(c.cls, {"std::span", "std::array"})) {
             // The value type comes last, after a map's key.
             const StructDef* sd = c.on ? c.on : CxxTypes::bare(f->cls)->sd;
@@ -499,8 +501,10 @@ struct CxxRules {
                 if (e->fn) call(e);
                 break;
             case ExprKind::Var:
+                //@names-reported (compared)
                 if (e->var->global && ty.built_in_var(e->var) && cxx_one_of(interner().name(e->var->name), {"cout", "cerr", "clog", "wcout", "wcerr", "wclog"}))
                     report(e->loc, "every thread shares this stream's formatting state unlocked: use std::println");
+                //@end
                 break;
             case ExprKind::Assign:
                 stored_callable(e);
