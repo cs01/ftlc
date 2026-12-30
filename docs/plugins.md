@@ -177,7 +177,8 @@ steps in the order they run (reads, stores, calls, where each local ends), and t
 analysis is a struct with a state, `step`, `branch` and `join`, and `solve(in, entry, analysis)` runs it until
 nothing changes. `--flow-dump` prints the graph of each function. `.flags = {"--check-locks"}` turns a plugin on
 for every file when the command line has that flag; without it a plugin runs only for files that use it.
-`strict/tests/plugins/locks.cpp` is an example: a lock that is taken is released on every path. `.support` is C++ added once to each file that uses the plugin (`si::Q`,
+`strict/tests/plugins/locks.cpp` is an example: a lock that is taken is released on every path.
+`.support` is C++ added once to each file that uses the plugin (`si::Q`,
 `soa::Vector`); `.named_use = true` counts `si::...` as a use. `.explain` rewrites the compiler's errors about the
 plugin's types in its own words. Plugins that share a function tell themselves apart by
 `out.plugin` or `in.plugin`, and `.userdata` holds anything of their own. A function must not throw and may run on

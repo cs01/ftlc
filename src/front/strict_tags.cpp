@@ -2,9 +2,9 @@
 // --strict: a member of a '_Tagged_by' union is read or written only where the
 // tag is known to name it.
 //
-// One walk over a body carries the values each tag may hold, as strict_null.cpp
-// does for null: states at loop heads and labels only lose facts, the walk is
-// repeated until none changes, and errors come from one last walk.
+// One walk over a body carries the values each tag may hold: states at loop heads
+// and labels only lose facts, the walk is repeated until none changes, and errors
+// come from one last walk.
 
 #include "front/parser_impl.h"
 

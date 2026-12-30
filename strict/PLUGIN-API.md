@@ -211,3 +211,64 @@ template <class State> void solve(const FunctionIn&, State entry,
 
 This answers open question 2: neither FTLC's own tree nor a copy of it, but a graph built per function when an
 analysis plugin is in use, with nodes that point back into the tree.
+
+## Step 1 as built, 2026-12-30
+
+The graph, the driver, `analyze` and `flags` exist, and the null rules run on them. Code: `src/plugin/analysis.h`
+(what a plugin sees), `src/front/flow_graph.cpp` (the lowering). `--flow-dump` prints the graph.
+`strict/tests/flow/*.expect` say what it is for 111 functions, and `strict/tests/plugins/locks.cpp` is an analysis
+that uses only the public types.
+
+### What the sketch got wrong
+
+| Sketch | Built | Why |
+|---|---|---|
+| `Element { Eval, Decl, ScopeEnd, TempEnd, Call, Return }` over whole expressions | one element for each read, store, call and operation, with its operands as indices of earlier elements | with whole expressions every analysis still walks the tree inside an element, so it still decides evaluation order |
+| values found through `Node` | values belong to an element | the parser uses one node twice (`p[i++] += 2` reads and writes through the same nodes), so a node is not a value |
+| `&&`, `\|\|` and `?:` as edges | edges, and also `Choose` and `Merge` elements | `ok = p && q` needs the value after the paths meet |
+| no word about values read in one block and used in another | `Pending<V>` in the state | `f(p, c ? 1 : 2)` reads `p` before a branch and calls after it. Kept in the state, such a value is joined and invalidated like everything else |
+| `next`, `prev`: spans of pointers | `Edge { from, to, kind, label }` in one flat array, `into` for the way back | a case edge needs its label, an exception edge its kind, and a block may have two edges to the same place |
+| `branch(condition, taken, state)` returns nothing | returns false if the edge is never taken | a null check of a constant, or of a value one arm has settled |
+| `solve` with three function pointers | a template over a struct with `step`, `branch`, `join` | an analysis has tables of its own, and the loop then has no indirect calls |
+| nothing about when to report | `step(..., settled)` | errors may come only from the last visit, when the loops have settled |
+| worklist | sweeps in reverse post-order; only loop heads keep a state | a body with no loop is visited once |
+| `Node` is a struct with kids, a copy of the tree | `Node` is an 8-byte handle with methods | nothing to build per node, and the tree behind it can change |
+| `decl`, `params`, `pre`, `post`, `contract_semantic`, `program` in `FunctionIn` | `fn` and `annotations` | they need step 2 (attributes) first |
+
+### What the graph does not show
+
+- **Exceptions** have edges only inside a `try`. Outside, a `throw` ends its path (with the destructors it runs),
+  and other calls have no edge out of the function.
+- **C++ destructors** are the calls the parser wrote into the tree, marked not `written`. An explicit `p->~T()` looks
+  the same. The hidden steps of `catch` are there too, as reads and stores of `__ftl_exc_*`.
+- **Temporaries** end where their last full expression does, or with the scope if a reference was bound to them. A
+  destructor run at the end of a condition is shown before the branch.
+- **Arguments** run left to right. FTLC does so on arm64; on x86-64 it may run them right to left.
+- **A cast to the same type** is dropped by the parser. Only C-style casts are marked `written`; `static_cast` and
+  the other named ones are not yet.
+- **A backward `goto` past a declaration** in the same scope shows no scope end; the `Decl` that follows starts the
+  variable again.
+- **Constant conditions** are not steps: `if (0)` has no edge, and its arm is unreachable.
+
+### What the null rules showed
+
+They run in the compiler, not as a registered plugin, through the same `FunctionIn` and `Diags`. The gates use
+`build/ftlc`, which has no plugins, and null has three entry points that are not function bodies: initializers of
+globals (now a graph of one block), braced lists, and the check at the end of the file.
+
+- Every verdict in the suites is the same.
+- The old walk had a hole: in `f(&p, p)`, with a second parameter that is `_Nonnull`, it marked `p` nonnull after the
+  call had stored a new value in it. The port refuses the read that follows (`strict/tests/null/settle.c`).
+- The right side of an assignment runs before the left, as FTLC runs it. The old walk had it the other way round, so
+  two errors on one line can come in another order.
+
+### What step 2 needs
+
+- `Annotations` in `FunctionIn` is the interim part. Null asks it for: the annotations of a variable, a field, a
+  function's result and parameters, and a cast; whether a statement is `__unsafe`; whether a braced list spells
+  null. With attributes for each pointer level and on statements, all but the last become attribute reads.
+- Two tables go across functions: which parameters a body takes null in, and arguments that wait for a body later
+  in the file. That is a result `analyze` returns for each function and `check` reads at the end. There is no way to
+  pass one yet.
+- `Node` needs fields (member name, record), parameter and pointer types, and the text of an expression for messages.
+  `strict_null.cpp` still reads the tree for these through `Node::expr()`.

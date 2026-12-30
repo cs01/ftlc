@@ -160,10 +160,10 @@ struct Parser::FlowBuilder {
     UnorderedMap<i64, Label> labels;
     // A jump forward leaves scopes that are known only once its label is.
     struct Jump {
-        u32 block;
         i64 label;
-        bool computed;
         Vec<Pair<u32, Vec<const Var*>>> open; // innermost first
+        u32 block;
+        bool computed;
     };
     Vec<Jump> jumps;
 
@@ -585,7 +585,7 @@ struct Parser::FlowBuilder {
             }
             case StmtKind::Goto: {
                 full(s->expr);
-                Jump j{cur, s->expr ? 0 : s->label, s->expr != nullptr, {}};
+                Jump j{s->expr ? 0 : s->label, {}, cur, s->expr != nullptr};
                 for (usize i = scopes.size(); i-- > 0;) j.open.push_back({scopes[i].id, scopes[i].vars});
                 jumps.push_back(std::move(j));
                 cur = block();
