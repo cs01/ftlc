@@ -1,44 +1,48 @@
 function take_variable
 b0:
-  %0 place p  ; line 5
-  %1 take %0
-  %2 call sink %1
-  %3 end scope p
-  %4 ~return
+  %0 start scope p
+  %1 place p  ; line 5
+  %2 take %1
+  %3 call sink %2
+  %4 end scope p
+  %5 ~return
 function take_member
 b0:
-  %0 place s  ; line 6
-  %1 load %0
-  %2 place %1->
-  %3 place %2.p
-  %4 take %3
-  %5 call sink %4
-  %6 end scope s
-  %7 ~return
+  %0 start scope s
+  %1 place s  ; line 6
+  %2 load %1
+  %3 place %2->
+  %4 place %3.p
+  %5 take %4
+  %6 call sink %5
+  %7 end scope s
+  %8 ~return
 function annotated_cast
 b0:
-  %0 place p  ; line 7
-  %1 load %0
-  %2 cast int* %1
-  if %2
+  %0 start scope p
+  %1 place p  ; line 7
+  %2 load %1
+  %3 cast int* %2
+  if %3
   true -> b1
   false -> b2
 b1: from b0
-  %3 int 1  ; line 7
-  %4 end scope p
-  %5 return %3
+  %4 int 1  ; line 7
+  %5 end scope p
+  %6 return %4
 b2: from b0
-  %6 int 0  ; line 7
-  %7 end scope p
-  %8 return %6
+  %7 int 0  ; line 7
+  %8 end scope p
+  %9 return %7
 function statement_attribute
 b0:
-  %0 int 1  ; line 8
-  %1 place p
-  %2 load %1
-  %3 place %2->
-  %4 store %3 %0
-  %5 int 0
-  %6 end scope p
-  %7 return %5
+  %0 start scope p
+  %1 int 1  ; line 8
+  %2 place p
+  %3 load %2
+  %4 place %3->
+  %5 store %4 %1
+  %6 int 0
+  %7 end scope p
+  %8 return %6
 exit 0

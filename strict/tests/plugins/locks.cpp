@@ -48,7 +48,7 @@ struct Locks {
         }
     }
     bool branch(const Block&, const Edge&, State&) { return true; }
-    bool join(State& into, State&& from, bool) {
+    bool join(State& into, State&& from, const Edge&, bool) {
         const usize n = into.size();
         for (const Held& h : from)
             if (!find(into, h.lock)) into.push_back(h);

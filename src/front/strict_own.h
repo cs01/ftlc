@@ -1,10 +1,11 @@
 // MIT License, see LICENSE
 // --strict ownership: what the declaration rules (strict_own_rules.cpp), the
-// lowering of a body to basic blocks (strict_own_lower.cpp) and the flow
-// analysis over them (strict_own.cpp) share.
+// reading of a body's control-flow graph (strict_own_lower.cpp) and the flow
+// analysis over it (strict_own.cpp) share.
 
 #pragma once
 #include "front/parser_impl.h"
+#include "plugin/analysis.h"
 
 namespace Ftl {
 namespace {
@@ -52,8 +53,9 @@ struct OwnCallback {
 
 // A step of a lowered body. An operand is the index of the step that made it; 0 is none.
 enum class OwnOp : u8 {
-    None, Slot, Load, Store, Field, Elem, Cast, Null, Const, Global, Fn, Arg, Phi, Num, Cmp, Not, Call, Diff, Copy, Asm,
-    Atomic, Br, If, Switch, Ret, Stop,
+    None, Slot, Load, Store, Field, Elem, Cast, Null, Const, Global, Fn, Arg, Choose, Phi, Num, Cmp, Not, Call, Diff, Copy, Atomic,
+    // The last step of its block. A jump has none.
+    If, Switch, Ret,
 };
 struct OwnIns {
     OwnOp op = OwnOp::None;
@@ -66,6 +68,7 @@ struct OwnIns {
     bool all_null = true; // Const
     bool number = false;  // Cast: from a number to a pointer
     bool assembly = false; // Atomic: an inline assembly statement
+    bool settles = false;  // If: both ways only settle the value of an '&&', or which constant a '?:' is
     SrcLoc loc{};
     u32 block = 0;
     OwnT ty;
@@ -74,10 +77,8 @@ struct OwnIns {
     const Func* fn = nullptr;
     const StructDef* sd = nullptr; // Field: the struct, and which field
     i32 field = -1;
-    i64 k = 0; // Num: the value, when known
+    i64 k = 0; // Num: the value, when known. Choose: the Phi that gets its operand. If: 1 always, -1 never
     Vec<u32> in;
-    Vec<u32> to;         // successors
-    Vec<Vec<u32>> pass;  // what each successor's Phis get
 };
 struct OwnSlot {
     String name;
@@ -89,22 +90,25 @@ struct OwnSlot {
     bool part = false; // a pointer of a '_View' variable
     const StructDef* view = nullptr;
 };
-struct OwnBlock {
-    Vec<u32> phis, ops;
-};
 struct OwnBody {
     SrcLoc end{};
     const Func* f = nullptr;
     SrcLoc loc{};
-    Vec<OwnIns> ins;
-    Vec<OwnBlock> blocks;
+    Vec<OwnIns> ins; // the parameters' steps, then each block's
+    u32 entry = 0;   // where the parameters' end
+    // The graph's own reachable blocks and edges, but a block's elements are the steps of 'ins'.
+    Vec<Plugin::Block> blocks;
+    Vec<Plugin::Edge> edges;
+    Vec<SrcLoc> edge_locs; // the statement that jumps, if one does
     UnorderedMap<u32, OwnSlot> slots; // by the Slot step
     Vec<u32> scope_up;                // the scope around each scope
     Vec<u32> args;                    // one per parameter
     OwnT ret;
-    bool labels_taken = false;        // a computed goto: blocks can't be copied
-    String why_not;                   // the lowering met something with no rule
-    SrcLoc why_at{};
+    Plugin::FunctionIn graph() const {
+        Plugin::FunctionIn g;
+        g.fn = f, g.blocks = blocks, g.edges = edges;
+        return g;
+    }
 };
 
 // Facts about types and declarations, for the whole file.
