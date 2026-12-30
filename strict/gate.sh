@@ -6,13 +6,34 @@
 #        strict/gate.sh --update   record today's results as the baseline (only when nothing got worse)
 cd "$(dirname "$0")/.." || exit 1
 bad=0
-for t in ann flow null bounds own cxx; do
-  out=$(bash strict/$t-test.sh 2>&1); rc=$?
-  echo "$t: $(echo "$out" | tail -1)"
-  [ $rc = 0 ] || { echo "$out" | tail -5; bad=1; }
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+# The podman VM can go on serving the old build/ftlc for a while after the Mac replaced it,
+# and the gate would then judge the wrong compiler. Wait until both sides read the same bytes.
+want=$(shasum -a 256 build/ftlc | cut -d' ' -f1)
+[ -n "$want" ] || { echo "no build/ftlc"; exit 1; }
+for try in 1 2 3 4 5 6 7 8 9 10; do
+  got=$(podman run --rm --network none -v "$PWD:/w:ro" ftlc-llvm sha256sum /w/build/ftlc | cut -d' ' -f1)
+  [ "$got" = "$want" ] && break
+  sleep 1
 done
-bun strict/suite.ts > /dev/null 2>&1
-[ -f strict/suite-cxx.ts ] && bun strict/suite-cxx.ts > /dev/null 2>&1
+[ "$got" = "$want" ] || { echo "gate: FAIL, the container does not see this build/ftlc"; exit 1; }
+
+# Old scores must not stand in for a suite that did not run.
+rm -f build/strict-suite.tsv build/strict-suite-cxx.tsv
+runners="ann flow null bounds own cxx"
+for t in $runners; do (bash strict/$t-test.sh > "$tmp/$t" 2>&1; echo $? > "$tmp/$t.rc") & done
+wait
+for t in $runners; do
+  echo "$t: $(tail -1 "$tmp/$t")"
+  [ "$(cat "$tmp/$t.rc")" = 0 ] || { tail -5 "$tmp/$t"; bad=1; }
+done
+bun strict/suite.ts > "$tmp/c" 2>&1 &
+[ -f strict/suite-cxx.ts ] && { bun strict/suite-cxx.ts > "$tmp/cxx-suite" 2>&1 & }
+wait
+[ -s build/strict-suite.tsv ] || { echo "the C suites did not run"; tail -3 "$tmp/c"; bad=1; }
+[ ! -f strict/suite-cxx.ts ] || [ -s build/strict-suite-cxx.tsv ] || { echo "the C++ suite did not run"; tail -3 "$tmp/cxx-suite"; bad=1; }
 cat build/strict-suite.tsv build/strict-suite-cxx.tsv 2>/dev/null | grep -v '^unit' | sort > build/gate-now.tsv
 base=strict/baseline/suite.tsv
 if [ -f $base ]; then
