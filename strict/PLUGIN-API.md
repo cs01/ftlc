@@ -166,3 +166,48 @@ Order matters: do it after the two running tracks (ownership, Safe C++) merge, o
 3. Contracts in C: should FTLC accept `pre(...)` on C functions under a flag, so there is one spelling?
 4. Run-time checks: Safe C can insert bounds checks where it cannot prove. `--strict` proves or refuses. With
    contracts in the compiler, "prove or insert a `contract_assert`" becomes possible. Wanted?
+
+## Revision, 2026-12-30: hand over a control-flow graph, as Clang's analyses get
+
+The tree alone is the wrong shape. Three of the four rule families already rebuild control flow by hand: the null and
+bounds walks each join states at merges and repeat loops to a fixed point, and ownership lowers every body to its own
+graph of loads, stores, calls and joins (`strict_own_lower.cpp`). Clang's thread safety, uninitialized-variable and
+lifetime analyses all run on `clang::CFG` for the same reason.
+
+```cpp
+struct Element {                 // one step, in the order it is evaluated
+    enum class Kind : u8 { Eval, Decl, ScopeEnd, TempEnd, Call, Return };
+    Kind kind;
+    const Node* node;            // the typed expression or declaration, as in the tree view
+};
+struct Block {
+    Span<const Element> elements;
+    const Node* condition;       // null unless the block ends in a branch
+    Span<const Block*> next;     // [true, false] for a branch; cases for a switch; one for a jump
+    Span<const Block*> prev;
+    bool loop_head;
+};
+struct FunctionIn {
+    // ... as above ...
+    Span<const Block*> blocks;   // entry first, reverse post-order
+};
+
+// The driver every analysis would otherwise write: worklist, join, widening at loop heads.
+template <class State> void solve(const FunctionIn&, State entry,
+                                  void (*step)(const Element&, State&),
+                                  void (*branch)(const Node& condition, bool taken, State&),
+                                  bool (*join)(State& into, const State& from));   // true if 'into' changed
+```
+
+- **What the graph settles once:** evaluation order, `&&`, `||` and `?:` as edges, `break`, `continue`, `goto`,
+  `switch`, calls that do not return, where each scope and each temporary ends.
+- **What Clang learned late and this has from the start:** scope ends and temporary ends as elements. Clang added
+  `CFGScopeEnd`, `CFGLifetimeEnds` and temporary destructors years after the CFG; lifetime rules need all three.
+- **The tree stays reachable** through `Element::node`, because the flat rules ask what the user wrote (a cast, an
+  attribute, inline assembly), which a graph does not keep.
+- **It is the stable layer.** A small graph of typed steps changes far less often than the front end's tree, and it is
+  close to the command language of the Lean model, so the same lowering feeds the checker and the comparison against
+  the model.
+
+This answers open question 2: neither FTLC's own tree nor a copy of it, but a graph built per function when an
+analysis plugin is in use, with nodes that point back into the tree.
