@@ -176,6 +176,8 @@ enum class CxxIs : u8 {
     Inline,        // has its elements in itself, so changing it frees only what they free
     Single,        // holds one value at most
     Function,      // keeps something to call
+    OneThread,     // holds what nothing says the type of, so it stays on its thread
+    Movable,       // goes to another thread when the types it is made for may, whatever its fields are
     BuildsPart,    // hands its constructor's arguments to a constructor of what it holds
     Repointed,     // assigning to it can make a view in it point elsewhere
     Followed,      // what the views in it point to is followed

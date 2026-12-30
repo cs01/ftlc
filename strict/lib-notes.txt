@@ -1,0 +1,28 @@
+# Where --strict's table of the standard library (src/front/strict_cxx_lib.cpp) and Safe C++'s safecxx-std.apinotes differ.
+# One difference a line, with tabs: class and member, what --strict says, what Safe C++ says, the reason. 'nothing' is refused when
+# it is used. strict/lib-notes.ts checks this file.
+optional reset	allowed	nothing	Safe C++ has a rule of its own for it, in the code: it leaves the optional empty
+thread join	banned	allowed	std::thread itself is refused by both: std::jthread
+thread detach	banned	nothing	std::thread itself is refused by both: std::jthread
+safe	not said	nothing	the namespace of <safe/...>, listed so that its classes are found
+atomic_flag ThreadAccess	shareable	nothing	it is an atomic too; Safe C++ refuses the class
+forward_list	nothing	owner	no rules for it yet, so the class is refused
+pair LifetimeFields	nothing	[first, second]	what each half of a pair borrows is followed by where the field is, with no note
+guarded ThreadAccess	nothing	shareable	nothing says it here, so one is not taken to be shareable
+forward_list front	nothing	reads	no rules for it yet, so the class is refused
+forward_list begin	nothing	reads	no rules for it yet, so the class is refused
+forward_list end	nothing	reads	no rules for it yet, so the class is refused
+forward_list cbegin	nothing	reads	no rules for it yet, so the class is refused
+forward_list cend	nothing	reads	no rules for it yet, so the class is refused
+forward_list push_front	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list emplace_front	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list insert_after	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list emplace_after	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list insert_range_after	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list prepend_range	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list splice_after	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list reverse	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list max_size	nothing	allowed	no rules for it yet, so the class is refused
+forward_list sort	nothing	keeps-elements	no rules for it yet, so the class is refused
+forward_list merge	nothing	keeps-elements	no rules for it yet, so the class is refused
+path compare	nothing	allowed	no rule yet, so a call is refused

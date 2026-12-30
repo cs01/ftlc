@@ -1,7 +1,10 @@
 // Each hole these show was closed by the rule named, not by a case of its own.
+#include <any>
 #include <array>
+#include <exception>
 #include <memory>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -37,3 +40,10 @@ struct Derived : Base { int k = 0; };
 void e1(Derived& d) { auto x = std::move(d.o); } // refused
 void e2(Derived& d) { d.o.reset(); } // refused
 void e3(Derived& d) { d.o = std::make_unique<int>(4); } // accepted
+// What a class that hides its type holds may be shared with this thread.
+void f1() { std::any a = 1; std::jthread t([](std::any x) { (void)x.has_value(); }, a); } // refused
+void f2() { std::any a = 1; std::jthread t([a] { (void)a.has_value(); }); } // refused
+struct Any { std::any a; };
+struct Above : Any {};
+void f3() { Above a; std::jthread t([a] { (void)a.a.has_value(); }); } // refused
+void f4() { std::string a; std::jthread t([a] { take(a); }); } // accepted

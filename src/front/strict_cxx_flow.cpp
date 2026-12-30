@@ -304,15 +304,13 @@ struct CxxTypes {
     }
     bool parts_sendable(const Type* t, const CxxClass* k) {
         if (k->facts && k->facts->one_thread) return false;
-        bool ok = !k->is(CxxIs::Function); // nothing says what it captured
+        bool ok = !k->is(CxxIs::OneThread);
         each_bound(t->sd, [&](const Type* a) {
-            if ((k->is(CxxIs::Shared, CxxIs::Weak) && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a))) ok = false;
+            if ((k->is(CxxIs::Shared, CxxIs::Weak) && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner || k->is(CxxIs::Movable)) && !sendable(a))) ok = false;
         });
         if (!ok) return false;
-        if (!k->std && !k->view && !k->owner && !k->unsafe)
-            for (const Field& f : t->sd->fields)
-                if (!sendable(f.ty)) return false;
-        return true;
+        if (k->std || k->view || k->owner || k->unsafe || k->is(CxxIs::Movable)) return true;
+        return std::ranges::all_of(t->sd->fields, [&](const Field& f) { return sendable(f.ty); }) && std::ranges::all_of(t->sd->bases, [&](const BaseSpec& b) { return !b.ty || sendable(b.ty); });
     }
     bool shareable(const Type* t) {
         const CxxClass* k = cls(pointee(t));

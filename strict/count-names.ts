@@ -1,4 +1,5 @@
 // Counts the quoted names of the C++ library in the rule code of --strict. They belong in the table of strict_cxx_lib.cpp.
+// It may not grow: a new name goes into the table, as a row that says what the call or class does.
 // Usage: bun strict/count-names.ts [--list]
 import { readFileSync } from "fs";
 const list = process.argv.includes("--list"), lib = readFileSync("src/front/strict_cxx_lib.cpp", "utf8");
@@ -17,4 +18,6 @@ for (const f of ["rules.cpp", "flow.cpp", "builtin.h", "proven.h", "class.cpp", 
   }
   console.log(`${f}: ${n}`), all += n;
 }
-console.log(`all: ${all}`);
+const most = 63;
+console.log(`library names in rule code: ${all}, at most ${most}`);
+process.exit(all > most || !known.has("vector") ? 1 : 0);

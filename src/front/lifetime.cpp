@@ -240,7 +240,7 @@ void Parser::check_moves(Func* f) {
                 continue;
             }
             if (t == Tok::LBrace && (toks_[k - 1].kind == Tok::RBrack
-                                     || (toks_[k - 1].kind == Tok::RParen && toks_[opener(k - 1) - 1].kind == Tok::RBrack))) {
+                                     || (toks_[k - 1].kind == Tok::RParen && opener(k - 1) - 1 < k && toks_[opener(k - 1) - 1].kind == Tok::RBrack))) {
                 k = min(closer(k), end);
                 continue;
             }
