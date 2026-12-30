@@ -62,6 +62,23 @@ struct CxxDump {
     }
 };
 
+// A system header that opens 'namespace std' is a standard library. Safe C++ checks
+// calls by the declarations it finds there, so the built-in library, its
+// shortcuts for calls like std::swap included, must not answer for the same
+// names: this library's namespace gets a name the rest of the compiler does
+// not know.
+void strict_cxx_library(LexResult& lx, usize from) {
+    Vec<Token>& t = lx.tokens;
+    bool own = false;
+    for (usize i = from; i + 2 < t.size() && !own; ++i)
+        own = t[i].kind == Tok::KwNamespace && t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_std
+            && t[i + 2].kind != Tok::Assign && diag_line_in_system_header(t[i].line);
+    if (!own) return;
+    const u32 name = interner().intern("__ftl_own_std");
+    for (usize i = from; i < t.size(); ++i)
+        if (t[i].kind == Tok::Ident && t[i].sym == S_std) t[i].sym = name;
+}
+
 void Parser::strict_cxx_dump(const Func* f, const Stmt* body) const {
     CxxDump d;
     d.out = "== " + Types::signature(f);

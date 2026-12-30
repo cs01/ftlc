@@ -449,6 +449,8 @@ struct Token;
 // The list's names and arguments are t[a, b); the token after it is t[next].
 void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next);
 void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, bool names_register);
+// --strict on C++ input, before that: a unit with a standard library of its own does not get the built-in one.
+void strict_cxx_library(LexResult& lx, usize from);
 void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body);
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
