@@ -107,6 +107,7 @@ LexOptions lex_options;
 bool x87_long_double = false;
 bool c_before_c23 = false;
 bool strict_safe = false;
+bool strict_bounds_runtime = false;
 bool strict_dump = false;
 i64 c_stdc_version = 202311;
 bool gnu89_inline = false;

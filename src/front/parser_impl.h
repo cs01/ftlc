@@ -2161,6 +2161,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_null_list(const Expr* written, const Expr* checked);
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
+    struct StrictBounds;
+    bool strict_declared_outside(u32 line) const;
+    void strict_array_param(const Var* v, const Type* t, SrcLoc loc);
+    void strict_bounds_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
+    void strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before);
     void strict_own_function(Func* f, Stmt* body);
 
     // What a checker asks. Null means nothing was written there.

@@ -263,7 +263,7 @@ struct Options {
     bool reactor = false;
     bool strip = false;
     bool c_before_c23 = false;
-    bool strict = false, strict_dump = false;
+    bool strict = false, strict_dump = false, strict_bounds_runtime = false;
     bool gnu89_inline = false;
     bool compile_only = false;
     bool syntax_only = false;
@@ -936,6 +936,11 @@ Options parse_args(int argc, char** argv) {
             // The macro is how safec.h knows to spell its annotations as tokens the parser keeps.
             if (!o.strict) o.predefs += "#define __FTLC_STRICT__ 1\n";
             o.strict = true, o.strict_dump |= a == "--strict-dump";
+        }
+        else if (a.starts_with("--strict-bounds=")) {
+            const String mode = a.substr(16);
+            if (mode != "proven" && mode != "runtime") option_error("'%s': expected 'proven' or 'runtime'", a.c_str());
+            o.strict_bounds_runtime = mode == "runtime";
         }
         else if (a.starts_with("-j") && (a.size() > 2 || i + 1 < argc)) {
             const char* n = a.size() > 2 ? a.c_str() + 2 : argv[++i];
@@ -3161,6 +3166,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                                                                     : opt.x87_long_double == Options::Tri::On;
     Ftl::c_before_c23 = opt.c_before_c23;
     Ftl::strict_safe = opt.strict, Ftl::strict_dump = opt.strict_dump;
+    Ftl::strict_bounds_runtime = opt.strict_bounds_runtime;
     Ftl::c_stdc_version = opt.c_stdc_version;
     Ftl::gnu89_inline = opt.gnu89_inline;
     Ftl::fcommon = opt.link.common, Ftl::unit_common = unit_common.empty() ? nullptr : &unit_common;

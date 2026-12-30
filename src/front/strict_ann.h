@@ -176,6 +176,7 @@ struct StrictTables {
     };
     Vec<NullArg> null_args;
     UnorderedMap<const Func*, u64> takes_null; // by parameter, for the bodies checked so far
+    UnorderedMap<const Var*, const Expr*> array_params; // the length of a parameter written as an array
     int unsafe_depth = 0; // __unsafe statements being parsed
 
     UnorderedSet<const Stmt*> unsafe_stmts;
