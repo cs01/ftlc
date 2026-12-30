@@ -578,7 +578,7 @@ struct Parser::StrictBounds {
         return known[v].kept |= keeping, v;
     }
     // One made for a check elsewhere is not there for this one.
-    bool usable(u32 sum) const { return spot || known[sum].kept; }
+    bool usable(u32 sum) const { return (spot && spot->pure) || known[sum].kept; }
 
     // Values are 'k*v + c' with k > 0. A sum or difference of two variables is a variable of its own.
     static bool term(const Lin& l) { return l.ok && (!l.n || (l.n == 1 && l.t[0].k > 0)); }
@@ -1779,7 +1779,6 @@ struct Parser::StrictBounds {
         if (!r.ok || !r.n) r = temp(e);
         if (!keeping && known[r.t[0].v].kind >= Known::Sum) {
             if (spot && !spot->taken) spot->taken = true, spot->limits = st.limits, spot->facts = st.facts;
-            if (!spot) passing(r.t[0].v);
         }
         if (low != -none) learn(plus(times(r, -1), low));
         if (high != none) learn(plus(r, -high));
@@ -1794,28 +1793,27 @@ struct Parser::StrictBounds {
     // Safe C works out a sum on the way through a function only for a store to a variable or a field and for a
     // condition. For an index, an argument or a result it does so on the spot: what that says is not there after.
     bool keeping = false;
-    // An expression with no effects: what was known before its first sum.
+    // One such expression, and what was known before its first sum.
     struct Spot {
-        bool taken = false;
+        bool pure = false, taken = false; // pure: has no effects
         Vec<Limit> limits;
         Vec<Fact> facts;
     };
     Spot* spot = nullptr;
     template <class F>
     auto on_the_spot(bool pure, F&& fn) {
-        Spot here;
+        Spot here{pure};
         const bool kept = exchange(keeping, false);
-        Spot* around = exchange(spot, pure ? &here : nullptr);
-        const usize from = passings.size();
+        Spot* around = exchange(spot, &here);
         auto v = fn();
         keeping = kept, spot = around;
-        pass_by(from);
         if (here.taken) forget_spot(here);
         return v;
     }
-    // A call also learns of its result and of what it wrote: those stay.
+    Val at_spot(const Expr* e) { return on_the_spot(!e || !impure(e), [&] { return eval(e); }); }
+    // What a call wrote stays, and what it learned of its result.
     void forget_spot(const Spot& x) {
-        auto own = [&](u32 v) { return v && known[v].kind < Known::Sum && known[v].kind != Known::Num && known[v].kind != Known::Off && known[v].kind != Known::Cnt; };
+        auto own = [&](u32 v) { return v && known[v].kind < Known::Sum && known[v].kind != Known::Num && !(x.pure && (known[v].kind == Known::Off || known[v].kind == Known::Cnt)); };
         for (Limit& l : st.limits) {
             if (own(l.v)) continue;
             const auto was = find(x.limits, l.v, &Limit::v);
@@ -1828,37 +1826,6 @@ struct Parser::StrictBounds {
                 if (w.x == z.x && w.y == z.y) return z.c = max(z.c, w.c), false;
             return true;
         });
-    }
-    // The same for one with effects, as far as it is about the sum itself.
-    struct Passing {
-        u32 v;
-        i64 lo, hi;
-        Vec<Fact> facts; // what was known of it before
-    };
-    Vec<Passing> passings;
-    void passing(u32 v) {
-        if (find(passings, v, &Passing::v) != passings.end()) return;
-        Passing x{v, lo(v), hi(v), {}};
-        for (const Fact& z : st.facts)
-            if (z.x == v || z.y == v) x.facts.push_back(z);
-        passings.push_back(std::move(x));
-    }
-    // Leaves the weaker of what was known before and what is known now.
-    void pass_by(usize from = 0) {
-        for (const Passing& x : Span<const Passing>(passings).subspan(from)) {
-            if (limit(st, x.v)) {
-                Limit& l = limit_of(x.v);
-                l.lo = min(l.lo, x.lo), l.hi = max(l.hi, x.hi);
-                if (l.lo == -none && l.hi == none) st.limits.erase(st.limits.begin() + (&l - st.limits.data()));
-            }
-            erase_if(st.facts, [&](Fact& z) {
-                if (z.x != x.v && z.y != x.v) return false;
-                for (const Fact& w : x.facts)
-                    if (w.x == z.x && w.y == z.y) return z.c = max(z.c, w.c), false;
-                return true;
-            });
-        }
-        passings.resize(from);
     }
     // a + b is at most a variable of an unsigned type no wider than t, so it does not wrap in t.
     bool sum_below(const Lin& a, const Lin& b, const Type* t) {
@@ -2574,7 +2541,7 @@ struct Parser::StrictBounds {
         // What may not fit in a bit-field is not followed into it, and then working it out says nothing either.
         const bool bits = lv->kind == ExprKind::Member && lv->bit_width && !impure(e->b);
         const BoundsState was = bits ? st : BoundsState();
-        Val v = lv->kind == ExprKind::Var || lv->kind == ExprKind::Member ? eval(e->b) : on_the_spot(!impure(e->b), [&] { return eval(e->b); });
+        Val v = lv->kind == ExprKind::Var || lv->kind == ExprKind::Member ? eval(e->b) : at_spot(e->b);
         if (bits && !fits_bits(v.n, lv)) st = was, v.n = unknown();
         keeping = kept;
         if (impure(lv)) hold(v, e);
@@ -3635,7 +3602,7 @@ struct Parser::StrictBounds {
         quiet += covered;
         run(s);
         quiet -= covered;
-        if (!nested) pass_by(), sweep();
+        if (!nested) sweep();
     }
     // The values of expressions that are over: nothing asks for them again.
     void sweep() {
@@ -3675,8 +3642,8 @@ struct Parser::StrictBounds {
             breaks.pop_back(), continues.pop_back();
             join(st, again);
             if (!test_first && cond) test(cond, no), join(out, no);
-            if (step) eval(step);
-            if (!nested) pass_by(), sweep();
+            at_spot(step);
+            if (!nested) sweep();
         };
         const UnorderedMap<const Expr*, u32> at_entry = visits;
         for (int i = 0;; ++i) {
@@ -3722,7 +3689,7 @@ struct Parser::StrictBounds {
                 return;
             }
             case StmtKind::Expr:
-                if (s->expr && !impure(s->expr)) return void(on_the_spot(true, [&] { return eval(s->expr); })); return void(eval(s->expr));
+                return void(at_spot(s->expr));
             case StmtKind::Decl: return declare(s);
             case StmtKind::If: {
                 stmt(s->init);
