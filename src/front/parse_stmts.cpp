@@ -1717,6 +1717,7 @@ void Parser::bind_names(Var* obj, const Vec<u32>& written, Vec<Stmt*>& out, SrcL
         } else if (o->ty->is_class()) {
             if (w_ufield_ && i == 0) uf_all_read_.push_back(o->ty->sd);
             const Field& f = o->ty->sd->fields[i];
+            if (strict_cxx) [[unlikely]] strict_cxx_member(o, &f, loc);
             if (f.bit_width || obj->global) {
                 Var* b = new_var(names[i], f.ty);
                 b->rare.own().bf_obj = obj;

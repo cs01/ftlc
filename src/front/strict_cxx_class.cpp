@@ -77,6 +77,8 @@ struct CxxClassRules {
     }
     void fields(const StructDef* sd, const CxxClass& k, bool viewing) {
         const String cls = "'" + String(interner().name(sd->name)) + "'";
+        if (k.facts && k.facts->owner && !k.unsafe && !sd->polymorphic && sd->nonpub.empty() && std::ranges::none_of(sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit; }))
+            say(ty.p.toks_[sd->def_pos].loc(), "braces could set what the owner class " + cls + " holds from outside it: give it a constructor");
         for (const Field& x : sd->fields) {
             if (!x.name || interner().name(x.name).starts_with("__")) continue;
             const SrcLoc at = field_at(sd, x.name);

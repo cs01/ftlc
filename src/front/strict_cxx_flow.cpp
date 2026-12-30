@@ -182,7 +182,7 @@ struct CxxTypes {
     bool view_class(const StructDef* sd, int depth = 0) {
         const CxxClass& k = cls(sd);
         if (k.view || (k.facts && !k.facts->lifetimes.empty())) return true;
-        if (k.std || k.owner || k.unsafe || k.closure || sd->is_union || depth > 8 || (k.facts && !k.facts->field_lifetime.empty())) return false;
+        if (k.std || k.owner || k.unsafe || k.closure || sd->is_union || depth > 64 || (k.facts && !k.facts->field_lifetime.empty())) return false;
         return std::ranges::any_of(sd->fields, [&](const Field& f) {
             const Type* t = bare(f.ty);
             return t->kind == TypeKind::Ref || (t->is_struct() && t->sd && cls(t->sd).borrows && (cls(t->sd).view || (!cls(t->sd).std && view_class(t->sd, depth + 1))));
@@ -1113,6 +1113,9 @@ struct CxxFlow {
                 // It may be called, and writes through what it captured by reference.
                 for (const CxxHeld& h : CxxLoans(inner[i]))
                     if (h.loan.writes) change(h.loan.place, e->loc);
+                // A mutable one changes its own copies each time.
+                if (me && f->mutable_lambda)
+                    for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc);
                 for (const CxxHeld& h : a[i].loans)
                     if (auto it = st.held.find(h.loan.place.root); it != st.held.end()) use(CxxLoans(it->second));
                 for (usize j = first; c.std && j < n; ++j) {
@@ -1304,7 +1307,11 @@ struct CxxFlow {
     void moving(const CxxLoans& l, SrcLoc at) {
         for (const CxxHeld& h : l)
             if (is_local(h.loan.place.root) && h.loan.place.path.empty() && !h.loan.place.root->is_temp && !(copy_of_ref(h.loan.place.root) && !copy_param(h.loan.place.root)))
+            {
                 giving.push_back({h.loan.place, at});
+                // What a call of it returned may be in the copies that move.
+                if (const CxxClass* k = ty.cls(h.loan.place.root->ty); k && k->closure) change(h.loan.place, at);
+            }
     }
     // The end() a range-for calls right after begin(), when all it does is ask a container of the library for its own.
     bool loop_end(const Expr* e, const Func* f, const CxxCallee& c, usize self) {
@@ -1830,11 +1837,37 @@ struct CxxFlow {
         if (!to.empty() && (smart(made) || fallible(made))) {
             u8 s = Full;
             if (c.facts && c.facts->nullable) s = Maybe;
-            else if (c.member == "lock") s = Maybe;
+            else if (c.member == "lock" || c.member == "dynamic_pointer_cast") s = Maybe;
             else if (fallible(made) && c.member != "make_optional") s = Maybe;
             for (const CxxHeld& h : to) st.fill[h.loan.place] = s;
         }
         (void)rt;
+    }
+    // A member initialized with a call's result is built where it stands: ((t = &this->s, value), *t).
+    static bool built_in_place(const Expr* e) {
+        return e->kind == ExprKind::Comma && e->a->kind == ExprKind::Comma && e->a->a->kind == ExprKind::Assign && strip(e->a->a->a)->kind == ExprKind::Var && e->a->a->b->kind == ExprKind::AddrOf
+            && strip(e->b)->kind == ExprKind::Deref && strip(strip(e->b)->a)->kind == ExprKind::Var && strip(strip(e->b)->a)->var == strip(e->a->a->a)->var;
+    }
+    u8 built_fill(const Expr* e, const CxxClass* k) {
+        e = strip(e);
+        if (built_in_place(e)) return built_fill(e->a->b, k);
+        if (e->kind == ExprKind::Comma) return built_fill(e->b, k);
+        if (e->kind == ExprKind::Cond) return max(built_fill(e->b, k), built_fill(e->third(), k));
+        if (e->kind != ExprKind::Var && e->kind != ExprKind::Deref && e->kind != ExprKind::Member) return Full;
+        u8 s = Full;
+        for (const CxxHeld& h : borrow_quiet(e)) s = max(s, fill(h.loan.place, k));
+        return s;
+    }
+    void built_empty(const Expr* all) {
+        cxx_each(all, [&](const Expr* e) {
+            if (!built_in_place(e)) return;
+            const Expr* m = strip(e->a->a->b->a);
+            const CxxClass* k = ty.cls(m->ty);
+            if (m->kind != ExprKind::Member || !smart(k)) return;
+            for (const CxxHeld& h : borrow_quiet(m))
+                if (relied_field(h.loan.place) && built_fill(e->a->b, k) >= Maybe)
+                    return report(e->loc, "initializing a member can leave it empty, and code that uses it does not check: give it a pointer checked first, or declare it _Nullable");
+        });
     }
     // The object a condition tests for holding something: true when it does if *yes.
     bool tests(const Expr* e, CxxPlace* x, bool* yes) {
@@ -2128,6 +2161,7 @@ struct CxxFlow {
             }
             case StmtKind::Expr:
                 value(s->expr);
+                if (fn->is_ctor) built_empty(s->expr);
                 // Returning an empty class copies nothing, so only the value is left.
                 if (ret && s->expr->kind == ExprKind::Cast && s->expr->ty->kind == TypeKind::Void && s->expr->a->ty->is_struct()
                     && Types::unqual(s->expr->a->ty) == Types::unqual(ret->ty->base)) {

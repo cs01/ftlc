@@ -73,6 +73,7 @@ void Parser::strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<E
         return;
     }
     const bool text = CxxTypes::pointee(obj->ty)->is_string();
+    if (text && name == "operator[]" && !CxxTypes::is_const(CxxTypes::pointee(obj->ty)) && !obj_const(obj)) return error(loc, "writing at s.size() would replace the string's terminator: write through at() or an iterator, or build a new string");
     if (name == "data") return error(loc, "nothing bounds a pointer from data(): {}", text ? "use c_str() for C, or a std::string_view" : "use the container, a std::span of it, or an index");
     if (!text && CxxTypes::bare(CxxTypes::pointee(obj->ty)->base)->kind == TypeKind::Bool && cxx_one_of(name, {"at", "front", "back"}))
         return error(loc, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
@@ -88,6 +89,37 @@ void Parser::strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<E
         for (usize i = 0; i < min(args.size(), usize(64)); ++i) moved |= u64{args[i]->xvalue} << i;
         for (SrcLoc at : {loc, obj->loc}) cxx_unit.named.try_emplace(CxxUnit::key(at), CxxUnit::Named{name, obj, {args.begin(), args.end()}, moved});
     }
+}
+
+// 'View v{x}': only a constructor says what a view class borrows. Tables at namespace scope are checked as tables.
+void Parser::strict_cxx_aggregate(const Expr* obj, SrcLoc loc) {
+    if (!fn_ || !fn_depth_ || !obj->ty->is_struct() || !obj->ty->sd || !obj->ty->sd->user_class || in_pattern_ || unevaluated()) return;
+    if (!loc.line) loc = obj->loc;
+    if (!strict_refuses(loc)) return;
+    CxxTypes types{*this, {}, {}};
+    const CxxClass* k = types.cls(obj->ty);
+    if (!k->std && !k->closure && (k->unsafe || (k->borrows && !k->owner)))
+        error(loc, "this builds a class that holds a borrow, or an __unsafe one, without a constructor, which is what says what it borrows: give the class a constructor");
+}
+
+// 'a.v' where v is a borrow: callers know what a view class's methods return, not what its fields hold.
+void Parser::strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc) {
+    if (!fn_ || in_pattern_ || unevaluated() || (obj->kind == ExprKind::Deref && obj->a->kind == ExprKind::Var && interner().name(obj->a->var->name) == "this") || !strict_refuses(loc)) return;
+    std::function<const StructDef*(const StructDef*)> holder = [&](const StructDef* sd) -> const StructDef* {
+        if (!sd->fields.empty() && f >= sd->fields.data() && f < sd->fields.data() + sd->fields.size()) return sd;
+        for (const BaseSpec& b : sd->bases)
+            if (const StructDef* in = b.ty && b.ty->sd ? holder(b.ty->sd) : nullptr) return in;
+        return nullptr;
+    };
+    const StructDef* in = obj->ty->sd ? holder(obj->ty->sd) : nullptr;
+    if (!in || !in->user_class) return;
+    CxxTypes types{*this, {}, {}};
+    const CxxClass& k = types.cls(in);
+    if (k.std || k.closure || k.unsafe || !types.borrows(f->ty) || k.owner || (k.facts && k.facts->field_lifetime.contains(f->name))) return;
+    // The class's own code may, and so may a lambda in it.
+    for (const StructDef* at = fn_->cls ? fn_->cls->sd : nullptr; at; at = at->is_closure && at->outer ? at->outer->sd : nullptr)
+        if (at == in) return;
+    error(loc, "this reads what a view class borrows from outside the class, where nothing ties it to what it came from: add a method that returns it, or annotate the field [[clang::lifetime(name)]]");
 }
 
 // std::swap and std::invoke, which become what they do before any call is seen.
@@ -341,6 +373,8 @@ struct CxxRules {
         const Type* made = fn->ty->base;
         if (frame(fn) || (made && made->is_struct() && made->sd && made->sd->is_closure && std::ranges::any_of(made->sd->methods, frame))) return;
         for (const Field& x : fn->cls->sd->fields)
+            if (x.ty->kind == TypeKind::Array) return report(fn->loc, "a lambda that copies a built-in array is not checked: use std::array");
+        for (const Field& x : fn->cls->sd->fields)
             if ((x.ty->kind == TypeKind::Ref || x.ty->kind == TypeKind::Ptr) && !x.ty->copy_in && interner().name(x.name) != "this" && ty.borrows(x.ty->base) && !(ty.cls(x.ty->base) && ty.cls(x.ty->base)->closure))
                 return report(fn->loc, "a lambda that captures a view, reference or iterator by reference could make it point at something shorter-lived: capture it by value");
     }
@@ -537,7 +571,7 @@ struct CxxRules {
             if (!c.std || !op || c.ctor || c.method) continue;
             if (mutates(op) && k && k->borrows)
                 for (const Field& x : sd->fields)
-                    if (op->ty->params.size() > op->hidden && (!c.member.starts_with("for_each") || !op->ty->params[op->hidden]->copy_in ? ty.param_writes(op, op->hidden) : true))
+                    if (!c.member.starts_with("for_each") || (op->ty->params.size() > op->hidden && (op->ty->params[op->hidden]->copy_in || ty.param_writes(op, op->hidden))))
                     if (x.ty->kind == TypeKind::Struct && ty.borrows(x.ty))
                         report(at, "a mutable lambda could keep a view of one element until the next call, when it is gone: keep an index");
             const Type* r = op->ty->base;

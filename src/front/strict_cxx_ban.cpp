@@ -248,6 +248,8 @@ struct CxxTokens {
             return;
         }
         Name d = declared(at);
+        // 'std::string_view v [[clang::lifetime(a)]];'
+        if (!d.at && n == "lifetime" && at > from && t[at - 1].kind == Tok::Ident) d = {at - 1, 'v'};
         if (!d.at) return;
         if (a == Ann::Nullable || a == Ann::Nonnull) {
             if (d.what == 'f' && !code) (a == Ann::Nullable ? fn(d.at).nullable : fn(d.at).nonnull) = true;
@@ -477,6 +479,10 @@ struct CxxTokens {
             if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
                 refuse(i, "a designator into a member that is already set replaces part of it: initialize each member once");
             if (k == Tok::KwGoto) refuse(i, word_banned("goto"));
+            // A call on this object: a declaration has a type before the name.
+            if (k == Tok::Ident && t[i].sym == S_operator && n == Tok::LBrack
+                && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn))
+                refuse(i, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
             if (k == Tok::KwTemplate) own_fields(i, refuse);
             if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, "an expansion statement is not checked: use a loop or a fold");
         }

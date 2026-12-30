@@ -8603,6 +8603,7 @@ Expr* Parser::elide_elements(Type* at, Expr* list) {
 }
 
 Expr* Parser::aggregate_init(Expr* obj, Expr* list) {
+    if (strict_cxx && !(list->lv_comma && list->args().empty())) [[unlikely]] strict_cxx_aggregate(obj, list->loc);
     if (sfinae_ && obj->ty->is_struct()
         && (((list->lv_comma || !in_runtime()) && !list->args().empty()
              && (obj->ty->sd->hidden_fields || obj->ty->sd->polymorphic || obj->ty->sd->inherit_ctors

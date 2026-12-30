@@ -2250,6 +2250,7 @@ Expr* Parser::postfix_field(Expr* e, bool arrow) {
     qualified_call_ = false;
     check_member_access(e->ty, name, loc);
     bool xv = e->xvalue || (!arrow && cxx() && is_rvalue(e));
+    if (strict_cxx) [[unlikely]] strict_cxx_member(e, fd, name_loc);
     return postfix(field_of(e, off, fd, xv, sanitize.checks && cxx() ? &name_loc : nullptr));
 }
 
@@ -2855,6 +2856,7 @@ Expr* Parser::finish_member(Expr* e, u32 name, const MemberSyntax& syntax, Membe
         member_entities(e->ty, nm, loc);
         fatal(loc, "no member named '{}' in '{}'", nm, Types::display(Types::unqual(e->ty)));
     }
+    if (strict_cxx) [[unlikely]] strict_cxx_member(e, fd, loc);
     return field_of(e, off, fd, e->xvalue || syntax.of_prvalue);
 }
 
