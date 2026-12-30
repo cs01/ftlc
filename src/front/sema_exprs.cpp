@@ -2098,6 +2098,8 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (op == ExprKind::Shl || op == ExprKind::Shr) {
         if (lt->is_float() || rt->is_float()) bad_operands(op, l, r, loc);
         Type* t = promote(lt);
+        if (strict_rules && r->kind == ExprKind::Int && rt->is_integer() && u64(r->ival) >= int_width(t))
+            strict_refuse(loc, "this shift is by at least the width of the type (or by a negative count), which is undefined: use a count below the width");
         if (bool neg = r->ival < 0 && !rt->is_unsigned(); r->kind == ExprKind::Int && rt->is_integer()
             && (neg ? warn_on(Warn::ShiftCountNegative)
                     : u64(r->ival) >= int_width(t) && warn_on(Warn::ShiftCountOverflow))

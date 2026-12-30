@@ -214,7 +214,7 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
 [[gnu::always_inline]] bool Parser::implicit_conv_candidate(const Expr* e, const Type* to) {
     const Type* f = e->ty;
     return f && (u8(u8(f->kind) - u8(TypeKind::Ptr)) <= 2
-                 || to->kind == TypeKind::Ptr);
+                 || to->kind == TypeKind::Ptr || (strict_rules && f->is_float() && to->is_integer()));
 }
 
 [[gnu::noinline]] void Parser::implicit_conv_test(Expr* e, Type* to) {

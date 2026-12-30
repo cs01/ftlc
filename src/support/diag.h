@@ -123,6 +123,8 @@ enum class Warn : u8 {
     Count
 };
 [[nodiscard]] bool warn_on(Warn w);
+// This warning is an error now, whatever flags and pragmas say. Warn::Count: none.
+extern Warn diag_forced;
 [[nodiscard]] bool warn_requested(Warn w);
 [[nodiscard]] bool warn_explicit(Warn w);
 [[nodiscard]] int warn_permerror(Warn w);

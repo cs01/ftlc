@@ -1752,6 +1752,7 @@ Expr* Parser::unary_full() {
                     return postfix(lit);
                 }
                 if (!cxx() && fn_ && t->is_ptr() && has_vla(t->base)) [[unlikely]] {
+                    if (strict_rules) strict_refuse(loc, "an array length in this cast is known only at run time and nothing checks it: use a constant length");
                     bool effects = false;
                     for (Type* a = t->base; a->kind == TypeKind::Array; a = a->base) effects |= has_effects(a->vla());
                     if (Expr* pre = effects ? freeze_vla_bounds(t, loc) : nullptr)

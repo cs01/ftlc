@@ -708,6 +708,7 @@ Expr* Parser::strict_value(Expr* e, usize at, SrcLoc loc) {
         strict_resolve(*n);
         e = strict_own_node(e, loc);
         strict_.forges[e] = n;
+        strict_forged(e, *n, at);
         if (!soft_depth) strict_show("value", String(ann_info(n->kind).text), n->loc, nullptr, nullptr, n->text);
     }
     return e;

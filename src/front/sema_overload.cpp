@@ -3111,7 +3111,8 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
     if (fold_wide() && !cxx() && f->c_runtime && !rt_folding_ && !in_runtime() && !unevaluated())
         if (Expr* e = rt_fold(f, args, loc)) return e;
     if (f->attrs & FnAttr::Deprecated) warn_deprecated_call(f, loc);
-    if ((f->runtime || !format_attr_.empty()) && warn_on(Warn::Format) && !in_runtime() && !in_template_code())
+    if (strict_rules) strict_call(f, args, loc);
+    if ((f->runtime || !format_attr_.empty()) && (warn_on(Warn::Format) || strict_rules) && !in_runtime() && !in_template_code())
         check_format_call(f, interner().name(f->name), args, loc);
     if (f->c_runtime && !f->cls) {
         StringView n = interner().name(f->name);
