@@ -186,9 +186,14 @@ struct CxxRules {
         // The object may be of a trusted class that names this base's method in a using-declaration.
         if (!c.std && c.system && !vouched(f, c) && !(c.method && n > self && vouched(strip(e->args()[self])->ty)))
             return report(e->loc, "nothing is known of what '" + c.member + "' keeps or changes: describe it with __unsafe or API notes, or do not call it");
+        if (c.std && obj && ty.freeing_views(f->cls))
+            for (usize i = first + (c.member != "fill"); i < n; ++i)
+                if (ty.freeing_view(f->ty->params[i]) && ty.freeing_view(e->args()[i]->ty) && (c.ctor || cxx_one_of(c.member, {"assign", "resize", "fill", "insert"})) && !(c.member == "insert" && n == first + 2))
+                    return report(e->loc, "each element gets a copy of one view, and changing memory through one can free what the others point to: add the views one at a time");
+        if (!c.std && !c.system && c.sret && ty.freeing_views(f->ty->params[0])) cxx_unit.unseen.push_back({e->loc, f});
         callables(e, f, c, obj, self, first, n);
         if (c.std) iterators(e, f, c, first, n);
-        if (c.std && !c.method && !f->cls) {
+        if (c.std && !c.method && !f->cls && !cxx_reserved(c.member)) {
             for (usize i = first; i < n; ++i) {
                 const Type* pt = CxxTypes::pointee(f->ty->params[i]);
                 if (cxx_one_of(c.member, {"make_exception_ptr", "throw_with_nested"}) && ty.borrows(pt))
@@ -197,7 +202,7 @@ struct CxxRules {
                 if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && strip(e->args()[i])->kind != ExprKind::Str && !c.sret
                     && !cxx_one_of(c.member, {"forward", "move", "size", "ssize", "make_unique", "make_shared"}))
                     return report(e->args()[i]->loc, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
-                if (!c.member.starts_with("get") && pt->is_struct() && pt->sd && !diag_line_in_system_header(pt->sd->methods.empty() ? 0 : pt->sd->methods[0]->loc.line) && !pt->sd->is_closure)
+                if (!c.member.starts_with("get") && pt->is_struct() && pt->sd && !pt->sd->methods.empty() && !diag_line_in_system_header(pt->sd->methods[0]->loc.line) && !pt->sd->is_closure)
                     cxx_unit.ranges.push_back({e->loc, pt->sd, false});
             }
         }
@@ -457,6 +462,10 @@ static i64 cxx_range_field(const Func* f, CxxTypes& ty, String* kind) {
 void Parser::strict_cxx_globals() {
     CxxTypes ty{*this, {}, {}};
     UnorderedSet<u64> told;
+    for (auto& [at, f] : cxx_unit.unseen)
+        if (!f->body && cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && told.insert(CxxUnit::key(at)).second)
+            error(at, "two views in this container could point to the same memory, and changing it through one can free what the other points to: hold "
+                      "read-only views, or indices");
     for (const CxxUnit::Range& r : cxx_unit.ranges) {
         const Func *b[2] = {}, *e[2] = {};
         auto take = [&](const Func* m, StringView n, bool constant) {

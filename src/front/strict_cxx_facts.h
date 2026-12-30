@@ -51,6 +51,7 @@ struct CxxUnit {
         bool loop;
     };
     Vec<Range> ranges;
+    Vec<Pair<SrcLoc, const Func*>> unseen; // calls whose result is judged by type unless the function's body is checked
     UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
     UnorderedSet<String> own_std; // the classes the unit's own standard headers declare

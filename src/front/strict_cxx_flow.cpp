@@ -147,6 +147,33 @@ struct CxxTypes {
         const CxxClass* k = cls(pointee(t));
         return k && k->facts && k->facts->shareable;
     }
+    // Whether changing a value of this type can free memory.
+    bool owns(const Type* t, int depth = 0) {
+        t = bare(t);
+        while (t->kind == TypeKind::Array) t = bare(t->base);
+        const CxxClass* k = cls(t);
+        if (!k || k->view || depth > 6) return false;
+        if (k->std && k->owner && k->name != "std::array" && k->name != "std::pair" && k->name != "std::tuple" && k->name != "std::optional") return true;
+        if (k->std)
+            return std::ranges::any_of(t->sd->bindings, [&](auto& b) { return b.second.ty && owns(b.second.ty, depth + 1); });
+        return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty, depth + 1); });
+    }
+    // A view through which memory can be freed.
+    bool freeing_view(const Type* t) {
+        const CxxClass* k = cls(pointee(t));
+        if (!k || !k->view || !k->writes) return false;
+        for (auto& [n, a] : pointee(t)->sd->bindings)
+            if (a.ty && owns(a.ty)) return true;
+        return false;
+    }
+    // A container that may hold two such views.
+    bool freeing_views(const Type* t) {
+        const CxxClass* k = cls(pointee(t));
+        if (!k || !k->std || !k->owner || cxx_one_of(k->name, {"std::optional", "std::unique_ptr", "std::shared_ptr", "std::function"})) return false;
+        for (auto& [n, a] : pointee(t)->sd->bindings)
+            if (a.ty && freeing_view(a.ty)) return true;
+        return false;
+    }
     const CxxCallee& callee(const Func* f) {
         auto [it, made] = callees.try_emplace(f);
         if (!made) return it->second;
@@ -556,7 +583,8 @@ struct CxxFlow {
             if (x.path.empty()) set(x.root, l);
             else {
                 std::erase_if(st.moved, [&](auto& m) { return m.first.within(x); });
-                if (!l.empty()) cxx_add(st.held[x.root], l);
+                if (const CxxClass* k = ty.cls(copy_param(x.root) ? x.root->ty->base : x.root->ty); !l.empty() && k && k->std && k->owner && to->ty->is_struct()) keep(x.root, l, at);
+                else if (!l.empty()) cxx_add(st.held[x.root], l);
             }
             if (to->ty->is_struct() || to->ty->is_ptr()) change(x, at, true, via);
         }
@@ -832,7 +860,7 @@ struct CxxFlow {
     void keep(const Var* v, const CxxLoans& in, SrcLoc at) {
         for (const CxxHeld& x : in)
             for (const CxxHeld& y : st.held[v])
-                if ((x.loan.writes || y.loan.writes) && overlaps(x.loan.place, y.loan.place) && !copy_of_ref(v)) {
+                if ((x.loan.writes || y.loan.writes) && overlaps(x.loan.place, y.loan.place) && (!copy_of_ref(v) || copy_param(v))) {
                     report(at, "this view overlaps one " + name(v) + " already holds, and code given both could free what one points to through the other: "
                                                                   "keep them in separate containers, or store indices");
                     goto done;
