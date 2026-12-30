@@ -259,7 +259,7 @@ struct Parser::FlowBuilder {
     }
     static bool zero(const Expr* e) { return bare(e)->kind == ExprKind::Int && !bare(e)->ival; }
     static bool expects(const Expr* e) {
-        if (e->kind != ExprKind::Call || !e->fn || e->args().empty() || !interner().name(e->fn->name).starts_with("__builtin_expect")) return false;
+        if (e->kind != ExprKind::Call || !e->fn || e->args().empty() || !Builtin::first(interner().name(e->fn->name))) return false;
         for (usize i = 1; i < e->args().size(); ++i)
             if (const ExprKind k = bare(e->args()[i])->kind; k != ExprKind::Int && k != ExprKind::Float) return false;
         return true;

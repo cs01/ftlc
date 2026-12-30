@@ -819,7 +819,7 @@ struct NullFlow {
         Callee c{fn};
         c.name = interner().name(fn->name);
         const auto& args = e->args();
-        if (c.name.starts_with("__builtin_expect") && !args.empty()) return vals[0];
+        if (Builtin::first(c.name) && !args.empty()) return vals[0];
         c.pointer = fn->dispatcher;
         c.system = !c.pointer && (fn->runtime || !fn->loc.line || diag_line_in_system_header(fn->loc.line));
         if (c.pointer) {
@@ -1148,7 +1148,7 @@ struct NullFlow {
                 const Element& s = in.elements[i];
                 const Expr* e = s.node.expr();
                 const bool looks_through = s.kind == EK::Value ? e->kind == ExprKind::Cast && e->ty->is_scalar() && !notes.forged(e) && !notes.cast(e)
-                    : s.kind == EK::Call && s.count && e->fn && interner().name(e->fn->name).starts_with("__builtin_expect");
+                    : s.kind == EK::Call && s.count && e->fn && Builtin::first(interner().name(e->fn->name));
                 if (looks_through) {
                     i = in.operands_of(s)[0];
                     continue;

@@ -18,6 +18,7 @@ namespace Libc {
 enum Fact : u32 {
     MayBeNull = 1u << 0, // returns null on failure or when nothing is found; headers seldom say so
     Ends = 1u << 1, // never returns
+    // Exactly the functions Safe C's prover believes this of: any other call may change every object others can reach.
     WritesNothing = 1u << 2, // changes no memory the program can name
     WritesArguments = 1u << 3, // writes only through its arguments
     TakesCharacter = 1u << 4, // takes a character or EOF, and indexes a table with it
@@ -29,12 +30,15 @@ enum Fact : u32 {
     ReturnsString = 1u << 10, // returns a string or null
     ReturnsInside = 1u << 11, // its result ends where the string it was given does
     ReturnsCharacter = 1u << 12, // returns a character or EOF
-    ReturnsCount = 1u << 13, // returns -1, or no more than its third argument
+    WantsEnd = 1u << 13, // reads to a terminator, and its limit is no promise that there is one
     CompilerKnows = 1u << 14, // the C library's whatever declares it
     HeaderDeclares = 1u << 15, // refused when the program declares it by hand
     ReadsOnly = 1u << 16, // leaves what an earlier call returned as it was
     AnyThread = 1u << 17, // takes and returns no pointer, and any thread may call it at any time
     NotYours = 1u << 18, // the program may not define one, as with every row that has an owner column
+    ReturnsLength = 1u << 19, // returns where the terminator of its string is
+    Terminates = 1u << 20, // ends the text it writes, unless it fails
+    StopsAtEnd = 1u << 21, // stops at the terminator or at its limit, whichever comes first
 };
 
 // Why no call is allowed; the texts are in 'reasons'.
@@ -104,6 +108,11 @@ struct Size {
     i8 ptr = -1, size = 0, times = -1;
 };
 
+// The arguments that say, multiplied, how many bytes it returns.
+struct Made {
+    i8 size = -1, times = -1;
+};
+
 struct Fn {
     StringView name;
     u32 facts = 0;
@@ -111,6 +120,8 @@ struct Fn {
     Ban ban = Ban::None;
     StringView closer = ""; // frees what it returns
     Size sizes[2] = {};
+    Made made = {};
+    i8 most = -1; // returns -1, or no more than this argument
 };
 
 // Sorted by name.
@@ -154,7 +165,7 @@ constexpr Fn functions[] = {
     {"access", ReadsString, OwnLib::Reads},
     {"acos", AnyThread}, {"acosf", AnyThread}, {"acosh", AnyThread}, {"acoshf", AnyThread}, {"acoshl", AnyThread},
     {"acosl", AnyThread}, {"alarm", AnyThread},
-    {"aligned_alloc", MayBeNull | WritesNothing | CompilerKnows | NotYours},
+    {"aligned_alloc", MayBeNull | WritesNothing | CompilerKnows | NotYours, OwnLib::None, Ban::None, "", {}, {1}},
     {"alloca", CompilerKnows},
     {"arc4random", AnyThread}, {"arc4random_stir", AnyThread}, {"arc4random_uniform", AnyThread},
     {"asctime", ReturnsString, OwnLib::UntilNextCall, Ban::SharedTime},
@@ -177,7 +188,7 @@ constexpr Fn functions[] = {
     {"bsearch", MayBeNull, OwnLib::InsideSecond},
     {"btowc", AnyThread},
     {"bzero", CompilerKnows | HeaderDeclares, OwnLib::Reads},
-    {"calloc", MayBeNull | WritesNothing | CompilerKnows, OwnLib::ZeroedOwner, Ban::None, "free"},
+    {"calloc", MayBeNull | WritesNothing | CompilerKnows, OwnLib::ZeroedOwner, Ban::None, "free", {}, {0, 1}},
     {"cbrt", AnyThread}, {"cbrtf", AnyThread}, {"cbrtl", AnyThread}, {"ceil", AnyThread}, {"ceilf", AnyThread},
     {"ceill", AnyThread},
     {"chdir", ReadsString},
@@ -225,7 +236,7 @@ constexpr Fn functions[] = {
     {"fesetround", AnyThread}, {"fetestexcept", AnyThread},
     {"fflush", WritesArguments, OwnLib::Reads},
     {"ffs", AnyThread}, {"ffsl", AnyThread}, {"ffsll", AnyThread},
-    {"fgetc", WritesArguments | ReturnsCharacter, OwnLib::Reads},
+    {"fgetc", ReturnsCharacter, OwnLib::Reads},
     {"fgetpos", 0, OwnLib::Reads},
     {"fgets", 0, OwnLib::InsideFirst, Ban::None, "", {{0, 1}}},
     {"fileno", 0, OwnLib::Reads},
@@ -235,10 +246,10 @@ constexpr Fn functions[] = {
     {"fminl", AnyThread}, {"fmod", AnyThread}, {"fmodf", AnyThread}, {"fmodl", AnyThread},
     {"fopen", MayBeNull | WritesNothing | TakesStrings | ReadsString | CompilerKnows, OwnLib::Owner, Ban::None, "fclose"},
     {"fork", AnyThread}, {"fpathconf", AnyThread},
-    {"fprintf", WritesArguments | TakesStrings | ReadsString | Prints | CompilerKnows, OwnLib::Reads},
+    {"fprintf", TakesStrings | ReadsString | Prints | CompilerKnows, OwnLib::Reads},
     {"fputc", WritesArguments, OwnLib::Reads},
     {"fputs", WritesArguments | TakesStrings | ReadsString, OwnLib::Reads},
-    {"fread", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}},
+    {"fread", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}, {}, 2},
     {"free", WritesNothing | CompilerKnows, OwnLib::Frees},
     {"freopen", MayBeNull | ReadsString, OwnLib::None, Ban::Reopen},
     {"frexp", CompilerKnows, OwnLib::Reads},
@@ -249,9 +260,9 @@ constexpr Fn functions[] = {
     {"fsync", AnyThread}, {"fsync_volume_np", AnyThread},
     {"ftell", 0, OwnLib::Reads},
     {"ftruncate", AnyThread}, {"funmount", AnyThread},
-    {"fwrite", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}},
+    {"fwrite", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}, {}, 2},
     {"gai_strerror", ReturnsString},
-    {"getc", WritesArguments | ReturnsCharacter, OwnLib::Reads},
+    {"getc", ReturnsCharacter, OwnLib::Reads},
     {"getc_unlocked", NotYours},
     {"getchar", ReturnsCharacter | AnyThread | NotYours},
     {"getchar_unlocked", NotYours},
@@ -335,7 +346,7 @@ constexpr Fn functions[] = {
     {"lstat", ReadsString, OwnLib::Reads},
     {"mach_absolute_time", AnyThread}, {"mach_approximate_time", AnyThread}, {"mach_continuous_approximate_time", AnyThread},
     {"mach_continuous_time", AnyThread}, {"mach_wait_until", AnyThread},
-    {"malloc", MayBeNull | WritesNothing | CompilerKnows, OwnLib::Owner, Ban::None, "free"},
+    {"malloc", MayBeNull | WritesNothing | CompilerKnows, OwnLib::Owner, Ban::None, "free", {}, {0}},
     {"malloc_good_size", AnyThread},
     {"mblen", 0, OwnLib::Reads, Ban::Conversion},
     {"mbstowcs", 0, OwnLib::Reads},
@@ -368,8 +379,8 @@ constexpr Fn functions[] = {
     {"popen", 0, OwnLib::Owner, Ban::None, "pclose"},
     {"posix2time", AnyThread}, {"posix_fadvise", AnyThread}, {"posix_fallocate", AnyThread}, {"posix_openpt", AnyThread},
     {"pow", AnyThread}, {"powf", AnyThread}, {"powl", AnyThread},
-    {"pread", ReturnsCount, OwnLib::Reads, Ban::None, "", {{1, 2}}},
-    {"printf", WritesArguments | TakesStrings | ReadsString | Prints | CompilerKnows, OwnLib::Reads},
+    {"pread", 0, OwnLib::Reads, Ban::None, "", {{1, 2}}, {}, 2},
+    {"printf", TakesStrings | ReadsString | Prints | CompilerKnows, OwnLib::Reads},
     {"pthread_getconcurrency", AnyThread}, {"pthread_is_threaded_np", AnyThread},
     {"pthread_jit_write_protect_supported_np", AnyThread}, {"pthread_main_np", AnyThread},
     {"pthread_mutex_lock", 0, OwnLib::Reads},
@@ -380,9 +391,9 @@ constexpr Fn functions[] = {
     {"ptsname", 0, OwnLib::None, Ban::SharedResult},
     {"ptsname_r", 0, OwnLib::Reads},
     {"putc", WritesArguments, OwnLib::Reads},
-    {"putchar", WritesArguments | AnyThread},
+    {"putchar", AnyThread},
     {"putenv", KeepsString, OwnLib::None, Ban::Environment},
-    {"puts", WritesArguments | TakesStrings | ReadsString, OwnLib::Reads},
+    {"puts", TakesStrings | ReadsString, OwnLib::Reads},
     {"putwchar", AnyThread},
     {"pwrite", 0, OwnLib::Reads, Ban::None, "", {{1, 2}}},
     {"qos_class_main", AnyThread}, {"qos_class_self", AnyThread},
@@ -391,14 +402,14 @@ constexpr Fn functions[] = {
     {"raise", AnyThread},
     {"rand", 0, OwnLib::None, Ban::Generator},
     {"random", 0, OwnLib::None, Ban::Generator},
-    {"read", ReturnsCount, OwnLib::Reads, Ban::None, "", {{1, 2}}},
+    {"read", 0, OwnLib::Reads, Ban::None, "", {{1, 2}}, {}, 2},
     {"readahead", AnyThread},
     {"readdir", 0, OwnLib::UntilNextCall},
-    {"realloc", MayBeNull | CompilerKnows, OwnLib::Reallocs, Ban::None, "free"},
+    {"realloc", MayBeNull | CompilerKnows, OwnLib::Reallocs, Ban::None, "free", {}, {1}},
     {"realpath", ReturnsString, OwnLib::Owner, Ban::WholePath, "free"},
     {"reboot", AnyThread},
-    {"recv", ReturnsCount, OwnLib::Reads, Ban::None, "", {{1, 2}}},
-    {"recvfrom", ReturnsCount, OwnLib::Reads, Ban::Address, "", {{1, 2}}},
+    {"recv", 0, OwnLib::Reads, Ban::None, "", {{1, 2}}, {}, 2},
+    {"recvfrom", 0, OwnLib::Reads, Ban::Address, "", {{1, 2}}, {}, 2},
     {"remainder", AnyThread}, {"remainderf", AnyThread}, {"remainderl", AnyThread},
     {"remove", WritesNothing | TakesStrings | ReadsString, OwnLib::Reads},
     {"rename", WritesNothing | TakesStrings | ReadsString, OwnLib::Reads},
@@ -454,7 +465,7 @@ constexpr Fn functions[] = {
     {"signal", 0, OwnLib::Callback},
     {"sigpause", AnyThread}, {"sigrelse", AnyThread}, {"sigsetmask", AnyThread}, {"sin", AnyThread}, {"sinf", AnyThread},
     {"sinh", AnyThread}, {"sinhf", AnyThread}, {"sinhl", AnyThread}, {"sinl", AnyThread}, {"sleep", AnyThread},
-    {"snprintf", WritesArguments | ReadsString | Prints | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1}}},
+    {"snprintf", WritesArguments | Terminates | ReadsString | Prints | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1}}},
     {"sockatmark", AnyThread}, {"socket", AnyThread},
     {"sprintf", ReadsString | Prints | CompilerKnows, OwnLib::Reads, Ban::AnyLength},
     {"sqrt", AnyThread}, {"sqrtf", AnyThread}, {"sqrtl", AnyThread},
@@ -467,30 +478,30 @@ constexpr Fn functions[] = {
     {"stat", ReadsString, OwnLib::Reads},
     {"stpcpy", CompilerKnows, OwnLib::None, Ban::AnyLength},
     {"stpncpy", CompilerKnows},
-    {"strcasecmp", WritesNothing | TakesStrings | ReadsString | CompilerKnows, OwnLib::Reads},
+    {"strcasecmp", TakesStrings | ReadsString | CompilerKnows, OwnLib::Reads},
     {"strcat", ReadsString | OtherResult | CompilerKnows | HeaderDeclares, OwnLib::InsideFirst, Ban::AnyLength},
     {"strchr", MayBeNull | WritesNothing | TakesStrings | ReadsString | ReturnsInside | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::InsideFirst},
     {"strcmp", WritesNothing | TakesStrings | ReadsString | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::Reads},
     {"strcoll", ReadsString, OwnLib::Reads},
     {"strcpy", ReadsString | OtherResult | CompilerKnows | HeaderDeclares, OwnLib::InsideFirst, Ban::AnyLength},
-    {"strcspn", WritesNothing | TakesStrings | ReadsString | CompilerKnows | ReadsOnly, OwnLib::Reads},
+    {"strcspn", TakesStrings | ReadsString | CompilerKnows | ReadsOnly, OwnLib::Reads},
     {"strdup", ReadsString | OtherResult | ReturnsString | CompilerKnows, OwnLib::Owner, Ban::None, "free"},
     {"strerror", ReturnsString | CompilerKnows, OwnLib::UntilNextCall, Ban::ErrorText},
     {"strftime", 0, OwnLib::Reads, Ban::None, "", {{0, 1}}},
     {"strlcat", ReadsString | CompilerKnows | HeaderDeclares, OwnLib::Reads},
     {"strlcpy", ReadsString | CompilerKnows | HeaderDeclares, OwnLib::Reads},
-    {"strlen", WritesNothing | TakesStrings | ReadsString | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::Reads},
-    {"strncasecmp", WritesNothing | TakesStrings | ReadsString | CompilerKnows, OwnLib::Reads},
+    {"strlen", WritesNothing | ReturnsLength | TakesStrings | ReadsString | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::Reads},
+    {"strncasecmp", WantsEnd | TakesStrings | ReadsString | CompilerKnows, OwnLib::Reads},
     {"strncat", CompilerKnows | HeaderDeclares, OwnLib::InsideFirst},
-    {"strncmp", WritesNothing | TakesStrings | ReadsString | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::Reads},
+    {"strncmp", WritesNothing | WantsEnd | TakesStrings | ReadsString | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::Reads},
     {"strncpy", CompilerKnows | HeaderDeclares, OwnLib::InsideFirst},
     {"strndup", ReadsString | OtherResult | ReturnsString | CompilerKnows, OwnLib::Owner, Ban::None, "free"},
-    {"strnlen", WritesNothing | TakesStrings | ReadsString, OwnLib::Reads, Ban::None, "", {{0, 1}}},
-    {"strpbrk", MayBeNull | WritesNothing | TakesStrings | ReadsString | ReturnsInside | CompilerKnows | ReadsOnly, OwnLib::InsideFirst},
+    {"strnlen", WritesNothing | StopsAtEnd | TakesStrings | ReadsString, OwnLib::Reads, Ban::None, "", {{0, 1}}, {}, 1},
+    {"strpbrk", MayBeNull | TakesStrings | ReadsString | ReturnsInside | CompilerKnows | ReadsOnly, OwnLib::InsideFirst},
     {"strrchr", MayBeNull | WritesNothing | TakesStrings | ReadsString | ReturnsInside | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::InsideFirst},
     {"strsep", KeepsString, OwnLib::None, Ban::Remembers},
     {"strsignal", ReturnsString},
-    {"strspn", WritesNothing | TakesStrings | ReadsString | CompilerKnows | ReadsOnly, OwnLib::Reads},
+    {"strspn", TakesStrings | ReadsString | CompilerKnows | ReadsOnly, OwnLib::Reads},
     {"strstr", MayBeNull | WritesNothing | TakesStrings | ReadsString | ReturnsInside | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::InsideFirst},
     {"strtod", WritesArguments | TakesStrings | ReadsString | CompilerKnows, OwnLib::EndOut},
     {"strtof", WritesArguments | TakesStrings | ReadsString | CompilerKnows, OwnLib::EndOut},
@@ -567,6 +578,11 @@ constexpr const Fn* find(StringView n) {
 constexpr bool has(StringView n, u32 facts) {
     const Fn* f = find(n);
     return f && (f->facts & facts);
+}
+// Does it return memory nothing points to yet? 'realloc' may return what it was given.
+constexpr bool new_memory(StringView n) {
+    const Fn* f = find(n);
+    return f && f->made.size >= 0 && f->own != OwnLib::Reallocs;
 }
 
 consteval bool sorted() {

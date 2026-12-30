@@ -250,18 +250,6 @@ bool same(const Expr* a, const Expr* b) {
     }
 }
 
-template <usize N>
-bool among(StringView n, const StringView (&names)[N]) { return contains(names, n); }
-
-// The library functions Safe C's prover knows to change nothing. Any other call may change every object that others can reach.
-bool writes_nothing(StringView n) {
-    if (among(n, {"strcasecmp", "strncasecmp", "strcspn", "strspn", "strpbrk"})) return false;
-    return Libc::has(n, Libc::WritesNothing);
-}
-// And those that change only what they are given.
-bool writes_arguments(StringView n) {
-    return Libc::has(n, Libc::WritesArguments) && !among(n, {"fgetc", "fprintf", "getc", "printf", "putchar", "puts"});
-}
 // For the order of operands: what the compiler works out itself has no effects, and what printf and its kin are
 // lowered to writes only to the buffer __ftl_sink_open is given.
 bool no_effects(StringView n) {
@@ -2015,7 +2003,7 @@ struct Parser::StrictBounds {
                     return split(e->a, no);
                 break;
             case ExprKind::Call:
-                if (e->fn && interner().name(e->fn->name).starts_with("__builtin_expect") && !e->args().empty()) {
+                if (e->fn && Builtin::first(interner().name(e->fn->name)) && !e->args().empty()) {
                     // The call is over before its value decides anything, and it may have written to any object.
                     const Expr* on = e->args()[0];
                     if (assuming) return split(on, no);
@@ -3181,7 +3169,7 @@ struct Parser::StrictBounds {
         Callee c{fn};
         c.name = interner().name(fn->name);
         const auto& args = e->args();
-        if (c.name.starts_with("__builtin_expect") && !args.empty()) {
+        if (Builtin::first(c.name) && !args.empty()) {
             Val v = eval(args[0]);
             for (usize i = 1; i < args.size(); ++i) eval(args[i]);
             wrote({});
@@ -3250,12 +3238,11 @@ struct Parser::StrictBounds {
                           "declare it with the annotation the parameter has", text(bare(a)->a), callee);
                 continue;
             }
-            if (c.system && (c.name == "strncmp" || c.name == "strncasecmp") && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) {
+            if (c.system && Libc::has(c.name, Libc::WantsEnd) && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) {
                 flat(loc, "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", callee, text(a));
                 continue;
             }
-            // It stops at the terminator or at its limit, whichever comes first.
-            if (c.system && c.name == "strnlen" && !other_end(vals[where[i]].p)
+            if (c.system && Libc::has(c.name, Libc::StopsAtEnd) && !other_end(vals[where[i]].p)
                 && (vals[where[i]].p.kind == Ptr::Terminated || vals[where[i]].p.ended)) continue;
             if (s.kind == Ptr::Terminated && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) as_string(e, c, where, i, vals[where[i]].p, loc);
             give(vals[where[i]], s, t, a, loc, Argument, site);
@@ -3282,11 +3269,11 @@ struct Parser::StrictBounds {
                 }
 
         // What it leaves behind.
-        if (!(c.system && writes_nothing(c.name)))
+        if (!(c.system && Libc::has(c.name, Libc::WritesNothing)))
             for (u32 q = 1; q < places.size(); ++q)
                 if (u32 v = made(Known::Len, q, 0)) kill(v);
-        if (c.system && writes_nothing(c.name)) {
-        } else if (c.system && writes_arguments(c.name)) {
+        if (c.system && Libc::has(c.name, Libc::WritesNothing)) {
+        } else if (c.system && Libc::has(c.name, Libc::WritesArguments)) {
             for (usize i = 0; i < where.size(); ++i) {
                 const Type* t = args[where[i]]->ty;
                 if (!t->is_ptr() || to_const(t)) continue;
@@ -3309,7 +3296,7 @@ struct Parser::StrictBounds {
     }
     static bool opaque_file(const Type* t) {
         static constexpr StringView names[] = {"FILE", "_IO_FILE", "__sFILE", "__ftl_FILE"};
-        return t->base->sd && among(interner().name(t->base->sd->name), names);
+        return t->base->sd && contains(names, interner().name(t->base->sd->name));
     }
     static bool holds_pointer(const Type* t) {
         while (t->kind == TypeKind::Array) t = t->base;
@@ -3554,7 +3541,7 @@ struct Parser::StrictBounds {
         Val v;
         const Type* t = e->ty;
         if (t->is_integer()) {
-            if (c.system && c.name == "strlen" && !where.empty()) {
+            if (c.system && Libc::has(c.name, Libc::ReturnsLength) && !where.empty()) {
                 const Ptr& s = vals[where[0]].p;
                 if (s.kind == Ptr::Terminated && s.base && is_const(s.off, 0)) return v.n = lin_var(ranged(id(Known::Len, s.base))), v;
             }
@@ -3562,11 +3549,9 @@ struct Parser::StrictBounds {
             if (!c.system) return v;
             if (c.name == "__ftl_sink_close" && sink.second && sink.first == vals[0].p.local) st.zeros.push_back({sink.second, 0, v.n.t[0].v});
             if (Libc::has(c.name, Libc::ReturnsCharacter)) learn(plus(v.n, -255)), learn(plus(lin(-1), v.n, -1));
-            if (Libc::has(c.name, Libc::ReturnsCount) && numbers.size() > 2) learn(minus(v.n, numbers[2])), learn(plus(lin(-1), v.n, -1));
-            if ((c.name == "fread" || c.name == "fwrite") && numbers.size() > 2) learn(minus(v.n, numbers[2]));
-            if (c.name == "strnlen" && numbers.size() > 1) learn(minus(v.n, numbers[1]));
-            // snprintf ends what it writes unless it fails.
-            if (c.name == "snprintf" && !where.empty() && numbers.size() > 1) {
+            if (const Libc::Fn* lib = Libc::find(c.name); lib && lib->most >= 0 && numbers.size() > usize(lib->most))
+                learn(minus(v.n, numbers[usize(lib->most)])), learn(plus(lin(-1), v.n, -1));
+            if (Libc::has(c.name, Libc::Terminates) && !where.empty() && numbers.size() > 1) {
                 const Ptr& s = vals[where[0]].p;
                 if (s.known && s.base && is_const(s.off, 0) && proves(plus(lin(1), numbers[1], -1))) st.zeros.push_back({s.base, 0, v.n.t[0].v});
             }
@@ -3583,20 +3568,17 @@ struct Parser::StrictBounds {
         v.p.type = rt, v.p.level = 0;
         if (c.pointer) return v;
         Lin size = unknown();
-        if (c.name == "malloc" && !numbers.empty()) size = numbers[0];
-        if (c.name == "calloc" && numbers.size() > 1) size = times_known(numbers[0], numbers[1]);
-        if ((c.name == "realloc" || c.name == "aligned_alloc") && numbers.size() > 1) size = numbers[1];
-        if (c.name == "__ftl_alloc") size = vla_size(e, numbers);
-        const bool allocates = c.name == "malloc" || c.name == "calloc" || c.name == "realloc" || c.name == "aligned_alloc" || c.name == "__ftl_alloc";
-        bool promised = false;
-        if (const auto [a, b] = c.fn ? p.strict_alloc_size(c.fn) : Pair<int, int>{}; a > 0 && s.kind == Ptr::Single) {
-            promised = true;
-            const auto arg = [&](int k) { return usize(k) <= numbers.size() ? numbers[usize(k) - 1] : unknown(); };
-            size = b ? times_known(arg(a), arg(b)) : arg(a);
-        }
-        if (!(allocates && c.system) && !promised) return v;
+        const Libc::Fn* lib = c.system ? Libc::find(c.name) : nullptr;
+        const auto sized = [&](int bytes, int times) {
+            const auto arg = [&](int k) { return usize(k) < numbers.size() ? numbers[usize(k)] : unknown(); };
+            size = times < 0 ? arg(bytes) : times_known(arg(bytes), arg(times));
+        };
+        if (const auto [a, b] = c.fn ? p.strict_alloc_size(c.fn) : Pair<int, int>{}; a > 0 && s.kind == Ptr::Single) sized(a - 1, b - 1);
+        else if (lib && lib->made.size >= 0) sized(lib->made.size, lib->made.times);
+        else if (c.system && c.name == "__ftl_alloc") size = vla_size(e, numbers);
+        else return v;
         v.p.kind = Ptr::Wide, v.p.counted = true, v.p.off = lin(0), v.p.cnt = size, v.p.known = size.ok;
-        v.p.mem = c.name == "realloc" ? Mem::Any : Mem::Alloc;
+        v.p.mem = lib && !Libc::new_memory(c.name) ? Mem::Any : Mem::Alloc;
         v.p.from = expr_ids.try_emplace(e, u32(expr_ids.size())).first->second + 1;
         return v;
     }
@@ -3890,11 +3872,10 @@ struct Parser::StrictBounds {
     }
     void note_write(const Expr* e) {
         if (e->a->kind != ExprKind::Var) return;
-        static constexpr StringView allocators[] = {"malloc", "calloc", "aligned_alloc"};
         written.insert(e->a->var);
         const Expr* from = e->kind == ExprKind::Assign ? bare(e->b) : nullptr;
         const bool none_yet = from && from->kind == ExprKind::Int && !from->ival;
-        const bool news = from && from->kind == ExprKind::Call && from->fn && among(interner().name(from->fn->name), allocators);
+        const bool news = from && from->kind == ExprKind::Call && from->fn && Libc::new_memory(interner().name(from->fn->name));
         (none_yet || news ? newly : stale).insert(e->a->var);
     }
     // A variable whose address goes anywhere but straight into an access can be reached by others.

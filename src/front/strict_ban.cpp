@@ -1974,9 +1974,8 @@ void Parser::strict_atomic_pointer(const Expr* e, SrcLoc loc) {
 bool Parser::strict_lowers() const {
     if (cxx() || !fn_ || ice_ || strict_.lowered_at == pos_ || peek(1).kind != Tok::LParen || in_runtime()) return false;
     const StringView n = interner().name(peek().sym);
-    // These are no calls to Safe C, or the prover sees the call itself.
-    if (n.starts_with("__builtin_expect") || n.starts_with("atomic_") || n.starts_with("__builtin_safec")
-        || one_of(n, {"__builtin_offsetof", "__builtin_choose_expr", "__builtin_types_compatible_p", "__builtin_has_attribute", "__builtin_convertvector"})) return false;
+    // The prover sees the call itself, or it is none to Safe C.
+    if (const Builtin::Kind k = Builtin::kind(n); k == Builtin::Kind::First || k == Builtin::Kind::Syntax || n.starts_with("atomic_") || n == "__builtin_safec_take") return false;
     if (Libc::has(n, Libc::WritesNothing | Libc::WritesArguments)) return false;
     return n.starts_with("__builtin_") || builtin_name(peek().sym);
 }
@@ -1995,38 +1994,10 @@ Expr* Parser::strict_was_call(Expr* e) {
     return e;
 }
 
-// Is '__builtin_' + b one of GCC's that Clang does not have? Safe C refuses those as calls of functions nothing declares.
-// GCC takes the prefix on every library function, Clang only on the ones listed here.
-static bool strict_not_in_clang(StringView b) {
-    static constexpr StringView library[] = {
-        "abort", "abs", "acos", "acosf", "acosh", "acoshf", "acoshl", "acosl", "alloca", "asin", "asinf", "asinh", "asinhf", "asinhl", "asinl",
-        "atan", "atan2", "atan2f", "atan2l", "atanf", "atanh", "atanhf", "atanhl", "atanl", "bcmp", "bcopy", "bzero", "calloc", "cbrt", "cbrtf",
-        "cbrtl", "ceil", "ceilf", "ceill", "copysign", "copysignf", "copysignl", "cos", "cosf", "cosh", "coshf", "coshl", "cosl", "erf", "erfc",
-        "erfcf", "erfcl", "erff", "erfl", "exp", "exp2", "exp2f", "exp2l", "expf", "expl", "expm1", "expm1f", "expm1l", "fabs", "fabsf", "fabsl",
-        "fdim", "fdimf", "fdiml", "ffs", "ffsl", "ffsll", "floor", "floorf", "floorl", "fma", "fmaf", "fmal", "fmax", "fmaxf", "fmaxl", "fmin",
-        "fminf", "fminl", "fmod", "fmodf", "fmodl", "fprintf", "free", "frexp", "fscanf", "hypot", "hypotf", "hypotl", "ilogb", "ilogbf", "ilogbl",
-        "index", "labs", "ldexp", "ldexpf", "ldexpl", "lgamma", "lgammaf", "lgammal", "llabs", "llrint", "llrintf", "llrintl", "llround", "llroundf",
-        "llroundl", "log", "log10", "log10f", "log10l", "log1p", "log1pf", "log1pl", "log2", "log2f", "log2l", "logb", "logbf", "logbl", "logf",
-        "logl", "longjmp", "lrint", "lrintf", "lrintl", "lround", "lroundf", "lroundl", "malloc", "memchr", "memcmp", "memcpy", "memmove", "mempcpy",
-        "memset", "nearbyint", "nearbyintf", "nearbyintl", "nextafter", "nextafterf", "nextafterl", "nexttoward", "nexttowardf", "nexttowardl", "pow",
-        "powf", "powl", "printf", "realloc", "remainder", "remainderf", "remainderl", "rindex", "rint", "rintf", "rintl", "round", "roundf", "roundl",
-        "scalbln", "scalblnf", "scalblnl", "scalbn", "scalbnf", "scalbnl", "scanf", "setjmp", "sin", "sinf", "sinh", "sinhf", "sinhl", "sinl",
-        "snprintf", "sprintf", "sqrt", "sqrtf", "sqrtl", "sscanf", "stpcpy", "stpncpy", "strcasecmp", "strcat", "strchr", "strcmp", "strcpy",
-        "strcspn", "strdup", "strlcat", "strlcpy", "strlen", "strncasecmp", "strncat", "strncmp", "strncpy", "strndup", "strpbrk", "strrchr",
-        "strspn", "strstr", "tan", "tanf", "tanh", "tanhf", "tanhl", "tanl", "tgamma", "tgammaf", "tgammal", "trunc", "truncf", "truncl", "vfprintf",
-        "vfscanf", "vprintf", "vscanf", "vsnprintf", "vsprintf", "vsscanf", "wcscmp", "wcslen", "wcsncmp", "wmemchr", "wmemcmp", "wmemcpy",
-        "wmemmove",
-    };
-    static constexpr StringView others[] = {"add_overflow_p", "sub_overflow_p", "mul_overflow_p", "apply", "apply_args", "return", "assoc_barrier",
-        "cexpi", "cexpif", "cexpil", "clrsbg", "ffsg", "parityg", "has_attribute", "isinff", "isinfl", "shuffle", "speculation_safe_value", "syscall",
-        "va_arg_pack", "va_arg_pack_len"};
-    return Libc::find(b) ? !contains(library, b) : contains(others, b);
-}
-
 void Parser::strict_builtins() {
     for (usize k = user_start_; k + 1 < toks_.size(); ++k) {
         const Token& t = toks_[k];
-        if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen) continue;
+        if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen || runtime_c_pos(k)) continue;
         const StringView n = interner().name(t.sym);
         if (!n.starts_with("__") && n != "va_arg" && n != "atomic_init") continue;
         const bool sync = n.starts_with("__atomic_") || n == "__sync_synchronize"
@@ -2038,17 +2009,8 @@ void Parser::strict_builtins() {
             why = "nothing checks how many arguments there are or their types: pass an array and its length";
         } else if (sync && n.find("fence") == StringView::npos) {
             why = "it accesses memory without any check: use the '_Atomic' type and the functions of <stdatomic.h>";
-        } else if (n.starts_with("__builtin_")) {
-            const StringView b = n.substr(10);
-            if ((b.starts_with("mem") && !one_of(b, {"memcpy", "memmove", "memset"})) || b.starts_with("str") || b.starts_with("stp")
-                || b.ends_with("_chk") || b.starts_with("wmem") || b.starts_with("wcs") || b.ends_with("printf") || b.ends_with("scanf")
-                || one_of(b, {"bzero", "bcopy", "bcmp", "index", "rindex", "counted_by_ref", "launder", "assume_aligned", "longjmp",
-                              "setjmp", "return_address", "frame_address", "extract_return_addr", "char_memchr", "return", "apply", "apply_args",
-                              "align_up", "align_down", "is_aligned", "nontemporal_load", "nontemporal_store", "alloca_with_align", "malloc",
-                              "calloc", "realloc", "puts", "putchar", "frexp", "frexpf", "frexpl", "modf", "modff", "modfl", "remquo", "remquof",
-                              "remquol", "sincos", "sincosf", "sincosl"}))
-                why = "it takes a pointer without its bounds, so nothing checks it: call the C library's function";
-            else if (strict_not_in_clang(b)) why = "Clang does not have it: call the C library's function, or write it out";
+        } else if (n.starts_with("__builtin_") && Builtin::kind(n) == Builtin::Kind::Refused) {
+            why = "it takes a pointer without its bounds, or Clang does not have it: call the C library's function";
         }
         if (why.empty() || diag_line_in_system_header(t.line) || covered_by_unsafe(toks_, lx_.strict_recs, user_start_, k, true)) continue;
         error(t.loc(), "'{}' is refused, because {}", String(n), why);
