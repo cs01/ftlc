@@ -134,6 +134,7 @@ bool strict_dump = false;
 bool strict_ownership = true;
 bool strict_bounds_off = false;
 bool strict_redeclared = true;
+bool strict_macros = true;
 bool strict_rules = false;
 i64 c_stdc_version = 202311;
 bool gnu89_inline = false;

@@ -105,7 +105,7 @@ for (const s of suites) {
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
         expected: new Set([...expectedLines(own, prefixes), ...headers.flatMap(h => expectedLines(parts.get(h)!, prefixes, h))]),
         text: at => { const k = at.lastIndexOf(":"); return ((k < 0 ? own : parts.get(at.slice(0, k)))?.[+at.slice(k + 1) - 1] ?? "").trim(); },
-        flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r),
+        flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : "", /%clang_cc1/.test(r) && !/-include safec\.h/.test(r) ? "--strict-macros=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r),
         // The driver turns bounds safety on by itself, cc1 only where the test says so.
         unbounded: s.id != "cxx" && /%clang_cc1/.test(r) && !/-fbounds-safety/.test(r)});
     }
