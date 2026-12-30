@@ -223,11 +223,7 @@ struct CxxRules {
         return cxx_one_of(n, {"return_value", "return_void", "await_transform", "yield_value", "unhandled_exception", "initial_suspend", "final_suspend",
                               "get_return_object", "await_ready", "await_suspend", "await_resume"});
     }
-    static const Func* call_operator(const StructDef* sd) {
-        for (const Func* m : sd->methods)
-            if (interner().name(m->method) == "operator()") return m;
-        return nullptr;
-    }
+    static const Func* call_operator(const StructDef* sd) { return CxxTypes::call_operator(sd); }
 
     // A class whose author says it can be used from checked code.
     bool vouched(const Type* t) {
@@ -336,6 +332,7 @@ struct CxxRules {
             for (const Expr* o = e->args()[self]; o; o = o->kind == ExprKind::Call && !o->args().empty() ? o->args()[0] : o->a)
                 if (o->kind == ExprKind::Var && o->var->global && ty.built_in_var(o->var)) return report(e->loc, "every thread shares the settings that say how much this reads: use std::getline");
         callables(e, f, c, obj, self, first, n);
+        views_handed_on(e, f, c, first, n);
         if (c.std) iterators(e, f, c, first, n);
         if (c.cls.ends_with("coroutine_handle") || (obj && obj->name.ends_with("coroutine_handle"))) return report(e->loc, "nothing follows what a coroutine handle refers to: await the task, or use a generator");
         if (c.std && ((!c.method && !f->cls && !cxx_reserved(c.member)) || (c.member == "operator()" && c.cls.contains("ranges")))) {
@@ -545,6 +542,37 @@ struct CxxRules {
         }
     }
 
+    // A container variable or a parameter, given as a span: the flow walk follows a container of views only through its own variable.
+    bool named_views(const Expr* e) {
+        while (e->kind == ExprKind::Cast && e->a) e = e->a;
+        if (e->kind != ExprKind::Comma) return false;
+        const Expr* made = strip(e->a);
+        const Expr* from = made->kind == ExprKind::Assign ? made->b : made->kind == ExprKind::Call && made->fn && ty.callee(made->fn, made).ctor && made->args().size() == 2 ? made->args()[1] : nullptr;
+        if (!from) return false;
+        while ((from->kind == ExprKind::Cast || from->kind == ExprKind::AddrOf || from->kind == ExprKind::Deref) && from->a) from = from->a;
+        if (from->kind != ExprKind::Var || from->var->is_temp) return false;
+        if (std::ranges::contains(fn->params, from->var)) return true;
+        const CxxClass* k = ty.cls(from->var->ty);
+        return from->var->ty->kind != TypeKind::Ref && k && k->owner;
+    }
+    void views_handed_on(const Expr* e, const Func* f, const CxxCallee& c, usize first, usize n) {
+        if (c.std || c.system) return;
+        for (usize i = first; i < n; ++i) {
+            const Type* t = f->ty->params[i];
+            if (t->kind == TypeKind::Ref && !t->copy_in) continue;
+            t = CxxTypes::pointee(t);
+            const CxxClass* k = ty.cls(t);
+            if (!k || !k->std || !(k->name == "std::span" || k->name.contains("iter"))) continue;
+            const Type* of = CxxTypes::element_of(t);
+            // std::reverse_iterator and the like are made from an iterator or a pointer.
+            for (int d = 0; d < 8; ++d)
+                if (const CxxClass* q = ty.cls(of); q && q->std && q->name.contains("iter")) of = CxxTypes::element_of(of);
+                else if (of->kind == TypeKind::Ptr) of = of->base;
+            if (of && !CxxTypes::is_const(of) && ty.borrows(of) && k->writes && !named_views(e->args()[i]))
+                report(e->args()[i]->loc, "the function could store a view in the container this refers to, where nothing here would see it: pass the container variable itself, or a span of const");
+        }
+    }
+
     void callables(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, usize self, usize first, usize n) {
         const bool wraps = obj && obj->name == "std::function" && (c.ctor || c.op_assign);
         for (usize i = first; i < n; ++i) {
@@ -564,12 +592,19 @@ struct CxxRules {
             if (plain->kind == ExprKind::AddrOf) plain = strip(plain->a);
             if (c.std && folds && plain->kind == ExprKind::FuncRef && ty.borrows(plain->fn->ty->base) && ty.cls(CxxTypes::pointee(plain->fn->ty->base)))
                 report(at, "the library stores this result over an argument it may refer to: return by value");
-            if (!sd) continue;
-            op = call_operator(sd);
+            if (const Type* sig = pt->kind == TypeKind::Ptr ? CxxTypes::bare(pt->base) : pt; c.std && !c.ctor && !c.method && !sd && sig->kind == TypeKind::Func) {
+                if (folds && ty.borrows(sig->base) && ty.cls(CxxTypes::pointee(sig->base))) report(at, "the library stores this result over an argument it may refer to: return by value");
+                if (sig->params.size() >= 2 && c.member != "for_each" && std::ranges::any_of(sig->params, [&](const Type* q) { return ty.type_writes(q); }))
+                    report(at, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+                continue;
+            }
+            if (!sd && (!c.std || (k && k->std))) continue;
+            op = ty.called(e->args()[i], f->ty->params[i]);
+            if (!op) continue;
             if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure))
                 report(at, "a lambda that captures by reference may be kept past the end of this function: capture by value, or loop here");
             if (!c.std || !op || c.ctor || c.method) continue;
-            if (mutates(op) && k && k->borrows)
+            if (sd && mutates(op) && k && k->borrows)
                 for (const Field& x : sd->fields)
                     if (!c.member.starts_with("for_each") || (op->ty->params.size() > op->hidden && (op->ty->params[op->hidden]->copy_in || ty.param_writes(op, op->hidden))))
                     if (x.ty->kind == TypeKind::Struct && ty.borrows(x.ty))

@@ -430,6 +430,34 @@ struct CxxTypes {
         }
         return fn->loc;
     }
+    static const Func* call_operator(const StructDef* sd, int depth = 0) {
+        for (const Func* m : sd->methods)
+            if (interner().name(m->method) == "operator()") return m;
+        for (const BaseSpec& b : sd->bases)
+            if (const Func* m = b.ty && b.ty->sd && depth < 64 ? call_operator(b.ty->sd, depth + 1) : nullptr) return m;
+        return nullptr;
+    }
+    // The function that runs when the library calls this argument, if it is one.
+    static const Func* called(const Expr* e, const Type* t) {
+        while ((e->kind == ExprKind::Cast || e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref || e->kind == ExprKind::Comma) && e->a) e = e->kind == ExprKind::Comma ? e->b : e->a;
+        if (e->kind == ExprKind::FuncRef) return e->fn;
+        t = pointee(t);
+        return t->is_struct() && t->sd ? call_operator(t->sd) : nullptr;
+    }
+    bool type_writes(const Type* q) { return q->kind == TypeKind::Ref && !q->copy_in ? (!q->rref && !is_const(q->base) && !q->const_pointee && !(q->pcv & 1)) || writes(q->base) : writes(q->copy_in ? q->base : q); }
+    // Whether what the library calls through this argument can change what it is handed. A generic lambda has no one signature.
+    bool called_writes(const Expr* e, const Type* t) {
+        const Func* g = called(e, t);
+        t = pointee(t);
+        if (t->kind == TypeKind::Ptr) t = bare(t->base);
+        const CxxClass* k = cls(t);
+        if (k && k->std && k->name != "std::function") return false;
+        if (!g && t->kind == TypeKind::Func) return std::ranges::any_of(t->params, [&](const Type* q) { return type_writes(q); });
+        if (!g) return k && k->closure;
+        for (usize j = g->hidden; j < g->ty->params.size(); ++j)
+            if (param_writes(g, j)) return true;
+        return false;
+    }
     bool param_writes(const Func* f, usize i) {
         const Type* t = f->ty->params[i];
         if (t->kind != TypeKind::Ref && t->kind != TypeKind::Ptr) return writes(t);
@@ -861,6 +889,7 @@ struct CxxFlow {
                     return destroy_owner(e, gone), r;
                 }
                 value(e->a);
+                if (built_in_place(e)) copy_fill(built_at(e)->b->a, e->a->b);
                 referring = made;
                 return value(e->b);
             case ExprKind::Cond: {
@@ -1085,7 +1114,11 @@ struct CxxFlow {
             for (const CxxHeld& h : a[i].loans) {
                 if (c.std && i >= first && ty.param_writes(f, i)) st.unset.erase(h.loan.place.root);
                 read(h.loan.place, e->args()[i]->loc, true);
-                if (!holder) continue;
+                if (!holder) {
+                    // [[clang::lifetime_capture_by(this)]] can say an object of any class keeps a borrow.
+                    if (auto it = st.held.find(h.loan.place.root); it != st.held.end() && h.loan.place.path.empty() && !copy_of_ref(h.loan.place.root)) use(CxxLoans(it->second));
+                    continue;
+                }
                 if (auto it = st.held.find(h.loan.place.root); it != st.held.end())
                     for (const CxxHeld& x : it->second)
                         if (apart(h.loan.place, x)) continue;
@@ -1161,6 +1194,18 @@ struct CxxFlow {
                         st.sizes.drop_around(h.loan.place);
                     }
         }
+        // What the library calls with the elements can change them.
+        if (c.std && !c.ctor && (!c.method || c.member == "operator()"))
+            for (usize i = first; i < n; ++i) {
+                const bool writes = ty.called_writes(e->args()[i], f->ty->params[i]);
+                for (usize j = first; writes && j < n; ++j) {
+                    if (j == i) continue;
+                    for (const CxxHeld& h : inner[j])
+                        if (h.loan.writes) change(h.loan.place, e->loc, true, a[j].via);
+                    if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[j])); k && k->owner)
+                        for (const CxxHeld& h : direct[j]) change(h.loan.place, e->loc, true, a[j].via);
+                }
+            }
         if (c.method && n > self && strip(e->args()[self])->kind == ExprKind::Var && !by_capture(strip(e->args()[self])->var)) pointer_read(strip(e->args()[self]), e->loc);
         checks_after(f, c, obj);
         moved_on(e, f, c, self, n);
@@ -1417,6 +1462,13 @@ struct CxxFlow {
     }
     void library_overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize first, usize n) {
         const bool swaps = c.member == "swap" || c.member == "exchange";
+        if (c.ctor || cxx_one_of(c.member, {"make_unique", "make_shared", "make_optional", "make_pair", "make_tuple"}))
+            for (usize i = first; i < n; ++i)
+                for (usize j = i + 1; j < n; ++j)
+                    for (const CxxHeld& x : inner[i])
+                        for (const CxxHeld& y : inner[j])
+                            if (!x.loan.iter && !y.loan.iter && (x.loan.writes || y.loan.writes) && overlaps(x.loan.place, y.loan.place))
+                                return report(e->args()[j]->loc, "both of these may point to the same memory, and code given both could free what one points to through the other: keep them apart, or store indices");
         if (!swaps && !(c.method && !f->const_method && (c.effect == CxxEffect::Keeps || c.effect == CxxEffect::Invalidates) && !c.ctor)) return;
         if (const usize x = self; swaps && x + 1 < n && ty.borrows(CxxTypes::pointee(f->ty->params[x])) && ty.writes(CxxTypes::pointee(f->ty->params[x])))
             for (const CxxHeld& p : inner[x])
@@ -1457,9 +1509,9 @@ struct CxxFlow {
                 bool bad = false;
                 CxxLoans freed;
                 each(i, [&](const CxxLoan& x, bool wx) {
-                    // A pair of iterators is one range.
+                    // A pair of iterators is one range, when they are of one type.
                     each(j, [&](const CxxLoan& y, bool wy) { 
-                        if (!(wx || wy) || (x.iter && y.iter && !c.ctor) || !overlaps(x.place, y.place)) return;
+                        if (!(wx || wy) || (x.iter && y.iter && !c.ctor && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]))) || !overlaps(x.place, y.place)) return;
                         bad = true;
                         if (wx && y.place.held_by(x.place)) freed.push_back({y});
                         if (wy && x.place.held_by(y.place)) freed.push_back({x});
@@ -1845,8 +1897,15 @@ struct CxxFlow {
     }
     // A member initialized with a call's result is built where it stands: ((t = &this->s, value), *t).
     static bool built_in_place(const Expr* e) {
-        return e->kind == ExprKind::Comma && e->a->kind == ExprKind::Comma && e->a->a->kind == ExprKind::Assign && strip(e->a->a->a)->kind == ExprKind::Var && e->a->a->b->kind == ExprKind::AddrOf
-            && strip(e->b)->kind == ExprKind::Deref && strip(strip(e->b)->a)->kind == ExprKind::Var && strip(strip(e->b)->a)->var == strip(e->a->a->a)->var;
+        const Expr* to = built_at(e);
+        return to && strip(e->b)->kind == ExprKind::Deref && strip(strip(e->b)->a)->kind == ExprKind::Var && strip(strip(e->b)->a)->var == strip(to->a)->var;
+    }
+    // The assignment of its address, which may be followed by clearing it.
+    static const Expr* built_at(const Expr* e) {
+        if (e->kind != ExprKind::Comma || e->a->kind != ExprKind::Comma) return nullptr;
+        const Expr* to = e->a->a;
+        if (to->kind == ExprKind::Comma) to = to->a;
+        return to->kind == ExprKind::Assign && strip(to->a)->kind == ExprKind::Var && to->b->kind == ExprKind::AddrOf ? to : nullptr;
     }
     u8 built_fill(const Expr* e, const CxxClass* k) {
         e = strip(e);
@@ -1861,7 +1920,7 @@ struct CxxFlow {
     void built_empty(const Expr* all) {
         cxx_each(all, [&](const Expr* e) {
             if (!built_in_place(e)) return;
-            const Expr* m = strip(e->a->a->b->a);
+            const Expr* m = strip(built_at(e)->b->a);
             const CxxClass* k = ty.cls(m->ty);
             if (m->kind != ExprKind::Member || !smart(k)) return;
             for (const CxxHeld& h : borrow_quiet(m))
