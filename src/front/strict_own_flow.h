@@ -1189,6 +1189,10 @@ struct OwnFlow {
         auto resolve = [&](const Expr* e, Vec<const Var*>& to, bool own_requires) {
             if (const Var* l = named_lock(e)) return add_lock(to, l), true;
             const Expr* x = bare_place(e);
+            // '_Acquires(*l)' names the struct and not the lock 'l' points to: Safe C has no rule for it.
+            const Expr* w = e;
+            while (w->kind == ExprKind::Cast) w = w->a;
+            if (w->kind == ExprKind::Deref) return fail(only_global), false;
             const int k = x->kind == ExprKind::Var ? p.strict_param_index(x->var) : -1;
             if (k >= 0) {
                 if (!args) return own_requires || (fail(only_global), false);

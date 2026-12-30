@@ -3,8 +3,8 @@
 #include <string.h>
 struct node { int v; int w[3]; struct { int z; } in; };
 struct _Capability("mutex") mutex { pthread_mutex_t m; };
-void mutex_lock(struct mutex *l) _Acquires(*l);
-void mutex_unlock(struct mutex *l) _Releases(*l);
+void mutex_lock(struct mutex *l) _Acquires(l);
+void mutex_unlock(struct mutex *l) _Releases(l);
 extern struct mutex m;
 extern int hits _Guarded_by(m);
 extern struct node table[4] _Guarded_by(m);

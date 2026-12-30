@@ -1778,6 +1778,7 @@ Expr* Parser::unary_full() {
                 strict_.last_cast = written;
                 Expr* r = finish_cast(t, operand, loc);
                 strict_.last_cast = nullptr;
+                if (strict_rules && !cxx() && r == operand && r->ty->is_integer()) r = un(ExprKind::Cast, r->ty, r); // '(int)x' says to use a number
                 if (r != operand && r->kind == ExprKind::Cast) r->spelled = true;
                 return strict_cast(written, r, loc);
             }
@@ -1921,12 +1922,16 @@ Expr* Parser::finish_unary(Tok op, Expr* a, const UnarySyntax& syntax) {
                 unary_operand_error(a, '+', loc);
             if (scoped_enum_operand(a)) unary_operand_error(a, '+', loc);
             Expr* r = cast(a, promote(operand_type(a)));
-            return r == a && r->ty->is_scalar() ? un(ExprKind::Cast, Types::unqual(r->ty), r) : scalar_prvalue(r);
+            r = r == a && r->ty->is_scalar() ? un(ExprKind::Cast, Types::unqual(r->ty), r) : scalar_prvalue(r);
+            if (strict_rules && r->kind == ExprKind::Cast) r->spelled = true;
+            return r;
         }
         case Tok::Bang: {
             if (cxx() && ((a->ty->is_struct() && !is_rt_scalar(a->ty)) || a->ty->is_enum))
                 if (Expr* u = user_operator("operator!", {a}, loc)) return u;
-            return fold(bin(ExprKind::Eq, cmp_type(), condition(a), int_lit(0, int_type)));
+            Expr* r = bin(ExprKind::Eq, cmp_type(), condition(a), int_lit(0, int_type));
+            r->spelled = true;
+            return fold(r);
         }
         case Tok::Tilde: {
             if (a->ty->bf_of()) [[unlikely]]

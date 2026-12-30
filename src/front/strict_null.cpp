@@ -43,6 +43,7 @@ struct NullValue {
     bool zero = false;    // a constant 0 or null
     bool boolean = false; // 0 or 1
     bool plain_var = false;
+    bool picked = false;  // by '?:': what it proves is known once it is stored, not where it is tested
     bool can_true = true, can_false = true;
     u32 place = 0; // the pointer it was read from, which still holds it
     u32 obj = 0;   // what it points to
@@ -356,7 +357,7 @@ struct NullFlow {
         if (x.chosen_by && x.chosen_by == y.chosen_by && x.second != y.second && x.zero != y.zero && (x.zero ? y : x).null == NonNull)
             x.when = x.chosen_by, x.when_not = first.zero != first.chosen_not;
         else if (x.when != y.when || x.when_not != y.when_not) x.when = 0, x.when_not = false;
-        x.chosen_by = 0, x.chosen_not = x.second = false;
+        x.chosen_by = 0, x.chosen_not = x.second = false, x.picked |= y.picked;
         x.null = x.null == MayBeNull || y.null == MayBeNull ? MayBeNull : NonNull;
         x.zero &= y.zero, x.boolean &= y.boolean, x.plain_var &= y.plain_var;
         x.can_true |= y.can_true, x.can_false |= y.can_false;
@@ -503,9 +504,15 @@ struct NullFlow {
         v.boolean = true;
         return v;
     }
+    // Conditions are read in the forms Safe C reads, and no others: a pointer or a flag, tested by itself, with '!', '&&' and
+    // '||', or compared with a constant. A truth value that is computed with is a number like any other.
+    static bool flag_place(const Expr* e) {
+        while (e->kind == ExprKind::Cast && !e->spelled) e = e->a;
+        return e->ty->is_ptr() || e->kind == ExprKind::Var || e->kind == ExprKind::Member || e->kind == ExprKind::Deref;
+    }
     NullValue negated(const NullValue& v) const {
         NullValue r = truth();
-        r.yes = learned(v, false), r.no = learned(v, true);
+        if (!v.picked) r.yes = learned(v, false), r.no = learned(v, true);
         r.can_true = v.can_false, r.can_false = v.can_true;
         return r;
     }
@@ -516,6 +523,7 @@ struct NullFlow {
         if (turned) swap(a, b);
         const Expr* k = skip_casts(b);
         if (k->kind != ExprKind::Int || (k->ival && a->ty->is_ptr())) return truth();
+        if (!e->spelled && a->ty->is_integer() && !flag_place(a)) return truth(); // a '!' is written '== 0' in the tree
         const NullValue& v = turned ? r : l;
         NullValue zero = negated(v); // 'v == 0'
         if (k->ival) {
@@ -554,9 +562,11 @@ struct NullFlow {
         if (e->ty->kind == TypeKind::Void) return {};
         if (e->ty->kind == TypeKind::Bool) {
             NullValue r = truth();
-            r.yes = learned(v, true), r.no = learned(v, false);
+            if (!v.picked || !e->spelled) r.yes = learned(v, true), r.no = learned(v, false);
+            r.picked = v.picked && !e->spelled;
             return r.zero = v.zero, r.can_true = v.can_true, r.can_false = v.can_false, r;
         }
+        if (e->ty->is_integer() && e->spelled) v.yes.clear(), v.no.clear(), v.place = 0, v.can_true = v.can_false = true;
         // Cutting bits off can turn a nonzero value into zero.
         if (e->ty->is_integer() && e->ty->size < e->a->ty->size && !v.boolean) v.no.clear(), v.can_false = true;
         if (const StrictDecl* d = notes.cast(e); d && e->ty->is_ptr()) {
@@ -585,6 +595,10 @@ struct NullFlow {
         if (!contains(to, q)) to.push_back(q), sort(to);
     }
 
+    static bool same_variable(const Expr* a, const Expr* b) {
+        a = skip_casts(a);
+        return a->kind == ExprKind::Var && b->kind == ExprKind::Var && a->var == b->var;
+    }
     NullValue assign(const Expr* e, u32 at, NullValue v) {
         const Expr* lv = e->a;
         if (!lv->ty->is_scalar()) return store_forgets(lv, at), NullValue{};
@@ -597,8 +611,9 @@ struct NullFlow {
                        named(lv), named(lv));
             types(lv, 0, [&](const StrictType* t, int) { check_function_type(e->b, t, lv->ty, e->loc); });
         }
+        if (!ptr && same_variable(e->b, lv)) v.yes.clear(), v.no.clear(); // 'ok = ok' is a new value of 'ok'
         put(lv, at, v);
-        v.yes.clear(), v.no.clear(), v.names.clear();
+        v.yes.clear(), v.no.clear(), v.names.clear(), v.picked = false;
         v.place = ptr && followed(at) ? at : 0;
         if (ptr && !v.obj) v.obj = child(at, Place::Deref, 0);
         return v;
@@ -997,7 +1012,7 @@ struct NullFlow {
         Vec<u32> yes = learned(v, true), no = learned(v, false);
         v.yes = std::move(yes), v.no = std::move(no);
         v.place = v.when = 0, v.plain_var = v.when_not = false;
-        v.second = s.arm, v.chosen_by = 0, v.chosen_not = false;
+        v.second = s.arm, v.chosen_by = 0, v.chosen_not = false, v.picked = true;
         if (!e->ty->is_ptr()) return v;
         const Expr* flag = skip_casts(e->a);
         for (; flag->kind == ExprKind::LogNot || (flag->kind == ExprKind::Eq && is_null_int(flag->b)); v.chosen_not = !v.chosen_not)
@@ -1085,7 +1100,8 @@ struct NullFlow {
         if (to.kind != Edge::Kind::True && to.kind != Edge::Kind::False) return true;
         const bool nonzero = to.kind == Edge::Kind::True;
         if (nonzero ? !v.can_true : !v.can_false) return false;
-        for (u32 q : proven(v, nonzero)) st->set(q, NonNull);
+        if (!v.picked)
+            for (u32 q : proven(v, nonzero)) st->set(q, NonNull);
         return true;
     }
 
@@ -1155,7 +1171,9 @@ void Parser::strict_null_function(Func* f, Stmt* body) {
     // What the parser made of a statement with an error in it says nothing about the pointers.
     if (strict_unsafe(f) || f->body_errors) return;
     FlowGraph g;
-    FlowBuilder{*this, f, g}.function(body);
+    FlowBuilder b{*this, f, g};
+    b.as_written = true;
+    b.function(body);
     Plugin::Annotations notes(*this);
     Plugin::Diags out;
     null_analyze(g.view(f, body, &notes), out);

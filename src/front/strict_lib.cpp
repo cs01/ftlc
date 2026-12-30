@@ -532,8 +532,9 @@ Expr* Parser::strict_address(Expr* of, Expr* address, SrcLoc loc) {
     if (soft_depth || in_runtime() || !address->ty->is_ptr()) return address;
     if (of->kind == ExprKind::Deref) {
         // '&*p' is given a node of its own, so that a check of 'p' itself is not one of this.
+        const SrcLoc at = address->loc;
         address = un(ExprKind::Cast, address->ty, address);
-        address->loc = loc;
+        address->loc = at;
     }
     strict_.addresses.push_back({of, address, loc});
     strict_.address_of[address] = of;
