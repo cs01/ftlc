@@ -2,7 +2,7 @@
 // ownership only in a file with no other error, so programs are packed into files twice: first all of them, then the ones
 // with no error so far, whose ownership errors then show. That is two rounds of a few hundred processes instead of
 // thousands. A program's functions must not collide with another's: '@' in the text becomes its number.
-import { mkdirSync, rmSync, writeFileSync, existsSync } from "fs";
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "fs";
 import { resolve, dirname } from "path";
 import { $ } from "bun";
 
@@ -110,7 +110,11 @@ export async function verdicts(who: Who, mode: Mode, prelude: string, programs: 
 }
 
 export function fresh() {
-  rmSync(`${top}/build/lax-c`, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
+  // What runs before this one left, but not what one running now still needs.
+  for (const d of readdirSync(`${top}/build/lax-c`)) {
+    const at = `${top}/build/lax-c/${d}`;
+    if (Date.now() - (statSync(at, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 1200e3) rmSync(at, { recursive: true, force: true });
+  }
   if (!existsSync(safecc)) { console.error(`no Safe C compiler at ${safecc}`); process.exit(2); }
 }

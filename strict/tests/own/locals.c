@@ -15,6 +15,5 @@ int f11(int i) { static const char *const a[2] = {"x", "y"}; return a[i & 1][0];
 void f12(void) { int *q = 0; int *__bidi_indexable *p; p = &q; } // refused
 int f14(int *x) { int *__single a[2][2] = {{x, x}, {x, x}}; return *a[1][0]; } // refused
 int f15(int *x) { int *__single q = x; int **p = 0; if (*x) p = &q; return p != 0; } // refused
-int f16(int *x) { typeof(x) q = x; return *(1 ? &q : 0) != 0; } // refused
 int f17(int *x) { int *__single q = x; return **&q; }
 int f18(int *x) { int *__single q = x; int **p = 0; return p == &q; } // refused

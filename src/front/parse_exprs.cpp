@@ -185,6 +185,7 @@ Expr* Parser::assignment() {
     usize l0 = pos_, lt = temps_.size(), le = exc_calls_.size();
     Expr* l = conditional();
     if (strict_.const_read_at > l0 && l->ty->is_ptr()) [[unlikely]] strict_.const_offsets.insert(l);
+
     if (Tok k = peek().kind; k != Tok::Assign && (k < Tok::PlusEq || k > Tok::ShrEq)) return l;
     return assignment_op(l, l0, lt, le);
 }
@@ -3257,6 +3258,7 @@ void Parser::warn_deprecated_class(Type* ty, SrcLoc loc) {
 
 Expr* Parser::primary() {
     Tok k = peek().kind;
+    if (strict_.on && k == Tok::Ident && strict_lowers()) [[unlikely]] return strict_lowered();
     if (k == Tok::IntLit || k == Tok::FloatLit || k == Tok::CharLit) return number_literal();
     if (k == Tok::Ident && !cxx() && peek(1).kind != Tok::ColonColon)
         if (Expr* r = primary_c_ident()) return r;
@@ -6057,6 +6059,8 @@ Expr* Parser::header_constant(StringView name, SrcLoc loc) {
         if (name == c.n) {
             Expr* f = mk(ExprKind::Float, c.f32 ? float_type : double_type, loc);
             f->fval = c.v;
+            // The headers write these as calls of a builtin.
+            if (strict_.on && !cxx() && fn_ && !in_runtime() && (name == "NAN" || name == "INFINITY" || name.starts_with("HUGE_VAL"))) [[unlikely]] return strict_was_call(f);
             return f;
         }
     //@names-reported

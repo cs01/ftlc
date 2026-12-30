@@ -17,6 +17,7 @@ const REDUCE = !process.argv.includes("--no-reduce");
 
 const prelude = `#include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 struct _Capability("mutex") mutex { int x; };
 void lock(struct mutex *l) _Acquires(l);
 void unlock(struct mutex *l) _Releases(l);
@@ -80,6 +81,13 @@ class Gen {
   name(p: string) { return p + this.names++; }
   of(...ks: Kind[]) { return this.vars.filter((v) => ks.includes(v.kind)); }
   a(...ks: Kind[]): V | undefined { const xs = this.of(...ks); return xs.length ? this.r.pick(xs) : undefined; }
+
+  // A call, which may or may not be able to change what was tested.
+  away() {
+    const r = this.r;
+    if (r.chance(0.5)) return "touch();";
+    return r.pick(["use(abs(3));", "puts(\"a\");", "use(__builtin_popcount(3));", `use(__builtin_popcount(${this.a("uint")?.name ?? "1"}));`, "use((int)strlen(\"ab\"));", "fputs(\"a\", stdout);", "use(strcmp(\"a\", \"b\"));", "show(\"a\");", "use(__builtin_expect(1, 1));"]);
+  }
 
   // ---- Conditions
 
@@ -216,7 +224,7 @@ class Gen {
   // Something between a test and what it was for.
   disturb(v: V, n: string) {
     const r = this.r;
-    this.put(r.pick([`${v.name}++;`, "touch();", `${v.name} = ${v.name} + 1;`, `${v.name}--;`, `use(${v.name});`, `${v.name} /= 2;`, `${v.name} -= 1;`, /^\w+$/.test(n) && !/^\d/.test(n) ? `use(${n});` : "touch();"]));
+    this.put(r.pick([`${v.name}++;`, this.away(), `${v.name} = ${v.name} + 1;`, `${v.name}--;`, `use(${v.name});`, `${v.name} /= 2;`, `${v.name} -= 1;`, /^\w+$/.test(n) && !/^\d/.test(n) ? `use(${n});` : this.away()]));
   }
   loop(n: string, fn: (i: string) => void) {
     const r = this.r, i = this.name("i"), t = r.pick(["int", "int", "size_t", "unsigned"]);
@@ -255,7 +263,7 @@ class Gen {
       case "null":
         if (r.chance(0.15) && !v.of) return this.put(`maybe(${v.name});`);
         return this.need(`${v.name}!`, () => this.nonnull(v.name), () => this.isnull(v.name), () => {
-          if (r.chance(0.1)) this.put(r.pick(["touch();", v.of ? `${v.name} = 0;` : `${v.name} = get();`, `use(${this.value()});`]));
+          if (r.chance(0.1)) this.put(r.pick([this.away(), v.of ? `${v.name} = 0;` : `${v.name} = get();`, `use(${this.value()});`]));
           if (r.chance(0.12)) this.known.delete(`${v.name}!`);
           this.access(r.pick([`*${v.name}`, `*${v.name}`, `${v.name}[0]`, `*&*${v.name}`]), true, !v.of);
         });
@@ -290,7 +298,7 @@ class Gen {
       case "pair": {
         const f = `${v.name}->${r.pick(["a", "b"])}`;
         return this.need(`${f}!`, () => this.nonnull(f), () => this.isnull(f), () => {
-          if (r.chance(0.25)) this.put(r.pick(["touch();", `${v.name}->b = 0;`, `use(1);`, `${v.name}->a = get();`]));
+          if (r.chance(0.25)) this.put(r.pick([this.away(), `${v.name}->b = 0;`, `use(1);`, `${v.name}->a = get();`]));
           this.access(`*${f}`);
         });
       }
@@ -316,7 +324,7 @@ class Gen {
   slice(v: V) {
     const r = this.r, q = this.name("q"), n = v.len!;
     if (r.chance(0.5)) {
-      this.put(`int *${q} = ${r.pick([v.name, `${v.name} + 1`, `&${v.name}[1]`, `${v.name} + ${n}`, `${this.plain()} ? ${v.name} : ${v.name}`])};`);
+      this.put(`int *${q} = ${r.pick([v.name, `${v.name} + 1`, `&${v.name}[1]`, `${v.name} + ${n}`, `${this.plain()} ? ${v.name} : ${v.name}`, `1 ? ${v.name} : 0`, `${this.plain()} ? ${v.name} + 0 : ${v.name}`])};`);
       this.vars.push({ name: q, kind: "wide", len: n });
       return;
     }
@@ -331,7 +339,7 @@ class Gen {
       case 3: {
         this.put(`${r.pick([`while (*${v.name})`, `while (*${v.name} != 0)`, `while (*${v.name} == ' ')`, `while (*${v.name} && *${v.name} != 'x')`, `while (*${v.name} > 32)`, `for (; *${v.name};)`, `while (${this.plain()})`, `while (*${v.name} != 'x')`])} {`);
         this.loops++;
-        this.block(() => { if (r.chance(0.4)) this.body(() => this.put(this.sink(`*${v.name}`))); if (r.chance(0.2)) this.put("touch();"); this.put(r.pick([`${v.name}++;`, `++${v.name};`, `${v.name} += 1;`])); });
+        this.block(() => { if (r.chance(0.4)) this.body(() => this.put(this.sink(`*${v.name}`))); if (r.chance(0.2)) this.put(this.away()); this.put(r.pick([`${v.name}++;`, `++${v.name};`, `${v.name} += 1;`])); });
         this.loops--;
         return this.put("}");
       }
@@ -363,7 +371,7 @@ class Gen {
     if (how === 1) return this.loop(r.pick(["8", `${v.name}${dot}n`]), (i) => this.access(`${v.name}${dot}a[${i}]`));
     if (how === 2) return this.index("8", 8, (i) => this.access(`${v.name}${dot}a[${i}]`));
     this.need(`${f} in 8`, () => this.inside(f, "8", s), () => `${s ? `${f} < 0 || ` : ""}${f} >= 8`, () => {
-      if (r.chance(0.35)) this.put(r.pick(["touch();", `${v.name}${dot}in.y = 1;`, `${v.name}${dot}a[1] = 2;`, `use(${f});`, `${f} = ${this.value()};`, this.a("ptr") ? `*${this.a("ptr")!.name} = 1;` : "touch();", `${f}++;`]));
+      if (r.chance(0.35)) this.put(r.pick([this.away(), `${v.name}${dot}in.y = 1;`, `${v.name}${dot}a[1] = 2;`, `use(${f});`, `${f} = ${this.value()};`, this.a("ptr") ? `*${this.a("ptr")!.name} = 1;` : this.away(), `${f}++;`]));
       this.access(`${v.name}${dot}a[${f}]`);
     });
   }
@@ -372,7 +380,7 @@ class Gen {
     switch (r.int(9)) {
       case 0: case 1: return this.access(`${p}->${r.pick(["v", "n"])}`);
       case 2: return this.need(`${p}->next!`, () => this.nonnull(`${p}->next`), () => this.isnull(`${p}->next`), () => {
-        if (r.chance(0.25)) this.put(r.pick(["touch();", `${p}->v = 1;`, `use(${p}->v);`]));
+        if (r.chance(0.25)) this.put(r.pick([this.away(), `${p}->v = 1;`, `use(${p}->v);`]));
         this.access(`${p}->next->v`);
       });
       case 3: {
@@ -407,7 +415,7 @@ class Gen {
       }
       case 2: return this.need(`${p}->data!`, () => this.nonnull(`${p}->data`), () => this.isnull(`${p}->data`), () => this.loop(`${p}->len`, (i) => this.access(`${p}->data[${i}]`)));
       default: return this.need(`${p}->data!`, () => this.nonnull(`${p}->data`), () => this.isnull(`${p}->data`), () => this.index(`${p}->len`, undefined, (i) => {
-        if (r.chance(0.2)) this.put(r.pick(["touch();", `${p}->tag = 1;`, "use(1);"]));
+        if (r.chance(0.2)) this.put(r.pick([this.away(), `${p}->tag = 1;`, "use(1);"]));
         this.access(`${p}->data[${i}]`);
       }));
     }
@@ -461,7 +469,7 @@ class Gen {
       case 0: case 1: case 2: {
         const l = r.pick(["mu", "mu", "mu2"]), g = r.chance(0.92) === (l === "mu") ? "hits" : "total";
         if (this.held.includes(l) || r.chance(0.12)) return this.access(g);
-        if (this.held.length) return this.put("touch();");
+        if (this.held.length) return this.put(this.away());
         this.put(`lock(&${l});`);
         this.held.push(l);
         if (r.chance(0.2)) this.put(`if (${this.cond()}) ${this.leave(true)}`);
@@ -472,7 +480,7 @@ class Gen {
       }
       case 3: {
         const x = this.a("int", "flag", "uint");
-        if (!x) return this.put("touch();");
+        if (!x) return this.put(this.away());
         this.put(`switch (${r.pick([x.name, x.name, `${x.name} & 3`])}) {`);
         const n = 2 + r.int(2);
         for (let k = 0; k < n; k++) {
@@ -485,7 +493,7 @@ class Gen {
       case 4: if (!this.unsafe) { this.unsafe = true; this.put("__unsafe {"); this.block(() => this.op()); this.put("}"); this.unsafe = false; } return;
       case 5: { this.put(`if (${this.cond()}) {`); this.block(() => this.statement()); if (r.chance(0.5)) { this.put("} else {"); this.block(() => this.statement()); } return this.put("}"); }
       case 6: return this.declare();
-      default: return this.put(r.pick(["touch();", `if (${this.cond()}) ${this.leave(true)}`]));
+      default: return this.put(r.pick([this.away(), `if (${this.cond()}) ${this.leave(true)}`]));
     }
   }
   declare() {
