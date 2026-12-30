@@ -135,7 +135,7 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     rules.captured_views();
     UnorderedSet<u64> told;
     CxxClassRules{*this, types, told}.method(f, body);
-    CxxFlow{*this, f, types}.run(body);
+    CxxFlow{*this, f, types}.run(body, pos_ ? toks_[pos_ - 1].loc() : f->loc);
 }
 
 }

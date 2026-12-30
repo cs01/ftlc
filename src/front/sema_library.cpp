@@ -2258,6 +2258,7 @@ Expr* Parser::printf_call(Vec<Expr*>& args, SrcLoc loc, usize fmt_at, bool to_fi
     bool sink = fmt_at > 0;
     if (args.empty()) fatal(loc, "printf requires a format");
     if (strict_rules && !sink) strict_format(args, 0, 1, false, loc);
+    if (strict_cxx && !sink) [[unlikely]] strict_cxx_format(args, 0, loc);
     if (!sink && warn_on(Warn::Format) && !in_runtime() && !in_template_code()) {
         warn_format_security(args, 0, 1, loc);
         check_format(args, 0, 1, false);

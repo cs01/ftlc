@@ -137,7 +137,8 @@ double eval(const Node &n, const Names &names) {
         return names.at(name);
     }
     if (!n.left || !n.right) throw std::runtime_error("broken tree");
-    const double a = eval(*n.left, names), b = eval(*n.right, names);
+    const Node &left = *n.left, &right = *n.right;
+    const double a = eval(left, names), b = eval(right, names);
     switch (std::get<char>(n.what)) {
         case '+': return a + b;
         case '-': return a - b;

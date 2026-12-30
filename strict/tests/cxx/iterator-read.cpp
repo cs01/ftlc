@@ -24,7 +24,7 @@ int d12(const std::vector<S> &v) { auto it = v.begin(); return (int)it->size(); 
 const S &d13(const std::vector<S> &v) { return *std::find(v.begin(), v.end(), "x"); } // refused, stricter than Safe C++
 int d14(const std::vector<S> &v) { auto it = v.begin(); auto &r = *it; return (int)r.size(); } // refused, stricter than Safe C++
 void d15(std::vector<S> &v) { std::swap(*v.begin(), v[0]); } // refused, stricter than Safe C++
-int d16(const S &w) { return std::atoi(w.data()); } // accepted, refused by Safe C++
+int d16(const S &w) { return std::atoi(w.data()); } // refused
 int d17(std::array<int, 3> &a) { const int &r = *a.begin(); return r; } // refused, stricter than Safe C++
 int d18(std::span<const int> a) { const int &r = *a.begin(); return r; } // refused, stricter than Safe C++
 int d19(std::span<const int> a) { return *a.begin(); } // refused, stricter than Safe C++

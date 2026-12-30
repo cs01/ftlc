@@ -21,7 +21,7 @@ void l() { std::FILE *f = std::fopen("x", "r"); std::fprintf(f, "%d", 3); } // r
 void m(const std::pmr::string &s) { std::printf("%s\n", s.c_str()); } // accepted
 void n(char *b) { std::sprintf(b, "%d", 3); } // refused
 void o() { char b[4]; std::snprintf(b, sizeof b, "%d", 3); } // refused
-void q(void *p) { std::printf("%p\n", p); } // accepted
+void q(void *p) { std::printf("%p\n", p); } // refused
 void r(long i) { std::printf("%s", reinterpret_cast<const char *>(i)); } // refused
 void s(std::string_view v) { std::printf("%s\n", std::string(v).c_str()); } // accepted
 void u_a() { std::puts("x"); } // accepted
@@ -38,7 +38,7 @@ void u_k() { std::fprintf(stderr, "x %d\n", 3); } // accepted
 void u_l(unsigned i, long k, long long m, unsigned long long n) { std::printf("%u", i); std::printf("%ld", k); std::printf("%lld\n", m); std::printf("%llu", n); std::printf("%x", i); std::printf("%zu\n", sizeof(int)); std::printf("%f", 2.0);std::printf("%g\n", 2.0); } // accepted
 void u_m(const char *p) { std::printf("%s", p); } // refused
 void u_n(const char *p) { std::puts(p); } // refused
-void u_o(const std::string &s) { std::printf("%s", s.data()); } // accepted
+void u_o(const std::string &s) { std::printf("%s", s.data()); } // refused
 void u_p() { char b[2] = {'a', 'b'}; std::printf("%s", b); } // refused
 void u_q(const std::string &s) { const char *c = s.c_str(); std::printf("%s\n", c); } // refused
 void u_r() { const char *c; { std::string s = "x"; c = s.c_str(); } std::printf("%s\n", c); } // refused

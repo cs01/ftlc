@@ -516,6 +516,25 @@
         no_rule(e->loc, "this use of '" + k->name + "'");
     }
 
+    // s.append(s), or of a view of s: the callee has one object under two names.
+    void shares(const Expr* e) {
+        auto it = cxx_unit.named.find(CxxUnit::key(e->loc));
+        if (it == cxx_unit.named.end() || !cxx_unit.sites.contains(CxxUnit::key(e->loc)) || reported_off) return;
+        const CxxUnit::Named& c = it->second;
+        const bool text = CxxTypes::pointee(c.obj->ty)->is_string();
+        auto reach = [&](const Expr* x) { return CxxTypes::bare(x->ty)->is_struct() || CxxTypes::bare(x->ty)->is_owning() ? borrow_quiet(x) : value_quiet(x).loans; };
+        const CxxLoans self = reach(c.obj);
+        for (const Expr* x : c.args) {
+            const Type* t = CxxTypes::pointee(x->ty);
+            if (t->is_arith() || (!text && !x->xvalue)) continue;
+            CxxLoans with = x->is_lvalue() || x->xvalue ? reach(x) : CxxLoans();
+            if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
+            for (const CxxHeld& a : self)
+                for (const CxxHeld& b : with)
+                    if (!a.loan.place.root->is_temp && overlaps(a.loan.place, b.loan.place)) return report(x->loc, "this argument is part of what the call changes, or may be: copy it to a variable first");
+        }
+    }
+
     CxxValue runtime_call(const Expr* e, StringView name) {
         CxxValue r;
         // Nothing after a throw runs, and a handler starts from what holds here.

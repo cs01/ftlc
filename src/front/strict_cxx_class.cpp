@@ -7,19 +7,6 @@
 
 namespace Ftl {
 
-// Where a token of the unit is, by its place.
-static usize cxx_token(const Vec<Token>& t, usize from, SrcLoc l) {
-    static thread_local UnorderedMap<u64, u32> at;
-    static thread_local const Token* of = nullptr;
-    static thread_local usize seen = 0;
-    if (of != t.data() || seen != t.size()) {
-        at.clear(), of = t.data(), seen = t.size();
-        for (usize i = from; i < t.size(); ++i) at.try_emplace(CxxUnit::key(t[i].loc()), u32(i));
-    }
-    auto it = at.find(CxxUnit::key(l));
-    return it == at.end() ? 0 : it->second;
-}
-
 struct CxxClassRules {
     Parser& p;
     CxxTypes& ty;
@@ -61,17 +48,6 @@ struct CxxClassRules {
         return r;
     }
     static bool raw_pointer(const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func; }
-    // Left as it was in memory when nothing gives it a value.
-    bool unset(const Type* t, int depth = 0) {
-        t = CxxTypes::bare(t);
-        if (t->kind == TypeKind::Ref || depth > 8) return false;
-        if (t->kind == TypeKind::Array) return unset(t->base, depth + 1);
-        if (const CxxClass* k = ty.cls(t)) {
-            if (k->name == "std::array") return CxxTypes::element_of(t) != t && unset(CxxTypes::element_of(t), depth + 1);
-            return k->name.starts_with("std::chrono::") && cxx_one_of(k->name.substr(13), {"duration", "time_point", "year", "month", "day", "year_month_day", "year_month", "month_day"});
-        }
-        return t->is_scalar();
-    }
     // A view or iterator, held by value.
     bool view(const Type* t) {
         const CxxClass* k = t->kind == TypeKind::Ref ? nullptr : ty.cls(t);
@@ -94,7 +70,7 @@ struct CxxClassRules {
         const CxxClass* k = ty.cls(t);
         if (!k || !k->std || depth > 12) return {};
         const String last = k->name.substr(k->name.rfind(':') + 1);
-        if (last == "reference_wrapper" || (!k->lib && !k->view && !k->closure && !cxx_reserved(last) && !cxx_lib_type_listed(last))) return k->name;
+        if (last == "reference_wrapper" || (!k->view && !k->closure && !cxx_reserved(last) && !cxx_lib_type_listed(last))) return k->name;
         String r;
         CxxTypes::each_bound(t->sd, [&](const Type* a) { if (r.empty()) r = unlisted(a, depth + 1); });
         return r;
@@ -109,7 +85,7 @@ struct CxxClassRules {
             const bool borrows = ty.borrows(t);
             // An __unsafe class may have fields a checked one may not.
             if (k.unsafe && (borrows || !unlisted(t).empty())) continue;
-            if (!x.init && !x.init_pos && unset(t))
+            if (!x.init && !x.init_pos && ty.starts_unset(t))
                 say(at, "field " + n + " has no value until something sets it: give it one here, as in 'int n = 0;'");
             if (k.unsafe) continue;
             if (const String bad = unlisted(t); !bad.empty()) say(at, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
@@ -193,6 +169,37 @@ struct CxxClassRules {
         if (nested) say(inner, "a class inside this one could reach what the mutex guards without the lock: declare it outside");
         for (const Func* m : sd->methods)
             if (!m->implicit && !m->defaulted && m->is_static) say(m->loc, "a static method could reach what the mutex guards of any object without its lock: make it a function outside the class");
+    }
+    // Whether a compiler can build a global of this type at compile time from what is written after its name, at p.toks_[at].
+    static bool ready_made(const Parser& p, CxxTypes& ty, const Type* t, usize at, const UnorderedSet<const Var*>& built) {
+        bool any = false;
+        for (++at; p.toks_[at].kind != Tok::Semi; ++at)
+            switch (p.toks_[at].kind) {
+                case Tok::Assign: case Tok::LBrack: case Tok::RBrack: case Tok::LBrace: case Tok::RBrace: case Tok::LParen: case Tok::RParen: case Tok::Comma: case Tok::Minus: break;
+                case Tok::StrLit:
+                    // What fits inside the string object itself.
+                    if (p.lx_.strings[p.toks_[at].str].size() > 22) return false;
+                    any = true;
+                    break;
+                case Tok::IntLit: case Tok::FloatLit: case Tok::CharLit: case Tok::KwNullptr: any = true; break;
+                case Tok::Ident:
+                    any = true;
+                    if (interner().name(p.toks_[at].sym) == "nullptr" || interner().name(p.toks_[at].sym) == "true" || interner().name(p.toks_[at].sym) == "false") break;
+                    if (std::ranges::none_of(p.prog_.globals, [&](const Var* v) { return v && v->name == p.toks_[at].sym && v->ty->kind != TypeKind::Ref && !built.contains(v) && (v->is_const || (v->cv & Var::obj_const) || CxxTypes::is_const(v->ty) || (v->ty->kind == TypeKind::Array && CxxTypes::is_const(v->ty->base))); })) return false;
+                    break;
+                default: return false;
+            }
+        std::function<bool(const Type*, int)> fits = [&](const Type* x, int depth) {
+            x = CxxTypes::bare(x);
+            while (x->kind == TypeKind::Array) x = CxxTypes::bare(x->base);
+            const CxxClass* k = ty.cls(x);
+            if (!k) return x->is_scalar();
+            if (depth > 6) return false;
+            if (k->name == "std::array") return fits(CxxTypes::element_of(x), depth + 1);
+            if (k->std) return !any || k->name == "std::basic_string";
+            return std::ranges::none_of(x->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; }) && std::ranges::all_of(x->sd->fields, [&](const Field& f) { return fits(f.ty, depth + 1); });
+        };
+        return fits(t, 0);
     }
     void check(const StructDef* sd) {
         const CxxClass& k = ty.cls(sd);

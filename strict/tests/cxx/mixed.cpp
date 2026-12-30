@@ -29,7 +29,7 @@ void c4(int &x) { std::shared_ptr<int> p(&x); } // refused
 void c5(const S &s) { char b[2] = {}; s.copy(b, 9); } // refused
 void c6(V &v) { std::memset(v.data(), 0, 100); } // refused
 void c7(V &v, V &w) { std::memcpy(v.data(), w.data(), 100); } // refused
-int c8(const S &s) { return (int)std::strlen(s.data()); } // accepted, refused by Safe C++
+int c8(const S &s) { return (int)std::strlen(s.data()); } // refused
 int c9(std::unordered_map<int, S> &m) { const S &r = m.at(1); for (int i = 0; i < 9; ++i) m[i] = "x"; return (int)r.size(); } // refused
 int c10(std::map<int, S> &m) { for (auto &[k, v] : m) m.erase(k + 1); return 0; } // refused
 int c11(std::map<int, S> &m) { for (auto &[k, v] : m) if (k == 1) m[k + 1] = v; return 0; } // refused

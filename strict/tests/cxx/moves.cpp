@@ -4,8 +4,8 @@
 #include <vector>
 
 struct N { int v = 0; std::unique_ptr<int> l = std::make_unique<int>(1); };
-void r1(N n) { auto x = std::move(n.l); } // accepted, refused by Safe C++
-void r2() { N n; auto x = std::move(n.l); } // accepted, refused by Safe C++
+void r1(N n) { auto x = std::move(n.l); } // refused
+void r2() { N n; auto x = std::move(n.l); } // refused
 void r3() { N n; N m = std::move(n); } // accepted
 int r4() { N n; N m = std::move(n); return n.v; } // refused
 int r5(std::vector<N> &v) { N n; v.push_back(std::move(n)); return n.v; } // refused

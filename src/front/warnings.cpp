@@ -2687,6 +2687,7 @@ void Parser::check_format_call(const Func* f, StringView name, const Vec<Expr*>&
     for (const auto& x : fns)
         if (name == x.name) {
             if (strict_rules) strict_format(args, x.fmt - 1, x.first ? x.first - 1 : SIZE_MAX, x.scan, loc);
+            if (strict_cxx && !x.scan && x.first) [[unlikely]] strict_cxx_format(args, x.fmt - 1, loc);
             warn_format_security(args, x.fmt - 1, x.first ? x.first - 1 : SIZE_MAX, loc);
             return check_format(args, x.fmt - 1, x.first ? x.first - 1 : SIZE_MAX, x.scan);
         }
