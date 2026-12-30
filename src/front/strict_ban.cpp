@@ -1097,12 +1097,7 @@ Parser::StrictPlace Parser::strict_place(const Expr* e) const {
                     if (StrictPlace p = strict_place(e->a); p.t && p.t->fn) t = &p.t->fn->ret;
                 break;
             case ExprKind::Deref: ++shift, e = e->a; continue;
-            case ExprKind::AddrOf:
-                // An array's elements are at the level the array is.
-                if (e->a->ty->kind != TypeKind::Array || e->ty->base->kind == TypeKind::Array) --shift;
-                else --shift;
-                e = e->a;
-                continue;
+            case ExprKind::AddrOf: --shift, e = e->a; continue;
             case ExprKind::Cast:
             case ExprKind::Add:
             case ExprKind::Sub:
