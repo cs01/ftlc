@@ -360,6 +360,10 @@ struct CxxRules {
             case ExprKind::Call:
                 if (e->fn) call(e);
                 break;
+            case ExprKind::Assign:
+                if (interner().name(fn->name) == "main" && e->a->kind == ExprKind::Deref && e->a->ty->kind == TypeKind::Ptr)
+                    report(e->loc, "argv's strings are raw memory that is read for the whole program: read argv[i] into a std::string and change that");
+                break;
             case ExprKind::Div: case ExprKind::Rem:
                 if (e->b->kind == ExprKind::Int && !e->b->ival && e->ty->is_integer()) report(e->loc, "division by zero is undefined: check the divisor first");
                 break;

@@ -691,7 +691,7 @@ struct CxxFlow {
         // What each argument lets the callee reach: the object it refers to, and what a view passed on points to.
         Vec<CxxLoans> direct(a.size()), inner(a.size());
         Vec<const Var*> slots(a.size(), nullptr);
-        const bool replaces = n > self && c.method && (c.op_assign || c.ctor || c.member == "clear" || c.member == "reset" || (c.facts && c.facts->reinit));
+        const bool replaces = n > self && c.method && (c.op_assign || c.ctor || (c.member == "clear" && n == first) || c.member == "reset" || (c.facts && c.facts->reinit));
         for (usize i = 0; i < a.size(); ++i) {
             if (i < self || (i == self && replaces)) {
                 a[i] = value_quiet(e->args()[i]);
