@@ -38,6 +38,10 @@ void Parser::strict_cxx_address(const Expr* e, usize amp) {
                             "where a pointer says 'maybe' or 'many'");
 }
 
+void Parser::strict_cxx_moved(const Expr* v) {
+    if (v->kind == ExprKind::Var && v->var->ty->kind != TypeKind::Ref) cxx_unit.xvalues.insert(CxxUnit::key(v->loc));
+}
+
 void Parser::strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc) {
     if (!strict_refuses(loc) || unevaluated()) return;
     const Type* t = CxxTypes::pointee(e->ty)->kind == TypeKind::Array && e->ty->kind == TypeKind::Ref ? CxxTypes::pointee(e->ty) : CxxTypes::bare(e->ty);
@@ -146,8 +150,8 @@ struct CxxRules {
         const Func* f = e->fn;
         const CxxCallee& c = ty.callee(f);
         if (interner().name(f->name).starts_with("__ftl_co")) return;
-        if (c.member == "await_ready" && f->cls && written_here(f->cls)) return report(e->loc, "an awaiter of your own can resume the coroutine twice or never: await a task");
-        if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->loc, "this could point into the coroutine's own frame: yield a value");
+        if (c.member == "await_resume" && f->cls && written_here(f->cls)) return report(e->loc, "an awaiter of your own can resume the coroutine twice or never: await a task");
+        if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->args().back()->loc, "this could point into the coroutine's own frame: yield a value");
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.facts && c.facts->buffer) report(e->loc, "'" + c.member + "' is annotated [[clang::unsafe_buffer_usage]]: call a function whose bounds are checked");
         if (!f->cls && c.member == "main" && c.cls.empty()) report(e->loc, "calling 'main' again would break what is assumed of its arguments: call another function");

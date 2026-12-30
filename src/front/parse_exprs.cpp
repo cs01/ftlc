@@ -5015,7 +5015,10 @@ Expr* Parser::primary_full() {
         no_gt_ = sv_gt;
         expect(Tok::RParen);
         Expr* r = finish_named_cast(name, ty, v, loc);
-        if (ty->kind == TypeKind::Ref && ty->rref && ty->base->kind != TypeKind::Func) r->xvalue = true;
+        if (ty->kind == TypeKind::Ref && ty->rref && ty->base->kind != TypeKind::Func) {
+            r->xvalue = true;
+            if (strict_cxx) strict_cxx_moved(v);
+        }
         return r;
     }
     next();

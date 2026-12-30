@@ -44,6 +44,8 @@ struct CxxUnit {
     // function bodies, and its lines are counted from 1 like the unit's.
     UnorderedSet<u64> sites;
     UnorderedSet<u64> signs; // of + and -, written in the unit
+    UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
+    UnorderedSet<String> coroutine_types; // classes with a promise_type
     UnorderedSet<String> own_std; // the classes the unit's own standard headers declare
     StringMap<CxxFnFacts> noted; // by qualified name, from API notes
     StringMap<CxxClassFacts> classes;  // by qualified name, see cxx_plain_name

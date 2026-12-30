@@ -332,6 +332,7 @@ struct CxxTokens {
             if ((k == Tok::RParen || k == Tok::RBrack) && parens) --parens;
             if (k == Tok::LBrace) {
                 in.push_back(scope(stmt, i, in.back()));
+                if (const String& c = in.back().path; in.back().kind == 'c' && c.ends_with("::promise_type")) cxx_unit.coroutine_types.insert(c.substr(0, c.size() - 14));
                 if (const String& c = in.back().path; in.back().kind == 'c' && c.starts_with("std::") && diag_line_in_system_header(t[i].line)) cxx_unit.own_std.insert(c.substr(5));
                 stmt = i + 1;
             } else if (k == Tok::RBrace) {

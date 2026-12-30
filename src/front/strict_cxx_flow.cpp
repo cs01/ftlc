@@ -88,9 +88,7 @@ struct CxxTypes {
         c.borrows = c.view || (c.facts && !c.facts->lifetimes.empty()) || (c.lib && c.lib->kind == 'n');
         c.writes = c.view && (c.std || sd->fields.empty()) && !(c.lib && c.lib->kind == 'w') && !c.name.ends_with("string_view");
         // A task's frame keeps the coroutine's arguments.
-        if (!c.std)
-            for (const Field& f : sd->fields)
-                if (const CxxClass* h = cls(f.ty); h && h->name.ends_with("coroutine_handle")) c.borrows = c.writes = true;
+        if (cxx_unit.coroutine_types.contains(c.name)) c.borrows = c.writes = true;
         // Which memory resource a container is on is not followed.
         if (c.name.starts_with("std::pmr::") && !c.name.ends_with("string_view")) c.view = c.borrows = c.writes = false;
         c.plain = (!sd->dtor || sd->dtor->defaulted) && !(c.std && c.owner);
@@ -108,7 +106,7 @@ struct CxxTypes {
                 if (f.ty->kind != TypeKind::Ptr || c.closure) c.borrows |= borrows(f.ty);
             }
         for (const BaseSpec& b : sd->bases)
-            if (b.ty && b.ty->sd) {
+            if (!c.std && b.ty && b.ty->sd) {
                 const CxxClass& bc = cls(b.ty->sd);
                 c.borrows |= bc.borrows, c.writes |= bc.writes, c.owner |= bc.owner && bc.std;
             }
@@ -442,7 +440,9 @@ struct CxxFlow {
                                                              : " is read before it is set: give it a value where it is declared"));
         }
         for (auto& [m, loc] : st.moved)
-            if (x.within(m) || m.within(x)) {
+            // What it held went along with it, and a reference into that is ended, not moved.
+            if (m.path.empty() && std::ranges::any_of(x.path, CxxPlace::any_elem)) continue;
+            else if (x.within(m) || m.within(x)) {
                 report(at, name(x.root) + " was moved from and is used again: assign it a new value first, or use the object it moved to");
                 st.moved.erase(m);
                 break;
@@ -462,6 +462,7 @@ struct CxxFlow {
             case ExprKind::Int: case ExprKind::Float: case ExprKind::Str: case ExprKind::FuncRef: return r;
             case ExprKind::Var: {
                 const Var* v = e->var;
+                if ((e->xvalue || cxx_unit.xvalues.contains(CxxUnit::key(e->loc))) && !reported_off) moving({{{{v, {}}, e->loc}}}, e->loc);
                 if (v == ret) return r.loans = {{{{v, {}}, e->loc}}}, r;
                 if (copy_param(v)) return r.loans = {{{{v, {}}, e->loc}}}, r;
                 read({v, {}}, e->loc);
@@ -485,7 +486,7 @@ struct CxxFlow {
                     CxxValue v = value(e->a->a);
                     copy_fill(e->b, e->a->a);
                     store(e->b, v.loans, e->loc);
-                    return value(e->b);
+                    return value_quiet(e->b);
                 }
                 value(e->a);
                 return value(e->b);
@@ -599,15 +600,17 @@ struct CxxFlow {
         // The compiler's own helpers, such as the call that starts a coroutine.
         if (StringView w = interner().name(f->name); w.starts_with("__ftl_") && !w.starts_with("__ftl_own_std")) {
             for (const Expr* x : e->args()) use(value(x).loans);
+            if (w.starts_with("__ftl_co_suspend_on")) across_await();
             return r;
         }
-        if (frame && c.member == "await_suspend") across_await();
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         const CxxClass* obj = c.method ? ty.cls(CxxTypes::bare(f->cls)) : nullptr;
         if (c.dtor && c.method && n) {
             destroy(e->args()[0], obj, e->loc);
             return r;
         }
+        const Type* rt = f->ty->base;
+        const usize moves_from = giving.size();
         Vec<CxxValue> a(e->args().size());
         // What each argument lets the callee reach: the object it refers to, and what a view passed on points to.
         Vec<CxxLoans> direct(a.size()), inner(a.size());
@@ -640,7 +643,10 @@ struct CxxFlow {
             }
             use(inner[i]);
         }
-        if (c.std && (c.member == "move" || c.member == "forward" || c.member == "as_const") && a.size() == self + 1) return a[self];
+        if (c.std && (c.member == "move" || c.member == "forward" || c.member == "as_const") && a.size() == self + 1) {
+            if (rt->kind == TypeKind::Ref && rt->rref) moving(a[self].loans, e->args()[self]->loc);
+            return a[self];
+        }
 
         // What the call changes.
         for (usize i = self; i < n; ++i) {
@@ -685,8 +691,9 @@ struct CxxFlow {
         if (c.std && n > self) library_overlap(e, f, c, direct, self, c.method ? first : self + 1, n);
         else overlap(e, f, c, direct, inner, self, n);
 
+        // Moved by the call, not before its other arguments are read.
+        given(moves_from);
         // What its result borrows.
-        const Type* rt = f->ty->base;
         CxxLoans out;
         const bool ref_result = !c.ctor && (rt->kind == TypeKind::Ref || rt->kind == TypeKind::Ptr);
         if (c.ctor ? obj && obj->borrows : ty.borrows(rt)) {
@@ -784,6 +791,17 @@ struct CxxFlow {
                     report(v->loc, "the coroutine may go on in another thread, which would share what this points to without a lock: end its scope before "
                                    "the co_await, or use std::shared_ptr<const T>");
             }
+    }
+    // std::move(x) on a whole local: x is used up when what takes it is done.
+    Vec<Pair<CxxPlace, SrcLoc>> giving;
+    void moving(const CxxLoans& l, SrcLoc at) {
+        for (const CxxHeld& h : l)
+            if (is_local(h.loan.place.root) && h.loan.place.path.empty() && !h.loan.place.root->is_temp && !(copy_of_ref(h.loan.place.root) && !copy_param(h.loan.place.root)))
+                giving.push_back({h.loan.place, at});
+    }
+    void given(usize from) {
+        for (usize i = from; i < giving.size(); ++i) st.moved.try_emplace(giving[i].first, giving[i].second);
+        giving.resize(min(from, giving.size()));
     }
     bool iterator(const Type* t) {
         const CxxClass* k = ty.cls(t);
@@ -909,7 +927,9 @@ struct CxxFlow {
     CxxValue value_quiet(const Expr* e) {
         CxxState keep = st;
         reported_off = true;
+        const usize g = giving.size();
         CxxValue v = value(strip(e));
+        giving.resize(min(g, giving.size()));
         reported_off = false;
         st = std::move(keep);
         return v;
@@ -1137,6 +1157,7 @@ struct CxxFlow {
     }
     // Temporaries end with the statement that made them.
     void full(const Var* keep = nullptr) {
+        given(0);
         end([&](const CxxLoan& l) { return l.place.root->is_temp && l.place.root != keep && !kept.contains(l.place.root); }, CxxEnd::Temporary, {});
         for (CxxState* t : tries) t->join(st);
     }
