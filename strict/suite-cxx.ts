@@ -1,6 +1,6 @@
 // Scores `ftlc --strict` against every Safe C and Safe C++ test that states its
 // verdicts with -verify: Sema, Frontend and CIR for C, SemaCXX for C++.
-// check.ts is the quick loop on the Sema tests; this is the whole picture.
+// gate.sh is what fails; this prints the scores.
 // Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx] [--filter RE] [--show NAME] [--plain]
 // --plain compiles without --strict: what fails then is FTLC's own C++ support, not a rule.
 // build/strict-messages-cxx.tsv gets every error, with whether its line was expected.

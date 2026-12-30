@@ -1,6 +1,6 @@
 // Scores `ftlc --strict` against every Safe C and Safe C++ test that states its
 // verdicts with -verify: Sema, Frontend and CIR for C, SemaCXX for C++.
-// check.ts is the quick loop on the Sema tests; this is the whole picture.
+// gate.sh is what fails; this prints the scores.
 // Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx] [--filter RE] [--show NAME] [--misses]
 import {readdirSync, readFileSync, writeFileSync} from "fs";
 import {spawnSync} from "child_process";
