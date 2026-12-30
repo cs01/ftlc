@@ -55,6 +55,7 @@
 #include "front/strict_null.cpp"
 #include "front/strict_bounds.cpp"
 #include "front/strict_own_rules.cpp"
+#include "front/strict_own_lower.cpp"
 #include "front/strict_own.cpp"
 #include "ir/print.cpp"
 #include "ir/cfg.cpp"

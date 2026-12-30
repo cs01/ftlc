@@ -97,7 +97,8 @@ struct OwnBody {
     Vec<OwnBlock> blocks;
     UnorderedMap<u32, OwnSlot> slots; // by the Slot step
     Vec<u32> scope_up;                // the scope around each scope
-    Vec<u32> args;                    // one per parameter, 0 for one that is a number
+    Vec<u32> args;                    // one per parameter
+    OwnT ret;
     bool labels_taken = false;        // a computed goto: blocks can't be copied
     String why_not;                   // the lowering met something with no rule
     SrcLoc why_at{};
@@ -119,6 +120,8 @@ struct OwnRules {
     Vec<Unique<OwnBody>> bodies;
     UnorderedSet<const Var*> callback_users; // 'void *' parameters whose type every use of the callback agrees on
     UnorderedSet<const Func*> defined;
+    UnorderedMap<const Func*, bool> calls_other; // does its body call more than 'write' and '_exit'?
+    UnorderedSet<const StructDef*> described;    // a library's structs whose fields a types file annotates
     bool collected = false;
     UnorderedMap<String, u32> dealloc_arg; // the parameter each deallocator frees
 
@@ -247,6 +250,7 @@ struct OwnRules {
     OwnLib contract(const Func* f, u32& arg, Vec<String>& closers, String& family) const;
     bool returns_owner(const Func* f) const;
     bool no_rule(const Func* f, bool report);
+    bool needs_unsafe(const Func* f) { return no_rule(f, false); }
 
     UnorderedMap<String, bool> types_files;
     bool types_file(SrcLoc loc);
