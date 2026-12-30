@@ -448,6 +448,12 @@ struct CxxFlow {
                 CxxValue v = value(e->a);
                 use(v.loans);
                 if (via) *via = v.via;
+                // *p.get() is *p.
+                if (const Expr* g = strip(e->a); g->kind == ExprKind::Call && g->fn && !g->args().empty() && !reported_off)
+                    if (const CxxCallee& c = ty.callee(g->fn); c.std && c.method && c.member == "get")
+                        if (const CxxClass* k = ty.cls(CxxTypes::bare(g->fn->cls)); smart(k))
+                            for (const CxxHeld& h : value_quiet(g->args()[0]).loans)
+                                if (fill(h.loan.place, k) >= Maybe) report(g->loc, "dereferencing " + name(h.loan.place.root) + ", which may be empty here: check it first (if (p)), or give it a value");
                 Vec<CxxPlace> r;
                 for (const CxxHeld& h : v.loans) r.push_back(h.loan.place);
                 if (through) cxx_add(*through, v.loans);
@@ -752,7 +758,9 @@ struct CxxFlow {
                 if (moves && h.loan.place.root->is_temp) continue;
                 change(h.loan.place, e->loc, elements, a[i].via);
                 if (!moves) frozen(h.loan, e->args()[i]->loc);
-                std::erase_if(st.fill, [&](auto& m) { return m.first.path.size() > h.loan.place.path.size() && m.first.within(h.loan.place); });
+                std::erase_if(st.fill, [&](auto& m) { return (m.first.path.size() > h.loan.place.path.size() && m.first.within(h.loan.place))
+                        // Two objects of the caller's may be one.
+                        || (!c.std && m.first.path.size() > 1 && m.first.from_caller() && h.loan.place.from_caller() && m.first.root != h.loan.place.root); });
                 if (moves && k && !k->plain && is_local(h.loan.place.root) && !h.loan.place.from_caller()
                     && !std::ranges::any_of(h.loan.place.path, CxxPlace::any_elem))
                     st.moved.try_emplace(h.loan.place, e->args()[i]->loc);
@@ -1080,7 +1088,11 @@ struct CxxFlow {
     u8 fill(const CxxPlace& x, const CxxClass* k) {
         if (auto it = st.fill.find(x); it != st.fill.end()) return it->second;
         const CxxClass* in = nullptr;
-        if (const Field* f = field_of(x, &in)) return in->facts && in->facts->nullable_fields.contains(f->name) ? Maybe : Full;
+        if (const Field* f = field_of(x, &in)) {
+            if (in->facts && in->facts->nullable_fields.contains(f->name)) return Maybe;
+            // A move may have emptied it before the destructor runs.
+            return fn->method == S_dtor && fn->cls && smart(k) && x.path.size() == 2 && x.root == fn->params[0] ? Maybe : Full;
+        }
         if (x.path.empty() && copy_param(x.root) && smart(k)) return nullable_param(x.root) ? Maybe : Assumed;
         if (x.path.size() == 1 && x.path[0] == CxxPlace::target) return nullable_param(x.root) ? Maybe : Full;
         return Full;
@@ -1113,6 +1125,40 @@ struct CxxFlow {
         return s;
     }
     // A pointer moved from is empty.
+    // Whether objects of a class hold a smart pointer that code uses without checking it.
+    bool unchecked_member(const Type* t) {
+        t = CxxTypes::pointee(t);
+        const CxxClass* k = ty.cls(t);
+        return k && !k->std && !k->closure && std::ranges::any_of(t->sd->fields, [&](const Field& f) { return smart(ty.cls(f.ty)) && !(k->facts && k->facts->nullable_fields.contains(f.name)); });
+    }
+    void whole_object(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, usize self, usize n) {
+        if (c.dtor || (fn->cls && c.method && c.ctor && direct[self].empty())) return;
+        for (usize i = self + c.ctor; i < n; ++i) {
+            const Type* pt = f->ty->params[i];
+            if (pt->copy_in || !unchecked_member(pt)) continue;
+            const bool moves = pt->kind == TypeKind::Ref && pt->rref;
+            for (const CxxHeld& h : direct[i]) {
+                const CxxPlace& x = h.loan.place;
+                if (x.root->is_temp) continue;
+                if (fn->method == S_dtor && x.path.size() == 1 && x.root == fn->params[0] && c.method && i == self)
+                    report(e->loc, "a move may have emptied this object's pointers before the destructor runs, and this function does not check them: check them first, here");
+                for (auto& [y, s] : st.fill)
+                    if (s == Empty && y.path.size() == x.path.size() + 1 && y.within(x) && relied_field(y))
+                        report(e->args()[i]->loc, "a pointer this object relies on was moved out of it: move members out last, after the last use of the object");
+                if (!moves) continue;
+                if (x.root->ty->kind == TypeKind::Ref && x.root->ty->rref) {
+                    // A base's constructor takes the base's part only.
+                    if (x.path.size() == 1 && CxxTypes::pointee(pt) == CxxTypes::pointee(x.root->ty)) giving.push_back({x, e->loc});
+                } else if (x.from_caller() || !x.path.empty())
+                    report(e->loc, "this empties the pointers of an object other code can still reach and use unchecked: take it with std::exchange, or hold it in a std::optional");
+            }
+        }
+    }
+    bool relied_field(const CxxPlace& x) {
+        const CxxClass* in = nullptr;
+        const Field* f = field_of(x, &in);
+        return f && !in->std && !in->closure && !(in->facts && in->facts->nullable_fields.contains(f->name));
+    }
     void take_from(const Type* pt, const CxxLoans& from, SrcLoc at) {
         const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
         if (!smart(k) || pt->kind != TypeKind::Ref || !pt->rref || pt->copy_in) return;
@@ -1125,7 +1171,7 @@ struct CxxFlow {
             else if (relied_on(x, &what) && !(fn->is_ctor || fn->ref_qual == 2 || cxx_bare_name(interner().name(fn->name)).ends_with("operator=")))
                 report(at, "moving out of " + what + " leaves it empty, and code that uses it does not check: take it with "
                                                       "std::exchange(p, std::make_unique<T>(...)), or declare it _Nullable");
-            else if (!relied_on(x)) st.fill[x] = Empty;
+            else st.fill[x] = Empty;
         }
     }
     void filled(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, const Vec<CxxValue>& a, const Vec<CxxLoans>& direct, const CxxLoans& slot, usize self,
@@ -1160,7 +1206,11 @@ struct CxxFlow {
                     report(e->loc, "dereferencing " + name(h.loan.place.root) + ", which may be empty here: check it first (if (p)), or give it a value");
                     st.fill[h.loan.place] = Full;
                 }
+        } else if (c.std && (c.member == "remove_if" || c.member == "remove" || c.member == "unique")) {
+            if (n > first && unchecked_member(CxxTypes::element_of(CxxTypes::pointee(f->ty->params[first]))))
+                report(e->loc, "this leaves moved-from elements at the end, whose pointers are empty: use std::erase_if, or copy what stays");
         } else if (!c.std) {
+            whole_object(e, f, c, direct, self, n);
             for (usize i = first; i < n; ++i) {
                 const Type* pt = f->ty->params[i];
                 const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
