@@ -96,9 +96,16 @@ void Parser::strict_cxx_aggregate(const Expr* obj, SrcLoc loc) {
     if (!fn_ || !fn_depth_ || !obj->ty->is_struct() || !obj->ty->sd || !obj->ty->sd->user_class || in_pattern_ || unevaluated()) return;
     if (!loc.line) loc = obj->loc;
     if (!strict_refuses(loc)) return;
-    CxxTypes types{*this, {}, {}};
-    const CxxClass* k = types.cls(obj->ty);
-    if (!k->std && !k->closure && (k->unsafe || (k->borrows && !k->owner)))
+    const StructDef* sd = obj->ty->sd;
+    const auto judge = [&] {
+        CxxTypes types{*this, {}, {}};
+        const CxxClass* k = types.cls(obj->ty);
+        return !k->std && !k->closure && (k->unsafe || (k->borrows && !k->owner));
+    };
+    bool bad = false;
+    if (auto it = cxx_unit.needs_ctor.find(sd); it != cxx_unit.needs_ctor.end()) bad = it->second;
+    else if (bad = judge(); sd->complete) cxx_unit.needs_ctor[sd] = bad;
+    if (bad)
         error(loc, "this builds a class that holds a borrow, or an __unsafe one, without a constructor, which is what says what it borrows: give the class a constructor");
 }
 
@@ -113,9 +120,17 @@ void Parser::strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc) {
     };
     const StructDef* in = obj->ty->sd ? holder(obj->ty->sd) : nullptr;
     if (!in || !in->user_class) return;
-    CxxTypes types{*this, {}, {}};
-    const CxxClass& k = types.cls(in);
-    if (k.std || k.closure || k.unsafe || !types.borrows(f->ty) || k.owner || (k.facts && k.facts->field_lifetime.contains(f->name))) return;
+    const auto judge = [&] {
+        CxxTypes types{*this, {}, {}};
+        const CxxClass& k = types.cls(in);
+        return !(k.std || k.closure || k.unsafe || !types.borrows(f->ty) || k.owner || (k.facts && k.facts->field_lifetime.contains(f->name)));
+    };
+    bool closed = false;
+    auto& known = cxx_unit.closed_fields[in];
+    // Members with no name of their own share one.
+    if (auto it = known.find(f->name); f->name && it != known.end()) closed = it->second;
+    else if (closed = judge(); in->complete && f->name) known[f->name] = closed;
+    if (!closed) return;
     // The class's own code may, and so may a lambda in it.
     for (const StructDef* at = fn_->cls ? fn_->cls->sd : nullptr; at; at = at->is_closure && at->outer ? at->outer->sd : nullptr)
         if (at == in) return;
