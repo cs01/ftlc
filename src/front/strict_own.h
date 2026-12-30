@@ -38,6 +38,11 @@ struct OwnFnDecl {
     bool variadic = false;
     bool ret_unsafe = false;
     bool same_type = false; // written with typeof the function itself
+    struct Name {
+        u32 sym = 0;
+        SrcLoc loc{};
+    };
+    Vec<Name> names; // of its parameters, 0 for one that is not named
     Vec<String> closers;
     String takes; // ownership_takes: the family, and the parameter
     Vec<Pair<String, u32>> deallocs; // 'malloc(f, i)': f frees its parameter i
@@ -94,6 +99,7 @@ struct OwnBlock {
     Vec<u32> phis, ops;
 };
 struct OwnBody {
+    SrcLoc end{};
     const Func* f = nullptr;
     SrcLoc loc{};
     Vec<OwnIns> ins;
@@ -298,6 +304,7 @@ struct OwnRules {
     void declare(Func* f, usize from, const StrictDecl* d);
     void collect();
     void check_globals();
+    void check_shared(const Object& g);
     struct Member {
         const StructDef* sd;
         u32 name;
@@ -307,6 +314,7 @@ struct OwnRules {
     bool check_pool_field(const StructDef* sd, usize i, SrcLoc loc);
     void check_field(const Member& m);
     void check_fields();
+    void check_declared(const OwnFnDecl& d);
     void check_function(const OwnFnDecl& d, const OwnFnDecl* before);
 };
 

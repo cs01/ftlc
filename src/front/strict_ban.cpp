@@ -212,10 +212,10 @@ void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, 
 
 void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body) {
     if (diag_line_in_system_header(loc.line)) return;
-    for (const Token& t : body)
-        if (t.kind == Tok::Ident && ann_token(t.sym) != Ann::Count)
-            return error(loc, "undefining '{}' changes what every later use of it says, or silences it: remove the #undef",
-                         String(interner().name(name)));
+    const bool own = interner().name(name) == "__SAFE_C__";
+    if (own || std::ranges::any_of(body, [](const Token& t) { return t.kind == Tok::Ident && ann_token(t.sym) != Ann::Count; }))
+        error(loc, "undefining '{}' changes what every later use of it says, or silences it: remove the #undef",
+              String(interner().name(name)));
 }
 
 // ---- Inline assembly
@@ -623,12 +623,13 @@ Parser::StrictBan& Parser::strict_ban() {
 enum : u32 {
     PromNoreturn = 1, PromPure = 2, PromConst = 4, PromMalloc = 8, PromNonnull = 16, PromReturnsNonnull = 32,
     PromAssumeAligned = 64, PromAllocAlign = 128, PromAllocSize = 256,
+    PromUnavailable = 512,
 };
 static u32 promise_bit(StringView n) {
     return n == "noreturn" || n == "_Noreturn" ? u32(PromNoreturn) : n == "pure" ? u32(PromPure) : n == "const" ? u32(PromConst)
         : n == "malloc" ? u32(PromMalloc) : n == "nonnull" ? u32(PromNonnull) : n == "returns_nonnull" ? u32(PromReturnsNonnull)
         : n == "assume_aligned" ? u32(PromAssumeAligned) : n == "alloc_align" ? u32(PromAllocAlign)
-        : n == "alloc_size" ? u32(PromAllocSize) : 0;
+        : n == "alloc_size" ? u32(PromAllocSize) : n == "unavailable" ? u32(PromUnavailable) : 0;
 }
 
 // Checks call these by name, so a definition here would replace part of a check.
@@ -2031,6 +2032,8 @@ struct Parser::StrictBody {
                 break;
             case ExprKind::Call: {
                 const Type* fty = e->fn ? e->fn->ty : nullptr;
+                if (const auto pr = p.strict_ban().promises.find(e->fn); e->fn && pr != p.strict_ban().promises.end() && (pr->second.bits & PromUnavailable))
+                    error(e->loc, "'{}' is declared 'unavailable', so nothing may call it", interner().name(e->fn->name));
                 for (usize i = 0; fty && i < e->args().size() && i < fty->params.size(); ++i) {
                     const Type* to = fty->params[i];
                     if (to->is_ptr() && to->base->kind == TypeKind::Func) store(to, p.strict_param(e->fn, i), e->args()[i]);

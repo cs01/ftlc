@@ -110,6 +110,7 @@ bool strict_safe = false;
 bool strict_bounds_runtime = false;
 bool strict_dump = false;
 bool strict_ownership = true;
+bool strict_redeclared = true;
 bool strict_rules = false;
 i64 c_stdc_version = 202311;
 bool gnu89_inline = false;

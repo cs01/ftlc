@@ -69,7 +69,7 @@ void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
     OwnState& old = at->second;
     // Not joined: after it a lock would be both held and not.
     if (const Var* l = differ(old.held, o.held))
-        return fail(lock_name(l) + " is held on some paths into here and not on others; lock and unlock it on every path");
+        return fail(held_on_some(l));
     const OwnState was = old;
     bool changed = false;
     for (const auto& [k, xp] : was.n) {
@@ -1238,16 +1238,20 @@ void OwnFlow::signal_handler(OwnV v) {
 
 // ---- Returning
 
+void OwnFlow::locks_at_end() {
+    const Var* l = locks_off ? nullptr : differ(s->held, exit_held);
+    if (!l) return;
+    const String lock(OwnRules::name(l)), fname = "'" + String(OwnRules::name(f)) + "'";
+    if (contains(s->held, l))
+        return fail_at_end("'" + lock + "' is still held when " + fname + " returns; call 'mutex_unlock(&" + lock + ")' first on every path, or annotate "
+                    + fname + " '_Acquires(&" + lock + ")'");
+    fail_at_end("'" + lock + "' is not held when " + fname + " returns, and its annotations say it is");
+}
+
 void OwnFlow::ret(u32 op) {
     const String fname = "'" + String(OwnRules::name(f)) + "'";
-    if (!locks_off)
-        if (const Var* l = differ(s->held, exit_held)) {
-            const String lock(OwnRules::name(l));
-            if (contains(s->held, l))
-                return fail("'" + lock + "' is still held when " + fname + " returns; call 'mutex_unlock(&" + lock + ")' first on every path, or annotate "
-                            + fname + " '_Acquires(&" + lock + ")'");
-            return fail("'" + lock + "' is not held when " + fname + " returns, and its annotations say it is");
-        }
+    locks_at_end();
+    if (failed) return;
     const OwnV v = ins(op).in.empty() ? 0 : ins(op).in[0];
     for (OwnV a : b.args) {
         if (!r.changes_view(ins(a).ty)) continue;
@@ -1363,18 +1367,8 @@ void OwnFlow::step(u32 at) {
     if (whole)
         return fail("this copies, assigns or clears whole a struct that holds an '_Atomic' or a lock, which touches them without the atomic operations "
                     "or the lock; use its fields one by one");
-    // A guarded global is used where its address is used: by a call, once every argument is evaluated.
-    for (usize k = 0; k < i.in.size(); ++k) {
-        OwnV o = i.in[k];
-        if (i.op == OwnOp::Call && is(o, OwnOp::Load) && OwnRules::rec(ins(o).ty.t)) o = ins(o).in[0];
-        for (int n = 0; o && n < 64 && !ins(o).in.empty() && is_ptr(o) && (is(o, OwnOp::Field) || is(o, OwnOp::Elem) || is_cast(o)); ++n) o = ins(o).in[0];
-        if (!is(o, OwnOp::Global) || !ins(o).var) continue;
-        if (const StrictDecl* d = p.strict_ann(ins(o).var)) guarded(d->own, String(OwnRules::name(ins(o).var)));
-        if (failed) return;
-        const usize arg = i.op == OwnOp::Call && !i.fn ? k - 1 : k;
-        if (!locks_off && o == i.in[k] && r.capability(ins(o).var->ty) && !lock_argument(i, arg))
-            return fail("'" + String(OwnRules::name(ins(o).var)) + "' is a lock: its address goes only to a function that takes or gives back a lock");
-    }
+    guarded_uses(i);
+    if (failed) return;
     switch (i.op) {
         case OwnOp::Slot: return slot(at);
         case OwnOp::Cast: return cast(at);
@@ -1393,8 +1387,7 @@ void OwnFlow::step(u32 at) {
             OwnVal v = mk(OwnVal::Static);
             const Var* g = i.var;
             const OwnRules::Object* o = object(g);
-            const StrictDecl* d = p.strict_ann(g);
-            if (d && !(o && o->is_static_local)) guarded(d->own, String(OwnRules::name(g)));
+            guarded_global(g);
             if (failed) return;
             const bool mine = o && r.mine(o->loc);
             const bool cst = g->is_const || g->const_image || (g->ty->cv & Type::cv_const);
@@ -1510,6 +1503,51 @@ void OwnFlow::step(u32 at) {
     }
 }
 
+// A guarded global is used where its address is used: by a call, once every argument is evaluated.
+void OwnFlow::guarded_uses(const OwnIns& i) {
+    for (usize k = 0; k < i.in.size(); ++k) {
+        OwnV o = i.in[k];
+        if (i.op == OwnOp::Call && is(o, OwnOp::Load) && OwnRules::rec(ins(o).ty.t)) o = ins(o).in[0];
+        for (int n = 0; o && n < 64 && !ins(o).in.empty() && is_ptr(o) && (is(o, OwnOp::Field) || is(o, OwnOp::Elem) || is_cast(o)); ++n) o = ins(o).in[0];
+        if (!is(o, OwnOp::Global) || !ins(o).var) continue;
+        if (const StrictDecl* d = p.strict_ann(ins(o).var)) guarded(d->own, String(OwnRules::name(ins(o).var)));
+        if (failed) return;
+        const usize arg = i.op == OwnOp::Call && !i.fn ? k - 1 : k;
+        if (!locks_off && o == i.in[k] && r.capability(ins(o).var->ty) && !lock_argument(i, arg))
+            return fail("'" + String(OwnRules::name(ins(o).var)) + "' is a lock: its address goes only to a function that takes or gives back a lock");
+    }
+}
+
+// Only which locks are held, for a body the ownership rules are not run on.
+void OwnFlow::locks() {
+    OwnState st;
+    s = &st, locks_only = true;
+    if (!locks_at_start() || locks_off) return;
+    OrderedMap<u32, Vec<const Var*>> held{{0, st.held}};
+    work.push_back(0);
+    while (!work.empty()) {
+        const u32 at = work.back();
+        work.pop_back();
+        st.held = held[at];
+        for (u32 op : b.blocks[at].ops) {
+            cur = op;
+            const OwnIns& i = ins(op);
+            guarded_uses(i);
+            if (i.op == OwnOp::Global) guarded_global(i.var);
+            else if (i.op == OwnOp::Field) guarded_member(i);
+            else if (i.op == OwnOp::Call && i.fn) lock_call(i.fn, i.in);
+            else if (i.op == OwnOp::Ret) locks_at_end();
+            if (failed) return;
+            if (i.op == OwnOp::Call && i.fn && !r.ours(i.fn) && OwnRules::library(OwnRules::plain(OwnRules::name(i.fn))) == OwnLib::Stops) break;
+            for (u32 to : i.to) {
+                auto [it, fresh] = held.try_emplace(to, st.held);
+                if (fresh) work.push_back(to);
+                else if (const Var* l = differ(it->second, st.held)) return fail(held_on_some(l));
+            }
+        }
+    }
+}
+
 // What a branch on a pointer's test proves on the side where it is null, or not.
 void OwnFlow::test_edge(OwnState& e, const NullTest& t, bool null) {
     const bool variable = var(t.at);
@@ -1566,22 +1604,29 @@ void OwnFlow::block(u32 at) {
     cur = 0;
 }
 
-void OwnFlow::run() {
-    OwnState st;
-    s = &st;
+// The locks the function starts and ends with, from its annotations.
+bool OwnFlow::locks_at_start() {
+    OwnState& st = *s;
     const String fname = "'" + String(OwnRules::name(f)) + "'";
     locks_off = r.any_decl(f, [](const OwnFnDecl& d) { return d.no_locks; });
     if (!locks_off) {
         LockAttrs a;
-        if (!lock_attrs(f, nullptr, a)) return;
+        if (!lock_attrs(f, nullptr, a)) return false;
         if ((is_main() || r.any_decl(f, [](const OwnFnDecl& d) { return d.startup; })) && (!a.needs.empty() || !a.takes.empty() || !a.gives.empty()))
-            return fail(fname + " is called by no function of the program, so no lock is held when it starts; remove its lock annotations");
+            return fail(fname + " is called by no function of the program, so no lock is held when it starts; remove its lock annotations"), false;
         for (const Var* l : a.needs) add_lock(st.held, l);
         for (const Var* l : a.gives) add_lock(st.held, l);
         for (const Var* l : a.needs)
             if (!contains(a.gives, l)) add_lock(exit_held, l), add_lock(kept_held, l);
         for (const Var* l : a.takes) add_lock(exit_held, l);
     }
+    return true;
+}
+
+void OwnFlow::run() {
+    OwnState st;
+    s = &st;
+    if (!locks_at_start()) return;
     auto any_mutable = [&](const StructDef* sd) {
         for (i32 i : OwnRules::view_pointers(sd))
             if (!OwnRules::to_const(r.field(sd, usize(i)))) return true;
@@ -1755,7 +1800,7 @@ static bool own_calls_other(const Expr* e) {
 }
 
 void Parser::strict_own_function(Func* f, Stmt* body) {
-    if (!strict_rules || !strict_ownership || cxx() || f->body_errors || !f->loc.line || diag_line_in_system_header(f->loc.line)) return;
+    if (!strict_rules || cxx() || f->body_errors || !f->loc.line || diag_line_in_system_header(f->loc.line)) return;
     OwnRules& r = strict_own();
     r.calls_other[f] = own_calls_other(body);
     auto b = std::make_unique<OwnBody>();
@@ -1777,7 +1822,10 @@ void Parser::strict_own_literal(const Var* v, bool is_const, const Expr* init, S
     const StrictDecl* d = v ? strict_ann(v) : strict_.last_var ? strict_ann(strict_.last_var) : nullptr;
     if (!d) d = strict_.pending;
     const bool unsafe = (d && d->own.has(Ann::Unsafe)) || strict_.unsafe_depth || (fn_ && strict_unsafe(fn_));
-    if (v && fn_) r.globals.push_back({v, loc, true, init != nullptr, unsafe, d});
+    if (v && fn_) {
+        r.globals.push_back({v, loc, true, init != nullptr, unsafe, d});
+        if (!cxx()) r.check_shared(r.globals.back());
+    }
     if (unsafe) return;
     if (init) r.check_initializer(init, loc);
     if (!v && !is_const)
@@ -1786,8 +1834,17 @@ void Parser::strict_own_literal(const Var* v, bool is_const, const Expr* init, S
 }
 
 void Parser::strict_own_end() {
-    if (!strict_rules || !strict_ownership || cxx() || diag_errors()) return;
+    if (!strict_rules || cxx()) return;
     OwnRules& r = strict_own();
+    if (!strict_ownership || diag_errors()) {
+        // An error elsewhere stops the ownership rules, but not those about locks.
+        for (const auto& b : r.bodies)
+            if (OwnFlow flow(*this, r, *b); !r.trusted(b->f)) {
+                flow.locks();
+                if (flow.failed) error(flow.fail_at, "{}", flow.message);
+            }
+        return;
+    }
     r.collect();
     for (u32 i = 0; i < r.globals.size(); ++i) r.global_at[r.globals[i].v] = i;
     for (usize i = 0; i < r.decls.size(); ++i) {

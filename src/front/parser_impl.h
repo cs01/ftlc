@@ -2169,6 +2169,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
     struct StrictBounds;
+    void strict_tags_function(Func* f, Stmt* body);
+    void strict_init_function(Func* f, Stmt* body);
+    void strict_kept_address(const Expr* l, const Expr* r, SrcLoc loc);
+    struct StrictInit;
+    struct StrictTagFlow;
     bool strict_declared_outside(u32 line) const;
     void strict_array_param(const Var* v, const Type* t, SrcLoc loc);
     void strict_bounds_static(const Var* v, const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc);

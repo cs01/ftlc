@@ -12,6 +12,8 @@ void Parser::strict_check_function(Func* f, Stmt* body) {
     // Each rule family has its own file and walks the body itself.
     strict_ban_function(f, body);
     strict_null_function(f, body);
+    strict_tags_function(f, body);
+    strict_init_function(f, body);
     strict_bounds_function(f, body);
     strict_library_function(f, body);
     strict_callback_function(f, body);

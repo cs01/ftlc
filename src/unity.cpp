@@ -53,6 +53,8 @@
 #include "front/strict_ann.cpp"
 #include "front/strict_ban.cpp"
 #include "front/strict_null.cpp"
+#include "front/strict_tags.cpp"
+#include "front/strict_init.cpp"
 #include "front/strict_bounds.cpp"
 #include "front/strict_own_rules.cpp"
 #include "front/strict_own_lower.cpp"

@@ -1061,6 +1061,7 @@ struct OwnLower {
 
     void function(const Stmt* s, SrcLoc end) {
         const Func* f = b.f;
+        b.end = end;
         b.ins.push_back({}); // 0 is no step
         b.scope_up.push_back(0);
         cur = block();

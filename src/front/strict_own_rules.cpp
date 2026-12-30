@@ -374,7 +374,7 @@ bool OwnRules::compiler_knows(StringView n) {
         "malloc", "calloc", "realloc", "free", "aligned_alloc", "exit", "_exit", "_Exit", "abort", "memcpy", "memmove", "memset",
         "memcmp", "memchr", "memccpy", "mempcpy", "bcmp", "bcopy", "bzero", "strcpy", "strncpy", "strcat", "strncat", "strcmp",
         "strncmp", "strcasecmp", "strncasecmp", "strchr", "strrchr", "strstr", "strpbrk", "strspn", "strcspn", "strtok", "strlen",
-        "strnlen", "strdup", "strndup", "stpcpy", "stpncpy", "strerror", "strxfrm", "strlcpy", "strlcat", "index", "rindex", "strtol",
+        "strdup", "strndup", "stpcpy", "stpncpy", "strerror", "strxfrm", "strlcpy", "strlcat", "index", "rindex", "strtol",
         "strtoll", "strtoul", "strtoull", "strtod", "strtof", "strtold", "printf", "fprintf", "sprintf", "snprintf", "vprintf",
         "vfprintf", "vsprintf", "vsnprintf", "scanf", "fscanf", "sscanf", "vscanf", "vfscanf", "vsscanf", "fopen", "fread", "fwrite",
         "alloca", "abs", "labs", "llabs", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint",
@@ -427,6 +427,79 @@ bool OwnRules::pragma_file(SrcLoc loc, StringView word) {
     return it->second;
 }
 
+// The name of each parameter as this declaration writes it, 0 for none.
+static Vec<OwnFnDecl::Name> own_param_names(const Vec<Token>& t, usize at, usize end) {
+    Vec<OwnFnDecl::Name> names;
+    OwnFnDecl::Name name;
+    bool type = false;
+    int depth = 0;
+    for (usize k = at; k < end; ++k) {
+        const Tok kd = t[k].kind;
+        if (kd == Tok::LParen || kd == Tok::LBrack || kd == Tok::LBrace) {
+            // An attribute or an annotation with arguments, not a name.
+            if (depth++ == 1 && kd == Tok::LParen) name = {};
+        } else if (kd == Tok::RParen || kd == Tok::RBrack || kd == Tok::RBrace) {
+            if (--depth == 0) break;
+        } else if (depth == 1) {
+            if (kd == Tok::Comma) names.push_back(exchange(name, {})), type = false;
+            else if (kd == Tok::Star) name = {}, type = true;
+            else if (kd == Tok::Ident && type) name = {t[k].sym, t[k].loc()};
+            else if (kd != Tok::KwConst) type = true;
+        }
+    }
+    names.push_back(name);
+    return names;
+}
+
+// What Safe C checks as each declaration is read, so also when the file has other errors.
+void OwnRules::check_declared(const OwnFnDecl& d) {
+    const StringView n = name(d.f);
+    const auto mine_now = [&](const OwnFnDecl& x) { return !x.system && !x.body; };
+    // Such a declaration says what it likes about how much memory the function touches; the header's is right.
+    static constexpr StringView memory[] = {
+        "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy", "strlen", "strcpy", "strncpy", "strcat", "strncat", "strcmp",
+        "strncmp", "strchr", "strrchr", "strstr", "strlcpy", "strlcat"};
+    if (strict_redeclared && mine_now(d) && compiler_knows(n)) {
+        bool counted = false;
+        const Ann counts[] = {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy};
+        const auto has = [&](const StrictType& x) {
+            for (Ann a : counts) counted |= !x.levels.empty() && x.levels[0].has(a);
+        };
+        if (d.d && d.d->type.fn) {
+            has(d.d->type.fn->ret);
+            for (const StrictType& x : d.d->type.fn->params) has(x);
+        }
+        const char* file;
+        u32 line;
+        map_line(d.loc.line, &file, &line, false);
+        // The compiler's own safec.h restates these for C libraries that annotate nothing.
+        if ((counted || own_in(n, memory)) && !StringView(file).ends_with("strict/include/safec.h"))
+            error(d.loc, "'{}' is a library function: include its header, whose declaration says how much memory it touches", n);
+    }
+    // A types file with two parameters swapped would put each contract on the wrong one.
+    for (u32 k : of[d.f]) {
+        const OwnFnDecl& o = decls[k];
+        if (&o == &d || o.types_file == d.types_file || o.names.size() != d.names.size()) continue;
+        const OwnFnDecl& types = d.types_file ? d : o;
+        const OwnFnDecl& library = d.types_file ? o : d;
+        const auto bare = [](OwnFnDecl::Name a) {
+            StringView x = a.sym ? interner().name(a.sym) : StringView();
+            while (x.starts_with('_')) x.remove_prefix(1);
+            while (x.ends_with('_')) x.remove_suffix(1);
+            return x;
+        };
+        for (usize i = 0; i < types.names.size(); ++i) {
+            const StringView x = bare(types.names[i]);
+            if (x.empty() || bare(library.names[i]) == x) continue;
+            for (usize j = 0; j < library.names.size(); ++j)
+                if (bare(library.names[j]) == x)
+                    return error(types.names[i].loc, "'{}' is parameter {} here and parameter {} in the library's own declaration of '{}': write them in its order",
+                                 interner().name(types.names[i].sym), i + 1, j + 1, n);
+        }
+        return;
+    }
+}
+
 // Reads what one declaration of f says beyond its type.
 void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     OwnFnDecl x;
@@ -436,6 +509,11 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     for (usize k = from; k < p.pos_ && !d; ++k)
         if (t[k].kind == Tok::Ident && t[k].sym == f->name) {
             x.loc = t[k].loc();
+            break;
+        }
+    for (usize k = from; k + 1 < p.pos_; ++k)
+        if (t[k].kind == Tok::Ident && t[k].sym == f->name && t[k + 1].kind == Tok::LParen) {
+            x.names = own_param_names(t, k + 1, p.pos_);
             break;
         }
     x.system = !mine(x.loc);
@@ -515,6 +593,7 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     }
     of[f].push_back(u32(decls.size()));
     decls.push_back(std::move(x));
+    if (strict_rules && !p.cxx() && !decls.back().unsafe) check_declared(decls.back());
 }
 void OwnRules::collect() {
     if (exchange(collected, true)) return;
@@ -643,8 +722,14 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
             return error(d.loc, "this declaration of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a "
                                 "header that starts with '#pragma clang safe_c types'", name(f));
     }
-    if (!before || (before->system && d.types_file) || (before->system && !before->d)) return;
-    if (d.same_type) return;
+    if (!before || d.same_type) return;
+    if (before->system && (d.types_file || !before->d)) {
+        // The compiler has a contract of its own for this one, which the declaration may not contradict.
+        const OwnLib made = library(name(f));
+        if (d.types_file && !before->d && ptr(r) && kind(r) == OwnKind::Static && (made == OwnLib::Owner || made == OwnLib::ZeroedOwner || made == OwnLib::Reallocs))
+            error(d.loc, "an earlier declaration of '{}' annotates the result differently", name(f));
+        return;
+    }
     const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};
     if (mark(was) != mark(r)) error(d.loc, "an earlier declaration of '{}' annotates the result differently", name(f));
     for (usize i = 0; i < n; ++i)
@@ -759,6 +844,19 @@ void OwnRules::check_initializer(const Expr* e, SrcLoc loc) {
         for (const Expr* x : e->args()) check_initializer(x, loc);
 }
 
+// A variable every thread can change.
+void OwnRules::check_shared(const Object& g) {
+    const Var* v = g.v;
+    const OwnT a = of_var(p.strict_ann(v), v->ty);
+    const StrictDecl* d = p.strict_ann(v);
+    if (d && (d->own.has(Ann::GuardedBy) || d->own.has(Ann::PtGuardedBy) || d->own.has(Ann::Unsafe))) return;
+    if (v->tls || g.unsafe || v->is_const || (v->cv & Var::obj_const) || own_const(a.t) || all_atomic(v->ty) || capability(elem(a).t)) return;
+    String n(name(v));
+    if (usize dot = n.rfind('.'); g.is_static_local && dot != String::npos) n.resize(dot);
+    error(g.loc, "two threads could change '{}' at the same time: declare it '_Thread_local', '_Atomic', '_Guarded_by(lock)', or "
+                 "'const' if it never changes; annotate it '__unsafe' if it is only set before other threads start", n);
+}
+
 void OwnRules::check_globals() {
     for (auto& [loc, text] : later) error(loc, "{}", text);
     for (const Object& g : globals) {
@@ -777,10 +875,7 @@ void OwnRules::check_globals() {
                     error(g.loc, "'{}' is guarded by a lock each thread has its own copy of, so two threads can both hold it: make the lock one global "
                                  "that every thread shares", n);
             }
-        const bool guarded = d && (d->own.has(Ann::GuardedBy) || d->own.has(Ann::PtGuardedBy));
-        if (!v->tls && !guarded && !unsafe && !is_const && !all_atomic(v->ty) && !capability(e.t))
-            error(g.loc, "two threads could change '{}' at the same time: declare it '_Thread_local', '_Atomic', '_Guarded_by(lock)', or "
-                         "'const' if it never changes; annotate it '__unsafe' if it is only set before other threads start", n);
+        if (!g.is_static_local) check_shared(g);
         if (!has_owners(a) || table(a, is_const) || shareable(a) || unsafe) continue;
         if (g.is_static_local) error(g.loc, "'{}' is a static variable that holds a pointer, and nothing says what keeps that valid: pass it "
                                             "as a parameter", n);

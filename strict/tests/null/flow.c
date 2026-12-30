@@ -221,8 +221,8 @@ static int *file_scope; // refused
 static int *_Nullable file_scope_nullable;
 extern int *elsewhere;
 int block_static(void) {
-  static int *kept; // refused
-  static int *_Nullable kept_nullable;
+  static _Thread_local int *kept; // refused
+  static _Thread_local int *_Nullable kept_nullable;
   __unsafe { static int *trusted; (void)trusted; }
   return kept_nullable ? *kept_nullable : *kept;
 }

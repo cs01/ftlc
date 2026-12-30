@@ -155,6 +155,7 @@ struct StrictTables {
     UnorderedMap<const Expr*, const StrictDecl*> casts;
     UnorderedMap<const Expr*, const StrictNote*> forges;
     UnorderedMap<usize, const StrictDecl*> type_names; // by first token
+    UnorderedMap<const Expr*, u32> union_names; // which member of a '_Tagged_by' union was named
     UnorderedMap<const Var*, i32> param_index;
     UnorderedMap<const Var*, Pair<const StructDef*, u32>> field_of;
 

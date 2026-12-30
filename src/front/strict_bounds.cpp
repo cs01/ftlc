@@ -3574,7 +3574,7 @@ bool Parser::strict_declared_outside(u32 line) const {
 }
 
 void Parser::strict_bounds_function(Func* f, Stmt* body) {
-    if (f->body_errors) return;
+    if (f->body_errors || diag_line_in_system_header(f->loc.line)) return;
     StrictBounds b{*this, f};
     b.quiet = strict_unsafe(f);
     b.proven = !strict_flag(f, Ann::BoundsUnproven) && !strict_flag(f, Ann::NoBoundsChecks)

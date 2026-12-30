@@ -3053,6 +3053,8 @@ Expr* Parser::member(Expr* base, const Field& f, u32 off) {
     e->in_union |= f.in_union;
     e->bit_width = f.bit_width;
     e->bit_offset = f.bit_offset;
+    if (strict_rules && e->in_union) [[unlikely]]
+        if (const StrictLevel* u = strict_ann(f.anon_of ? f.anon_of : base->ty->sd); u && u->has(Ann::TaggedBy)) strict_.union_names[e] = f.name;
     if (e->in_union && f.ty->kind == TypeKind::Ptr && f.ty->base && f.ty->base->kind == TypeKind::Func && !f.ty->mem_of)
         [[unlikely]] union_fn_member(base->ty, f);
     return e;

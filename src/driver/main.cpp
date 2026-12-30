@@ -263,7 +263,7 @@ struct Options {
     bool reactor = false;
     bool strip = false;
     bool c_before_c23 = false;
-    bool strict = false, strict_dump = false, strict_bounds_runtime = false, strict_own = true;
+    bool strict = false, strict_dump = false, strict_bounds_runtime = false, strict_own = true, strict_redeclared = true;
     bool gnu89_inline = false;
     bool compile_only = false;
     bool syntax_only = false;
@@ -935,6 +935,8 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--strict-own=off") {
             // Safe C's Sema tests run without its ownership pass; so can ours.
             o.strict_own = false;
+        } else if (a == "--strict-redeclared=off") {
+            o.strict_redeclared = false;
         } else if (a == "--strict" || a == "--strict-dump") {
             // The macro is how safec.h knows to spell its annotations as tokens the parser keeps.
             if (!o.strict) o.predefs += "#define __FTLC_STRICT__ 1\n";
@@ -3175,6 +3177,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::strict_rules = opt.strict && !opt.strict_dump;
     Ftl::strict_bounds_runtime = opt.strict_bounds_runtime;
     Ftl::strict_ownership = opt.strict_own;
+    Ftl::strict_redeclared = opt.strict_redeclared;
     Ftl::c_stdc_version = opt.c_stdc_version;
     Ftl::gnu89_inline = opt.gnu89_inline;
     Ftl::fcommon = opt.link.common, Ftl::unit_common = unit_common.empty() ? nullptr : &unit_common;
