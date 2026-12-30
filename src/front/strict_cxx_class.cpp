@@ -243,6 +243,11 @@ struct CxxClassRules {
     // ---- Methods of a class with a mutex
 
     // 'std::lock_guard g(mu_);' first: more arguments could leave the mutex unlocked.
+    // Where the body's opening brace is. The front end puts a body in blocks of its own.
+    usize opening(const Stmt* body) {
+        usize i = cxx_token(p.toks_, p.user_start_, body->loc);
+        return i && i < p.toks_.size() && p.toks_[i].kind == Tok::LBrace ? i : 0;
+    }
     bool locks_first(const Func* f, const Stmt* body) {
         const Stmt* s = body;
         while (s && s->kind == StmtKind::Block) s = s->list().empty() ? nullptr : s->list()[0];
@@ -251,10 +256,9 @@ struct CxxClassRules {
         if (!k || !cxx_one_of(k->name, {"std::scoped_lock", "std::lock_guard", "std::unique_lock"})) return false;
         const auto& t = p.toks_;
         usize i = cxx_token(t, p.user_start_, s->var->loc);
-        // The front end puts a body in blocks of its own; a block written in it lets the lock go before the rest runs.
-        usize open = i;
-        while (open && t[open].kind != Tok::LBrace && t[open].kind != Tok::Semi && t[open].kind != Tok::RBrace) --open;
-        if (!open || t[open].kind != Tok::LBrace || t[open - 1].kind == Tok::LBrace || t[open - 1].kind == Tok::RBrace || t[open - 1].kind == Tok::Semi || t[open - 1].kind == Tok::Colon || (t[open - 1].kind == Tok::Ident && t[open - 1].sym == S_try)) return false;
+        // A block written first in the body would let the lock go before the rest runs.
+        const usize open = opening(body);
+        if (!open || t[open + 1].kind == Tok::LBrace) return false;
         if (!i || i + 4 >= t.size()) return false;
         if (t[i].kind == Tok::Ident && t[i].sym != s->var->name) ++i;
         if (t[++i].kind != Tok::LParen && t[i].kind != Tok::LBrace) return false;
@@ -265,9 +269,8 @@ struct CxxClassRules {
     // Waiting lets other threads in, which may change what was read before it.
     void waits_first(const Func* f, const Stmt* body) {
         const auto& t = p.toks_;
-        usize i = cxx_token(t, p.user_start_, f->loc);
-        while (i && i < t.size() && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi) i = t[i].kind == Tok::LParen ? p.closer(i) + 1 : i + 1;
-        if (!i || i >= t.size() || t[i].kind != Tok::LBrace) return;
+        usize i = opening(body);
+        if (!i) return;
         const usize end = p.closer(i);
         int before = 0;
         for (++i; i < end; ++i) {
@@ -276,7 +279,6 @@ struct CxxClassRules {
                 && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i - 2].sym && ty.cls(x.ty) && ty.cls(x.ty)->name.starts_with("std::condition_variable"); }))
                 return say(t[i].loc(), 39, "waiting lets other threads change the object, and what this method read before is out of date: wait right after taking the lock");
         }
-        (void)body;
     }
     static const Expr* bare_expr(const Expr* e) {
         while (e && (e->kind == ExprKind::Cast || e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref) && e->a) e = e->a;

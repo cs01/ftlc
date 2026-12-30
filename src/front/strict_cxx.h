@@ -14,7 +14,8 @@
     Vec<Type*> strict_cxx_made_types_; // the same classes
     struct StrictCapture {
         const Var* var;
-        bool by_ref, init;
+        const Type* field;
+        bool by_ref, renamed; // renamed: [x = e], or a structured binding
     };
     UnorderedMap<const StructDef*, Vec<StrictCapture>> strict_cxx_captures_; // what each lambda captures, as written
     usize strict_cxx_inits_ = 0; // how many of them had their field initializers parsed
