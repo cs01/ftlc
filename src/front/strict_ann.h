@@ -156,6 +156,7 @@ struct StrictTables {
     // The last declarator's record, until the variable, function or typedef it declares exists.
     StrictDecl* pending = nullptr;
     const StrictDecl* last_type_name = nullptr;
+    const StrictDecl* last_cast = nullptr; // the type of the cast being checked
 
     struct Frame {
         Vec<StrictDecl*> decls;

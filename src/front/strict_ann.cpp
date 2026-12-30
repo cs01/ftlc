@@ -610,6 +610,7 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
         return strict_show("function", String(interner().name(f->name)), d->loc, d);
     }
     if (!d) return;
+    strict_places(*d, kind == EntryKind::Type ? 't' : 'v');
     if (kind == EntryKind::Var) {
         StrictDecl*& slot = strict_.vars[static_cast<Var*>(p)];
         if (slot && slot != d) StrictMerge().decl(*d, *slot);
@@ -654,6 +655,7 @@ void Parser::strict_field(StructDef* sd, u32 name, Type* t) {
     v->name = name, v->ty = t;
     strict_.field_of[v] = {sd, name};
     strict_.frames.back().names.push_back({name, v});
+    strict_member(sd, name, t, d);
     if (!d) return;
     strict_use(*d);
     strict_.fields[sd][name] = d;
@@ -676,6 +678,7 @@ void Parser::strict_struct_end(Type* st, bool anon) {
         strict_in_scope(f.names, [&] {
             for (StrictDecl* d : f.decls) strict_resolve(*d);
             for (auto& [sd, n] : f.tags) strict_resolve(*n);
+            strict_tags(f);
         });
     }
 }

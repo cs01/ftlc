@@ -30,6 +30,7 @@ Program Parser::run() {
     }
     // An annotation after the last declaration belongs to no declaration's tokens.
     for (LexResult::StrictRec& r : lx_.strict_recs) strict_unattached(r);
+    strict_ban_end();
     lib_prefix_ = false;
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
@@ -1009,6 +1010,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             Token at = t[i];
             usize c = i + 1;
             for (int d = 0; c < t.size() && (d += (t[c].kind == Tok::LParen) - (t[c].kind == Tok::RParen)) > 0;) ++c;
+            if (strict_rules && i + 3 < t.size()) strict_attributes(lx, from, w, i + 3, c - 1, c + 1);
             mark_fallthrough(i + 3, c + 1);
             mark_musttail(i + 3, c + 1);
             if (cxx && (at.sym == sym_alignas || at.sym == sym_alignas2)) {
@@ -1247,6 +1249,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 is_label = (prev.kind == Tok::Ident && prev.sym != tu_end) || prev.kind == Tok::RBrack;
             }
             if (is_label) {
+                bool names_register = false;
                 const Token* decl = prev.kind == Tok::Ident ? &prev : nullptr;
                 if (prev.kind == Tok::RParen && open > from && t[open - 1].kind == Tok::Ident) decl = &t[open - 1];
                 if (prev.kind == Tok::RParen && open > from && t[open - 1].kind == Tok::RParen)
@@ -1266,10 +1269,12 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                         if (kd == Tok::Semi || kd == Tok::LBrace || kd == Tok::RBrace) break;
                         if (kd == Tok::KwRegister) {
                             lx.asm_regs[u64{prev.sym} << 32 | prev.line] = label;
+                            names_register = true;
                             break;
                         }
                     }
                 }
+                if (strict_rules) strict_asm_label(lx, from, w, i, j + 1, names_register);
                 i = j + 1;
                 continue;
             }
@@ -1307,6 +1312,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 if (!rest) i += flush_kept(i, false);
                 continue;
             }
+            if (strict_rules && j + 1 < t.size()) strict_attributes(lx, from, w, i + 2, j, j + 2);
             if (j + 1 < t.size() && cxx && warn_on(Warn::Attributes)) unknown_attribute_namespaces(t, i + 2, j);
             if (j + 1 < t.size()) {
                 if (Token& c = t[i + 2]; c.kind == Tok::Ident && t[i + 3 + (t[i + 3].kind == Tok::Ident)].kind == Tok::Colon)

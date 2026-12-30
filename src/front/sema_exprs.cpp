@@ -269,6 +269,7 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
             check_scoped_from(args[i], ps[i]);
         if (i < ps.size() && user && (knr_fns_.empty() || !knr_fns_.contains(f->name)))
             check_implicit_conv(args[i], ps[i]);
+        else if (strict_rules && i < ps.size()) strict_convert(args[i], ps[i], args[i]->loc, false);
         if (!move_cands_.empty() && i < ps.size() && ps[i]->kind == TypeKind::Ref && !ps[i]->copy_in) [[unlikely]]
             for (usize k = move_cands_.size(); k-- > 0 && k + 8 >= move_cands_.size();)
                 if (move_cands_[k].expr == args[i]) {

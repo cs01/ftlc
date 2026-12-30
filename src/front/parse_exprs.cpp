@@ -1757,7 +1757,11 @@ Expr* Parser::unary_full() {
                     if (Expr* pre = effects ? freeze_vla_bounds(t, loc) : nullptr)
                         return comma(pre, finish_cast(t, unary(), loc));
                 }
-                return strict_cast(written, finish_cast(t, unary(), loc), loc);
+                Expr* operand = unary();
+                strict_.last_cast = written;
+                Expr* r = finish_cast(t, operand, loc);
+                strict_.last_cast = nullptr;
+                return strict_cast(written, r, loc);
             }
             break;
         case Tok::Ident:
@@ -2063,6 +2067,7 @@ bool Parser::string_ref_from_value(Type* t, Expr* v) {
 }
 
 Expr* Parser::finish_cast(Type* t, Expr* v, SrcLoc loc) {
+    if (strict_rules) strict_convert(v, t, loc, true);
     if (cxx() && t->kind == TypeKind::Ref && t->rref && v->is_lvalue() && same_type(Types::unqual(t->base), Types::unqual(v->ty))) {
         u8 vcv = (obj_const(v) ? Type::cv_const : 0) | (obj_vol(v) ? Type::cv_volatile : 0);
         return finish_named_cast(vcv & ~(t->pcv | t->base->cv) ? "const_cast" : "static_cast", t, v, loc);
