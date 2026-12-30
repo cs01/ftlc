@@ -525,6 +525,9 @@ void Parser::adopt_layouts() {
 }
 u32 Parser::find_member_off(Type* cls, HookId field) {
     u32 off = 0;
+    // A program that declares the class itself, in its own 'namespace std', has replaced the library's.
+    if (hook(field) && !find_field(cls, hook(field), &off) && cls->sd)
+        fatal(peek().loc(), "this uses 'std::%s', which the program declares itself: the library needs its own", String(interner().name(cls->sd->name)).c_str());
     if (!hook(field) || !find_field(cls, hook(field), &off))
         fatal(peek().loc(), "internal: the library declares no member hook %d", int(field));
     return off;
