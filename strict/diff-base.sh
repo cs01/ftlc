@@ -10,7 +10,8 @@ dir=${1:-${SAFE_C_SRC:-$HOME/git/safe-c}/clang/test}
 glob=${2:-*.c}
 shift; shift
 [ -x "$top/build/ftlc-base" ] || { echo "no build/ftlc-base: copy build/ftlc there before the change"; exit 2; }
-rm -rf "$top/build/diff"; mkdir -p "$top/build/diff"
+# A run that never starts must not count the last one's results.
+rm -rf "$top/build/diff" "$top/build/diff.log"; mkdir -p "$top/build/diff"
 podman run --rm --network none -v "$top:/w" -v "$dir:/t:ro" -w /w -e FTLC_NOCACHE=1 -e LIMIT="${LIMIT-20}" ftlc-llvm bash -c '
 glob=$1; shift
 one() {
@@ -32,5 +33,6 @@ one() {
 }
 export -f one
 find -L /t -name "$glob" -type f | sort | xargs -P 8 -I{} bash -c "one \"\$@\"" _ {} "$@" >build/diff.log' _ "$glob" "$@"
+[ -s "$top/build/diff.log" ] || { echo "nothing was compared"; exit 2; }
 cat "$top"/build/diff/* 2>/dev/null | head -${SHOW:-60}
 awk '{n++; e+=$2} $1=="differs"{d++} $1=="stopped"{s++; print "not compared, over the time limit:", $3, $4, $5, $6, $7} END{printf "%d files, %d errors, %d files differ, %d not compared\n", n, e, d, s; exit !(n>0 && d+s==0)}' "$top/build/diff.log"

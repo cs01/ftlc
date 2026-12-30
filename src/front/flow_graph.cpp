@@ -331,8 +331,8 @@ struct Parser::FlowBuilder {
         const u32 merge = valued ? add(EK::Merge, e) : none;
         cur = back;
         const bool arms = e->kind == ExprKind::Cond;
-        // Safe C's null rules look at both arms of a pointer, whatever the condition is.
-        if (arms && as_written && e->ty->is_ptr() && bare(e->a)->kind == ExprKind::Int) branch(none, yes, no);
+        // Safe C's rules look at both arms of a pointer, whatever the condition is.
+        if (arms && as_written && e->ty->is_ptr() && bare(e->a)->kind == ExprKind::Int) branch(value(e->a), yes, no);
         else if (arms) cond(e->a, yes, no);
         else operands_of(e, yes, no);
         for (int i = 0; i < 2; ++i) {
@@ -797,25 +797,34 @@ struct Parser::FlowBuilder {
 
         // Post-order with the last way out first, so that the order reads like the source.
         Vec<u8> seen(n);
-        Vec<u32> arrivals(n), order;
+        Vec<u32> arrivals(n), order, dead;
         Vec<PlainPair<u32, u32>> work;
-        auto visit = [&](u32 b) { seen[b] = 1, work.push_back({b, count(edge_at, b)}); };
-        ++arrivals[entry];
-        visit(entry);
-        while (!work.empty()) {
-            auto& [b, left] = work.back();
-            if (!left) {
-                order.push_back(b), work.pop_back();
-                continue;
+        auto visit_all = [&](u32 from, Vec<u8>& seen, Vec<u32>& order) {
+            auto visit = [&](u32 b) { seen[b] = 1, work.push_back({b, count(edge_at, b)}); };
+            visit(from);
+            while (!work.empty()) {
+                auto& [b, left] = work.back();
+                if (!left) {
+                    order.push_back(b), work.pop_back();
+                    continue;
+                }
+                const u32 to = edges[edge_of[edge_at[b] + --left]].to;
+                ++arrivals[to];
+                if (!seen[to]) visit(to);
             }
-            const u32 to = edges[edge_of[edge_at[b] + --left]].to;
-            ++arrivals[to];
-            if (!seen[to]) visit(to);
-        }
+        };
+        ++arrivals[entry];
+        visit_all(entry, seen, order);
         std::ranges::reverse(order);
         const usize live = order.size();
-        for (u32 b = 0; b < n; ++b) {
-            if (seen[b] || goes[b] != b) continue;
+        // What nothing reaches has an order of its own.
+        Vec<u8> met = seen;
+        const Vec<u32> arrived = arrivals;
+        for (u32 b = n; b-- > 0;)
+            if (!met[b] && goes[b] == b) visit_all(b, met, dead);
+        arrivals = arrived;
+        std::ranges::reverse(dead);
+        for (u32 b : dead) {
             bool real = false;
             for (u32 k = step_at[b]; k < step_at[b + 1]; ++k) {
                 const Element& e = steps[step_of[k]];

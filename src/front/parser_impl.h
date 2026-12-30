@@ -2203,6 +2203,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_null_list(const Expr* written, const Expr* checked);
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
+    struct BoundsBase;
+    struct BoundsRules;
+    struct BoundsPairs;
     struct StrictBounds;
     Pair<int, int> strict_alloc_size(const Func* f);
     void strict_told_early(int errors_before);
@@ -2219,7 +2222,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     struct StrictTagFlow;
     bool strict_declared_outside(u32 line) const;
     void strict_array_param(const Var* v, const Type* t, SrcLoc loc);
-    void strict_bounds_static(const Var* v, const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc);
+    void strict_bounds_static(const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc);
     void strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before);
     void strict_own_function(Func* f, Stmt* body);
     // What the C library does behind a call (strict_lib.cpp).

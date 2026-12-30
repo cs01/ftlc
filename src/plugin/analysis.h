@@ -170,25 +170,38 @@ void dump(const FunctionIn& f, FILE* to);
 // the analysis: 'f(p, c ? a : b)' reads p in one block and calls in another.
 template <class V>
 struct Pending {
-    Vec<Pair<u32, V>> all;
+    Vec<Pair<u32, V>> all; // by step
+    auto at(u32 step) {
+        return std::lower_bound(all.begin(), all.end(), step, [](const Pair<u32, V>& x, u32 s) { return x.first < s; });
+    }
     void set(u32 step, V v) {
-        for (auto& [s, old] : all)
-            if (s == step) return void(old = std::move(v));
-        all.push_back({step, std::move(v)});
+        const auto i = at(step);
+        if (i != all.end() && i->first == step) i->second = std::move(v);
+        else all.insert(i, {step, std::move(v)});
     }
     V* get(u32 step) {
-        for (usize i = all.size(); i-- > 0;)
-            if (all[i].first == step) return &all[i].second;
-        return nullptr;
+        const auto i = at(step);
+        return i != all.end() && i->first == step ? &i->second : nullptr;
     }
     V take(u32 step) {
-        for (usize i = all.size(); i-- > 0;)
-            if (all[i].first == step) {
-                V v = std::move(all[i].second);
-                all.erase(all.begin() + isize(i));
-                return v;
-            }
-        return {};
+        const auto i = at(step);
+        if (i == all.end() || i->first != step) return {};
+        V v = std::move(i->second);
+        return all.erase(i), v;
+    }
+    // All of them at once, for a list of many thousands.
+    Vec<V> take(Span<const u32> steps) {
+        Vec<V> r;
+        r.reserve(steps.size());
+        Vec<u32> gone;
+        for (u32 s : steps) {
+            V* v = get(s);
+            r.push_back(v ? std::move(*v) : V());
+            gone.push_back(s);
+        }
+        std::sort(gone.begin(), gone.end());
+        std::erase_if(all, [&](const auto& x) { return std::binary_search(gone.begin(), gone.end(), x.first); });
+        return r;
     }
     bool operator==(const Pending&) const = default;
 };
@@ -200,6 +213,8 @@ struct Pending {
 //   bool join(State& into, State&& from, const Edge&, bool settled)
 //                                                        'from' arrives where 'into' is already: true if 'into' changed;
 //                                                        what it says counts only at a loop head
+//   State unreached()                                    optional: what blocks that nothing reaches start with; they
+//                                                        run once, settled, and nothing of them gets to the others
 // What a loop head holds only ever loses facts, so this ends if join does its part;
 // the result is false if it did not within the limit, or if a loop that had settled
 // changes in the last sweep: then what was reported rests on the wrong facts.
@@ -236,12 +251,20 @@ bool solve(const FunctionIn& f, typename A::State entry, A& a, int limit = 1000)
             if (!live[0]) live[0] = 1, in[0] = entry, changed = f.blocks[0].loop_head;
             for (u32 i = 0; i < n; ++i) {
                 const Block& b = f.blocks[i];
-                if (!b.reachable) break;
+                if (!b.reachable) {
+                    if constexpr (requires { a.unreached(); }) {
+                        if (!last) break;
+                        if (!live[i]) live[i] = 1, in[i] = a.unreached();
+                    } else {
+                        break;
+                    }
+                }
                 if (!live[i]) continue;
                 State s = b.loop_head ? State(in[i]) : std::move(in[i]);
                 for (u32 e = b.first; e < b.first + b.count; ++e) a.step(e, s, last);
                 for (u32 k = 0; k < b.nexts; ++k) {
                     const Edge& e = f.edges[b.next + k];
+                    if (!b.reachable && (f.blocks[e.to].reachable || e.to <= i)) continue;
                     State out = k + 1 < b.nexts ? State(s) : std::move(s);
                     if (b.condition != no_step && e.kind != Edge::Kind::Jump && e.kind != Edge::Kind::Unwind && !a.branch(b, e, out)) continue;
                     arrive(e, std::move(out));

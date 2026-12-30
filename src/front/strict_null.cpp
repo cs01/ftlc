@@ -1155,6 +1155,8 @@ struct NullFlow {
     bool branch(const Plugin::Block& b, const Edge& to, NullState& state) {
         st = &state;
         const NullValue v = take(b.condition);
+        // The graph tests a constant only where both ways count, whatever it is.
+        if (const Expr* c = in.elements[b.condition].node.expr(); c && bare(c)->kind == ExprKind::Int) return true;
         if (to.kind != Edge::Kind::True && to.kind != Edge::Kind::False) return true;
         const bool nonzero = to.kind == Edge::Kind::True;
         if (nonzero ? !v.can_true : !v.can_false) return false;
@@ -1264,7 +1266,7 @@ void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, S
     if (!d && v) d = strict_.pending;
     if (d && d->own.has(Ann::Unsafe)) return;
     const StrictType* ann = d ? &d->type : nullptr;
-    strict_bounds_static(v, t, init, ann, loc);
+    strict_bounds_static(t, init, ann, loc);
     if (!t->is_ptr() && !(init && init->kind == ExprKind::InitList)) return;
     FlowGraph g;
     if (init) FlowBuilder{*this, nullptr, g}.initializer(init);
