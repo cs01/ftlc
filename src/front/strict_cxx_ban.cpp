@@ -203,6 +203,15 @@ struct CxxTokens {
         const Ann a = Ann(r.kind);
         const StringView n = a == Ann::Count ? attr_name(r) : StringView();
         const bool marks = a == Ann::Count || a == Ann::Unsafe;
+        if (a == Ann::Pre) {
+            usize b = at;
+            while (b > from && !(t[b - 1].kind == Tok::Semi || t[b - 1].kind == Tok::RBrace || t[b - 1].kind == Tok::LBrace)) --b;
+            Name d = declared(b);
+            if (d.what != 'f') return;
+            fn(d.at).pre = true;
+            if (kind(b) != Tok::KwExtern && !diag_line_in_system_header(t[b].line)) error(r.loc, "nothing proves a '_Pre' for C++: check the condition in the body, or take a type that cannot break it");
+            return;
+        }
         // On a class: between its key and its name.
         if (marks && at > from && (class_key(at - 1) || (a == Ann::Unsafe && class_key(at)))) {
             Name c = declared(class_key(at) ? at : at - 1);
@@ -452,6 +461,13 @@ struct CxxTokens {
                 refuse(i, "the address of a label is not checked: use a switch");
             if (k == Tok::Ellipsis && n == Tok::LBrack && p == Tok::Ident && kind(i + 2) != Tok::LBrack)
                 refuse(i, "indexing a pack is not checked: use std::get on a tuple");
+            if (k == Tok::RParen && n == Tok::LBrace) {
+                usize o = this->open(i);
+                if (const Tok b = o > from ? t[o - 1].kind : Tok::Semi; b == Tok::KwReturn || b == Tok::Assign)
+                    if (kind(o + 1) != Tok::RParen && kind(o + 1) != Tok::LBrace) refuse(o, "a compound literal is not checked: use a braced temporary, T{...}");
+            }
+            if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
+                refuse(i, "a designator into a member that is already set replaces part of it: initialize each member once");
             if (k == Tok::KwGoto) refuse(i, word_banned("goto"));
             if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, "an expansion statement is not checked: use a loop or a fold");
         }

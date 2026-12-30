@@ -1131,6 +1131,8 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     fattrs |= FnAttr::Const;
                 } else if (d == 2 && t[i].kind == Tok::Ident) {
                     StringView a = attr_plain_name(interner().name(t[i].sym));
+                    // --strict refused these already for C++; going on finds the unit's other errors.
+                    if (strict_cxx && diag_error_events()) a = a == "ms_abi" || a == "ext_vector_type" ? StringView() : a;
                     if (a == "hardbool") fatal_unsupported(t[i].loc(), Unsupported::hardbool);
                     if (a == "ms_abi") fatal_unsupported(t[i].loc(), Unsupported::ms_abi);
                     if (a == "scalar_storage_order") fatal_unsupported(t[i].loc(), Unsupported::scalar_storage_order);

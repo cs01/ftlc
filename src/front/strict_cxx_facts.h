@@ -20,7 +20,7 @@ enum class CxxEffect : u8 {
 
 struct CxxFnFacts {
     bool unsafe = false, nullable = false, nonnull = false, buffer = false, trusted = false, reinit = false;
-    bool coro = false;
+    bool pre = false; // a _Pre, which nothing proves for C++
     CxxEffect effect = CxxEffect::Unknown;
     u64 bound = 0;              // [[clang::lifetimebound]]: bit 0 is 'this', bit i + 1 parameter i
     u64 nullable_params = 0;    // bit i + 1: parameter i is _Nullable

@@ -696,7 +696,7 @@ struct CxxFlow {
             }
             if (!pt->copy_in) direct[i] = a[i].loans;
             for (const CxxHeld& h : a[i].loans) {
-                if (!c.std && i >= first && ty.param_writes(f, i)) st.unset.erase(h.loan.place.root);
+                if (c.std && i >= first && ty.param_writes(f, i)) st.unset.erase(h.loan.place.root);
                 read(h.loan.place, e->args()[i]->loc, true);
                 if (!holder) continue;
                 if (auto it = st.held.find(h.loan.place.root); it != st.held.end())
@@ -1374,6 +1374,9 @@ struct CxxFlow {
                 const Var* t = ref ? bound_temp(s->expr) : nullptr;
                 if (t) kept.insert(t);
                 CxxValue x = value(s->expr);
+                // The lambda may read what it captured whenever it runs.
+                if (const CxxClass* k = ty.cls(v->ty); k && k->closure)
+                    for (const CxxHeld& h : CxxLoans(x.loans)) read(h.loan.place, s->loc, true);
                 const Expr* top = strip(s->expr);
                 if (const CxxClass* k = ty.cls(v->ty); smart(k) || fallible(k)) {
                     const Expr* from = top;

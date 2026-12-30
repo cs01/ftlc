@@ -183,6 +183,7 @@ struct CxxRules {
             if (!obj->lib && !cxx_lib_type_listed(last) && !obj->view)
                 return report(e->loc, "'" + obj->name + "' is not on the list of library classes known to be safe: use another class");
         }
+        if (c.facts && c.facts->pre) return report(e->loc, "'" + c.member + "' has a '_Pre', which nothing proves for C++: call it from a checked __unsafe wrapper");
         // The object may be of a trusted class that names this base's method in a using-declaration.
         if (!c.std && c.system && !vouched(f, c) && !(c.method && n > self && vouched(strip(e->args()[self])->ty)))
             return report(e->loc, "nothing is known of what '" + c.member + "' keeps or changes: describe it with __unsafe or API notes, or do not call it");

@@ -1116,6 +1116,7 @@ Stmt* Parser::naked_body(Func* f) {
         expect(Tok::Semi);
         text += "\n";
     }
+    if (strict_cxx && diag_error_events()) return block_of({}, loc);
     if constexpr (!target_is_x64) fatal(loc, "naked functions for target {} are not supported by FTLC yet",
                                         target_name());
     String out;
