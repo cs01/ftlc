@@ -677,7 +677,7 @@ struct CxxRules {
             const SrcLoc at = ty.param_loc(fn, facts, i - fn->hidden);
             if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.shareable(t)))
                 report(at, "the coroutine could write through this later, while its caller has a reference to the same object: take it by value or by const reference");
-            else if (task && ty.borrows(t) && !ty.sendable(t))
+            else if (task && !ty.sendable(t))
                 report(at, "the task may run on another thread, which would share this without a lock: take it by value");
         }
     }

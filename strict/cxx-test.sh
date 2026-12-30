@@ -11,10 +11,10 @@ bad=0 lines=0 good=0
 for f in strict/tests/cxx/*.cpp; do
   want=$(grep -n "// refused" "$f" | cut -d: -f1 | sort)
   std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$f") std=${std:--std=c++20}
-  out=$(build/ftlc $std -ferror-limit=0 --strict -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1)
+  out=$(build/ftlc $std -ferror-limit=0 --strict -fsyntax-only -I strict/include -isystem strict/tests/cxx/sys -include strict/include/safec.h "$f" 2>&1)
   rc=$?
   # An ordinary mistake in a case would pass for a refusal; a file about such mistakes says so at its top.
-  head -3 "$f" | grep -q "^// not valid C++" || build/ftlc $std -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" >/dev/null 2>&1 || { echo "$f: does not compile without --strict"; bad=1; }
+  head -3 "$f" | grep -q "^// not valid C++" || build/ftlc $std -ferror-limit=0 -fsyntax-only -isystem strict/tests/cxx/sys -include strict/include/safec.h "$f" >/dev/null 2>&1 || { echo "$f: does not compile without --strict"; bad=1; }
   # A crash would otherwise look like a file with nothing to refuse.
   [ $rc -le 1 ] || { echo "$f: the compiler died with $rc"; bad=1; }
   got=$(echo "$out" | grep -o "^[^ ]*$(basename "$f"):[0-9]*:[0-9]*: error" | sed "s/.*\.cpp:\([0-9]*\):.*/\1/" | sort -u)
@@ -24,7 +24,7 @@ for f in strict/tests/cxx/*.cpp; do
 done
 # Indexes are left to checks made as the program runs, so those have to be in the build.
 checks=$(grep -c "^        case .*: return" strict/tests/cxx/checked-access.cpp) set=
-if build/ftlc -std=c++20 --strict -I strict/include -include strict/include/safec.h strict/tests/cxx/checked-access.cpp -o /tmp/checked >/dev/null 2>&1 && [ "$(/tmp/checked)" = "read 0" ]; then
+if build/ftlc -std=c++20 --strict -I strict/include -isystem strict/tests/cxx/sys -include strict/include/safec.h strict/tests/cxx/checked-access.cpp -o /tmp/checked >/dev/null 2>&1 && [ "$(/tmp/checked)" = "read 0" ]; then
   for ((n = 1; n <= checks; ++n)); do
     set="$set x"
     /tmp/checked $set 2>&1 | grep -q "index out of range" || { echo "checked-access.cpp: case $n read out of range"; bad=1; }

@@ -239,9 +239,9 @@ struct CxxTypes {
         return !k || look_into(t, true, [&] { return parts_sendable(t, k); });
     }
     bool parts_sendable(const Type* t, const CxxClass* k) {
-        bool ok = true;
+        bool ok = k->name != "std::function"; // nothing says what it captured
         each_bound(t->sd, [&](const Type* a) {
-            if ((k->name == "std::shared_ptr" && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a))) ok = false;
+            if (((k->name == "std::shared_ptr" || k->name == "std::weak_ptr") && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a))) ok = false;
         });
         if (!ok) return false;
         if (!k->std && !k->view && !k->owner && !k->unsafe)
@@ -1233,6 +1233,12 @@ struct CxxFlow {
         if (c.std && n > self) library_overlap(e, f, c, direct, inner, self, c.method ? first : self + 1, n);
         else overlap(e, f, c, direct, inner, self, n);
 
+        // A task handed a number for a const reference keeps the temporary made for it, and may give it back as its result.
+        if (const CxxClass* made = ty.cls(c.sret > 0 ? CxxTypes::pointee(f->ty->params[0]) : rt); made && !c.ctor && cxx_unit.coroutine_types.contains(made->name))
+            for (usize i = first; i < n; ++i)
+                if (const Type* pt = f->ty->params[i]; pt->kind == TypeKind::Ref && !pt->copy_in && CxxTypes::pointee(pt)->is_arith())
+                    for (const CxxHeld& h : direct[i])
+                        if (h.loan.place.root->is_temp) report(e->args()[i]->loc, "this borrows a temporary, which the task may still be using: keep it in a variable first");
         // Moved by the call, not before its other arguments are read.
         given(moves_from);
         // What its result borrows.
@@ -1364,7 +1370,7 @@ struct CxxFlow {
                 const CxxClass* k = ty.cls(v->ty);
                 if (k && cxx_one_of(k->name, {"std::lock_guard", "std::scoped_lock", "std::unique_lock", "std::shared_lock"}))
                     report(v->loc, "this lock is held while the coroutine waits, and may be let go on another thread: end its scope before the co_await");
-                else if (!ty.sendable(v->ty))
+                else if (!ty.sendable(v->ty) || iterator(v->ty))
                     report(v->loc, "the coroutine may go on in another thread, which would share what this points to without a lock: end its scope before "
                                    "the co_await, or use std::shared_ptr<const T>");
             }
@@ -1469,7 +1475,9 @@ struct CxxFlow {
     void destroy(const Expr* o, const CxxClass* k, SrcLoc at) {
         if (!k || !k->borrows || k->plain || k->std || k->view) return;
         for (const CxxHeld& h : value_quiet(o).loans)
-            if (auto it = st.held.find(h.loan.place.root); it != st.held.end())
+            if (auto it = st.held.find(h.loan.place.root); it != st.held.end()) {
+                // Its destructor may read what it borrows. Temporaries are destroyed newest first, which their frees here do not show.
+                if (!h.loan.place.root->is_temp) use(CxxLoans(it->second));
                 for (const CxxHeld& x : CxxLoans(it->second))
                     if (x.loan.writes) {
                         CxxPlace o = x.loan.place;
@@ -1477,6 +1485,7 @@ struct CxxFlow {
                         if (k->unsafe && !o.path.empty() && o.path.back() == CxxPlace::elem) o.path.pop_back();
                         change(o, at, true, h.loan.place.root);
                     }
+            }
     }
     static bool overlaps(const CxxPlace& a, const CxxPlace& b) { return a.within(b) || b.within(a); }
     void freed_by_call(const CxxLoan& l) {

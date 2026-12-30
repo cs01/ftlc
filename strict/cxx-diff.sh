@@ -15,14 +15,14 @@ out=$(mktemp -d) || exit 2
 trap 'rm -rf "$out"' EXIT
 export safecxx top out
 # The annotations are macros of safec.h for ftlc, and words of the language for safec++.
-printf '%s\0' "$dir"/*.cpp | xargs -0 -n 1 -P 6 bash -c 'b=$(basename "$1" .cpp); std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$1"); "$safecxx" ${std:--std=c++20} -ferror-limit=0 -c "$1" -o /dev/null >"$out/$b.safe" 2>&1; echo $? >"$out/$b.safe.rc"' _
+printf '%s\0' "$dir"/*.cpp | xargs -0 -n 1 -P 6 bash -c 'b=$(basename "$1" .cpp); std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$1"); "$safecxx" ${std:--std=c++20} -isystem "$top/strict/tests/cxx/sys" -ferror-limit=0 -c "$1" -o /dev/null >"$out/$b.safe" 2>&1; echo $? >"$out/$b.safe.rc"' _
 podman run --rm --network none -v "$top:/w" -v "$dir:/cases:ro" -w /w -e FTLC_NOCACHE=1 ftlc-llvm bash -c '
 for f in /cases/*.cpp; do
   echo "@@$(basename "$f" .cpp)"
   std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$f") std=${std:--std=c++20}
-  build/ftlc --strict $std -ferror-limit=0 -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1
+  build/ftlc --strict $std -ferror-limit=0 -fsyntax-only -I strict/include -isystem strict/tests/cxx/sys -include strict/include/safec.h "$f" 2>&1
   rc=$?; [ $rc -le 1 ] || echo "@died $rc"
-  build/ftlc $std -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" 2>&1 | grep ": error" | sed "s/^/@plain /"
+  build/ftlc $std -ferror-limit=0 -fsyntax-only -isystem strict/tests/cxx/sys -include strict/include/safec.h "$f" 2>&1 | grep ": error" | sed "s/^/@plain /"
 done' >"$out/ours"
 bad=0 cases=0 refused=0
 for f in "$dir"/*.cpp; do
