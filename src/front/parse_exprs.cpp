@@ -2029,13 +2029,16 @@ Expr* Parser::finish_compound_literal(Type* t, Expr* list, const CompoundLiteral
     t = complete_array(t, list);
     if ((!fn_ || syntax.is_static || static_init_) && !cxx()) {
         Var* g = new_global("__ftl_clit" + std::to_string(global_serial_++), t);
-        write_const(g, t, check_init(t, list), 0);
+        Expr* c = check_init(t, list);
+        if (strict_safe) [[unlikely]] strict_null_list(list, c), strict_null_static(nullptr, t, c, loc);
+        write_const(g, t, c, 0);
         g->has_init = true;
         g->is_const = syntax.is_const;
         return var_ref(g, loc);
     }
     Var* tmp = new_temp(t, loc);
     Expr* c = check_init(t, list);
+    if (strict_safe) [[unlikely]] strict_null_list(list, c);
     if (c->kind == ExprKind::Str && t->kind == TypeKind::Array && t->base->size == 1) {
         const String& text = lx_.strings[c->ival];
         Expr* l = mk(ExprKind::InitList, t, loc);

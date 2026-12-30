@@ -7899,9 +7899,11 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             global_init_->body->list().push_back(expr_stmt(d, loc));
         return;
     }
+    if (strict_safe && !init && !ds.is_extern) [[unlikely]] strict_null_static(g, ty, nullptr, loc);
     if (init) {
         if (c_constexpr_init_) c_constexpr_overflow_check(init);
         Expr* c = check_init(ty, init);
+        if (strict_safe) [[unlikely]] strict_null_list(init, c), strict_null_static(g, ty, c, loc);
         i64 cv;
         auto no_ptr_int = [&](auto&& f) {
             Override sv(ce_no_ptr_int_, !ds.is_constexpr);

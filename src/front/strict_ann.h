@@ -166,6 +166,9 @@ struct StrictTables {
 
     usize flushed = 0; // records before this one are attached or reported
 
+    UnorderedSet<const Expr*> zero_lists; // checked braced lists in which nobody wrote a null pointer
+    int unsafe_depth = 0; // __unsafe statements being parsed
+
     UnorderedSet<const Stmt*> unsafe_stmts;
     UnorderedSet<const void*> unsafe_nodes; // statements and expressions of the body last indexed
 

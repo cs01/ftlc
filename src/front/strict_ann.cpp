@@ -728,7 +728,9 @@ Expr* Parser::strict_cast(const StrictDecl* d, Expr* e, SrcLoc loc) {
 Stmt* Parser::strict_unsafe_statement() {
     usize from = pos_;
     bool block = is(Tok::LBrace), decl = !block && starts_decl();
+    ++strict_.unsafe_depth;
     Stmt* s = statement_scoped();
+    --strict_.unsafe_depth;
     strict_.unsafe_stmts.insert(s);
     strict_show_unsafe(block ? "block" : decl ? "declaration" : "statement", from);
     return s;

@@ -2029,6 +2029,7 @@ Stmt* Parser::local_decl() {
                 static_init_ = true;
                 Expr* checked = check_init(ty, init);
                 static_init_ = false;
+                if (strict_safe) [[unlikely]] strict_null_list(init, checked), strict_null_static(g, ty, checked, dloc);
                 bool empty_closure = cxx() && ty->is_class() && ty->sd->is_closure && checked->kind == ExprKind::Comma
                     && checked->a->kind == ExprKind::Int && checked->b && checked->b->kind == ExprKind::Var
                     && checked->b->var->prvalue;
@@ -2043,6 +2044,8 @@ Stmt* Parser::local_decl() {
                     g->const_value = cv;
                 }
                 if (cxx() && ds.is_constexpr) g->is_const = true;
+            } else if (strict_safe) [[unlikely]] {
+                strict_null_static(g, ty, nullptr, dloc);
             }
             if (!again) prog_.globals.push_back(g);
             if (!early) declare(name, EntryKind::Var, g, 0, dloc);
@@ -2760,6 +2763,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
             if (init_last && init && init->kind != ExprKind::InitList && cxx())
                 conv_ctx_ = {ConvCtx::Init, init, init_from, init_last, interner().name(name)};
             Expr* checked = init ? check_init(ty, init, paren ? InitKind::Direct : !init_last && init->kind == ExprKind::InitList ? InitKind::List : InitKind::Copy) : nullptr;
+            if (strict_safe && init) [[unlikely]] strict_null_list(init, checked);
             conv_ctx_ = {};
             i64 cv;
             if (ds.is_const && ty->is_integer() && checked && checked->kind != ExprKind::Int) {

@@ -2156,6 +2156,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_check_function(Func* f, Stmt* body);
     void strict_ban_function(Func* f, Stmt* body);
     void strict_null_function(Func* f, Stmt* body);
+    struct StrictNull;
+    void strict_null_list(const Expr* written, const Expr* checked);
+    void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
     void strict_own_function(Func* f, Stmt* body);
 
