@@ -435,7 +435,8 @@ struct LibCheck {
         if (c->kind != ExprKind::Call || !c->fn || !library(c->fn)) return;
         const StringView n = OwnRules::plain(OwnRules::name(c->fn));
         if (n != "strdup" && n != "strndup" && n != "realpath") return;
-        if (unsafe) return;
+        // What it says it owns is lost in a block that says '__unsafe' as well.
+        if (p.strict_unsafe(f)) return;
         r.later.push_back({v->loc.line ? v->loc : e->loc, "'" + String(OwnRules::name(v)) + "' is '_Owned', but as a local 'char *' it is a buffer with bounds, and '"
                                                   + String(n) + "' makes a string: declare it '__null_terminated' too"});
     }

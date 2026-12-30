@@ -1813,7 +1813,9 @@ void Parser::strict_own_function(Func* f, Stmt* body) {
     auto b = std::make_unique<OwnBody>();
     b->f = f, b->loc = f->loc;
     FlowGraph g;
-    FlowBuilder{*this, f, g}.function(body);
+    FlowBuilder flow{*this, f, g};
+    flow.whole_tests = true;
+    flow.function(body);
     Plugin::Annotations notes(*this);
     const Plugin::FunctionIn in = g.view(f, body, &notes);
     OwnLower(*this, r, *b, in).run(toks_[pos_ - 1].loc());

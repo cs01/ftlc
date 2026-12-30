@@ -132,6 +132,9 @@ struct Parser::FlowBuilder {
 
     // Only '!', '&&', '||' and casts to bool are seen through, as Safe C does; '(p != 0) == 1' and '?:' stay values.
     bool as_written = false;
+    // The two ways out of a '&&' or '||' meet again before anything is decided by it, as in Safe C's ownership check:
+    // what an operand says of a pointer holds in the operands after it, not in the branches.
+    bool whole_tests = false;
 
     // As built: steps of all blocks mixed, put in order by finish().
     Vec<Element> steps;
@@ -282,6 +285,17 @@ struct Parser::FlowBuilder {
         edge(yes, Edge::Kind::True), edge(no, Edge::Kind::False);
         cur = block();
     }
+    void operands_of(const Expr* x, u32 yes, u32 no) {
+        const u32 rest = block();
+        if (x->kind == ExprKind::LogAnd) cond(x->a, rest, no);
+        else cond(x->a, yes, rest);
+        cur = rest;
+        cond(x->b, yes, no);
+    }
+    bool decided(const Expr* x) const {
+        i64 k;
+        return p.constant_int(const_cast<Expr*>(x), &k);
+    }
     // Goes to 'yes' or 'no'. A constant, '&&', '||' and '?:' become edges however they are wrapped.
     void cond(const Expr* e, u32 yes, u32 no) {
         bool flip = false;
@@ -290,15 +304,11 @@ struct Parser::FlowBuilder {
         switch (x->kind) {
             case ExprKind::Int: return jump(x->ival ? yes : no);
             case ExprKind::LogAnd:
-            case ExprKind::LogOr: {
-                const u32 rest = block();
-                if (x->kind == ExprKind::LogAnd) cond(x->a, rest, no);
-                else cond(x->a, yes, rest);
-                cur = rest;
-                return cond(x->b, yes, no);
-            }
+            case ExprKind::LogOr:
+                if (whole_tests && !decided(x)) break;
+                return operands_of(x, yes, no);
             case ExprKind::Cond: {
-                if (as_written) break;
+                if (as_written || (whole_tests && !decided(x))) break;
                 const u32 l = block(), r = block();
                 cond(x->a, l, r);
                 cur = l, cond(x->b, yes, no);
@@ -321,7 +331,8 @@ struct Parser::FlowBuilder {
         const u32 merge = valued ? add(EK::Merge, e) : none;
         cur = back;
         const bool arms = e->kind == ExprKind::Cond;
-        cond(arms ? e->a : e, yes, no);
+        if (arms) cond(e->a, yes, no);
+        else operands_of(e, yes, no);
         for (int i = 0; i < 2; ++i) {
             cur = i ? no : yes;
             const u32 v = !arms ? none : value(i ? e->third() : e->b);
