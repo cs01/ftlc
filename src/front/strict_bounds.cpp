@@ -1335,9 +1335,13 @@ struct Parser::StrictBounds {
             quiet = was;
             return;
         }
-        if (v.kind == Ptr::Unsafe)
-            return flat(e->loc, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
+        if (v.kind == Ptr::Unsafe) {
+            const int before = diag_errors();
+            unproven(e->loc, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
                                 "do it in '__unsafe' code, or give the pointer a length", text(e));
+            p.strict_own().later_errors += diag_errors() - before;
+            return;
+        }
         if (v.kind != Ptr::Wide || !proven || t->kind == TypeKind::Func) return;
         if (!v.known) return unproven(e->loc, "cannot prove that '{}' is in bounds: the length of what it points into is not known here", text(e));
         const bool low = proves(times(v.off, -1)), high = below(plus(v.off, i64(t->size)), v.cnt);

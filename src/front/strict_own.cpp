@@ -1836,7 +1836,7 @@ void Parser::strict_own_literal(const Var* v, bool is_const, const Expr* init, S
 void Parser::strict_own_end() {
     if (!strict_rules || cxx()) return;
     OwnRules& r = strict_own();
-    if (!strict_ownership || diag_errors()) {
+    if (!strict_ownership || diag_errors() > r.later_errors) {
         // An error elsewhere stops the ownership rules, but not those about locks.
         for (const auto& b : r.bodies)
             if (OwnFlow flow(*this, r, *b); !r.trusted(b->f)) {

@@ -324,8 +324,9 @@ static const Var* init_local(const Expr* e) {
 void Parser::strict_kept_address(const Expr* l, const Expr* r, SrcLoc loc) {
     if (!strict_rules || cxx() || soft_depth || in_runtime() || !fn_ || strict_.unsafe_depth || strict_unsafe(fn_) || diag_line_in_system_header(loc.line)) return;
     while (r->kind == ExprKind::Cast) r = r->a;
-    if (r->kind != ExprKind::AddrOf || !r->ty->is_ptr()) return;
-    const Var* v = init_local(r->a);
+    const bool array = r->ty->kind == TypeKind::Array;
+    if (!array && (r->kind != ExprKind::AddrOf || !r->ty->is_ptr())) return;
+    const Var* v = init_local(array ? r : r->a);
     if (!v || v->is_temp || init_local(l)) return;
     error(loc, "this keeps the address of local '{}' where it lasts longer than '{}' does: return the value, or allocate the object",
           interner().name(v->name), interner().name(v->name));

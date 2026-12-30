@@ -116,6 +116,7 @@ struct OwnBody {
 // Facts about types and declarations, for the whole file.
 struct OwnRules {
     Parser& p;
+    int later_errors = 0; // told already, but Safe C finds them only once the ownership check runs
     Vec<OwnFnDecl> decls;
     UnorderedMap<const Func*, Vec<u32>> of;
     struct Object {
