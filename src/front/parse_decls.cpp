@@ -2489,6 +2489,8 @@ bool Parser::knr_definition(usize open) {
         usize brace = p;
         while (t[brace].kind != Tok::LBrace && t[brace].kind != Tok::Eof) ++brace;
         if (t[p].kind != Tok::LBrace) strict_knr(open, brace);
+        if (t[p].kind != Tok::LBrace && t[brace].kind == Tok::LBrace && strict_refuses(t[open].loc()))
+            error(t[open ? open - 1 : 0].loc(), "this definition gives its parameters no types where callers see them: declare them inside the parentheses");
     }
     auto ends = [](Tok x) { return x == Tok::Eof || x == Tok::LBrace || x == Tok::RBrace; };
     while (t[p].kind != Tok::LBrace) {

@@ -1205,7 +1205,24 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                           "compiler takes pointers to them as never pointing at the same memory: copy the member to a variable");
     }
 
-    const bool string = !cxx() && string_literal_type(src);
+    // What these find is in what they were given to search.
+    auto found_in_const = [&](const Expr* c) {
+        while (c->kind == ExprKind::Cast && c->a->ty->is_ptr()) c = c->a;
+        if (cxx() || c->kind != ExprKind::Call || !c->fn) return false;
+        const StringView n = name_of(c->fn);
+        const usize i = n == "bsearch" ? 1 : one_of(n, {"strchr", "strrchr", "strstr", "strpbrk", "memchr", "wcschr", "wcsrchr", "wcsstr", "wcspbrk", "wmemchr"}) ? 0 : 9;
+        if (i >= c->args().size()) return false;
+        const Expr* a = c->args()[i];
+        const Type* last = nullptr;
+        for (;; a = a->a) {
+            if (a->ty->is_ptr()) last = a->ty;
+            if (a->kind != ExprKind::Cast || !(a->a->ty->is_ptr() || a->a->ty->kind == TypeKind::Array)) break;
+        }
+        if (a->kind == ExprKind::Str || string_literal_type(a)) return true;
+        if (a->kind == ExprKind::AddrOf || a->ty->kind == TypeKind::Array) return c_const_obj(a->kind == ExprKind::AddrOf ? a->a : a);
+        return last && (last->const_pointee || (last->pcv & Type::cv_const));
+    };
+    const bool string = !cxx() && (string_literal_type(src) || found_in_const(src));
     const bool from_const = from->const_pointee || (from->pcv & Type::cv_const) || string || (at && c_const_obj(at));
     if (from_const && !(to->const_pointee || (to->pcv & Type::cv_const)) && tb->kind != TypeKind::Func)
         return refuse("this removes 'const' from the memory pointed to, which must not change: make the new pointer point to const, or "
@@ -1488,7 +1505,9 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const bool moves = one_of(n, {"free", "realloc", "reallocf", "qsort", "qsort_r", "qsort_b", "mergesort", "heapsort"});
     const bool copies = one_of(n, {"memcpy", "memmove", "mempcpy"}), fills = one_of(n, {"memset", "bzero", "explicit_bzero"});
     // The 'void *' of a function that also takes a callback is what the callback gets.
-    const bool callback = std::ranges::any_of(ps, [](const Type* t) { return t->is_ptr() && t->base->kind == TypeKind::Func; });
+    const bool callback = strict_own().callback(f)
+        || (n != "memcpy" && !strict_own().mine(f)
+            && std::ranges::any_of(ps, [](const Type* t) { return t->is_ptr() && t->base->kind == TypeKind::Func; }));
     const bool frees = strict_own().any_decl(f, [](const OwnFnDecl& d) { return !d.takes.empty(); });
     for (usize i = 0; !moves && !frees && !callback && i < args.size() && i < ps.size(); ++i) {
         if (!writes_void(ps[i])) continue;
@@ -1555,8 +1574,45 @@ void Parser::strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr
     }
 }
 
+// Whether a 'va_list' goes on from a function whose callers' arguments were checked, once and unchanged.
+bool Parser::strict_va_list(const Expr* fmt) {
+    auto own = fn_ ? format_attr_.find(fn_) : format_attr_.end();
+    const usize k = own == format_attr_.end() || !(own->second & 0xff) ? 0 : own->second >> 8 & 0xff;
+    while (fmt->kind == ExprKind::Cast) fmt = fmt->a;
+    if (!k || k > fn_->params.size() || fmt->kind != ExprKind::Var || fmt->var != fn_->params[k - 1]) return false;
+    usize open = pos_;
+    for (usize j = pos_, d = 0; j-- > user_start_;) {
+        const Tok t = toks_[j].kind;
+        if (closes(t)) {
+            if (t == Tok::RBrace && !d) {
+                const usize o = opener(j, user_start_);
+                if (o == SIZE_MAX) break;
+                j = o;
+            }
+        } else if (t == Tok::LBrace) open = j;
+        else if (t == Tok::Semi && open < pos_ && toks_[j].line < fn_->loc.line) break;
+        if (toks_[j].line < fn_->loc.line) break;
+    }
+    u32 uses = 0;
+    for (usize j = open, end = closer(open); j < end; ++j) {
+        const Token& t = toks_[j];
+        if (t.kind == Tok::KwFor || t.kind == Tok::KwWhile || t.kind == Tok::KwDo || t.kind == Tok::KwGoto) return false;
+        if (t.kind != Tok::Ident) continue;
+        const StringView n = interner().name(t.sym);
+        if ((n.contains("va_end") || n.contains("va_copy")) && j < pos_) return false;
+        uses += one_of(n, {"vprintf", "vfprintf", "vsprintf", "vsnprintf", "vdprintf", "vasprintf", "vsyslog"});
+        const bool step = toks_[j + 1].kind == Tok::PlusPlus || toks_[j + 1].kind == Tok::MinusMinus || toks_[j - 1].kind == Tok::PlusPlus
+            || toks_[j - 1].kind == Tok::MinusMinus || toks_[j + 1].kind == Tok::Assign;
+        if (t.sym == fmt->var->name && step) return false;
+    }
+    return uses <= 1;
+}
+
 void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc) {
     if (fmt >= args.size() || !strict_refuses(loc)) return;
+    if (first == SIZE_MAX && !scan && !cxx() && !strict_va_list(args[fmt]))
+        return error(loc, "{}", "nothing checks these arguments against the format: pass them on once, outside any loop and before 'va_end', from a "
+                     "function annotated '__attribute__((format(printf, n, m)))' that gives its own format unchanged");
     const Expr* lit = args[fmt];
     auto strip = [](const Expr* e) {
         while (e->a && (e->kind == ExprKind::Cast || (e->kind == ExprKind::AddrOf && e->a->ty->kind == TypeKind::Array))) e = e->a;
@@ -2223,7 +2279,8 @@ void Parser::strict_ban_function(Func* f, Stmt* body) {
     b.run(body);
     strict_promise_body(f, body);
     const Type* r = f->ty->base;
-    if ((f->attrs & FnAttr::NoReturn) && falls_through(body) && pos_)
+    const bool ends = (f->attrs & FnAttr::NoReturn) || (!cxx() && one_of(name_of(f), {"exit", "_exit", "_Exit", "abort", "quick_exit"}) && !f->is_static);
+    if (ends && falls_through(body) && pos_)
         error(toks_[pos_ - 1].loc(), "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
                                      "function that never returns, such as 'abort', on every path", String(name_of(f)));
     else if (r->kind != TypeKind::Void && name_of(f) != "main" && falls_through(body) && pos_)

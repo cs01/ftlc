@@ -2221,6 +2221,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
     void strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr*>& args, SrcLoc loc);
     void strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc);
+    bool strict_va_list(const Expr* fmt);
     void strict_init(const Type* ty, const Expr* list);
     void strict_forged(const Expr* e, const StrictNote& n, usize at);
     void strict_builtins();

@@ -941,7 +941,7 @@ struct Parser::StrictNull {
             {"atoll", 1},   {"atof", 1},    {"strtol", 1},  {"strtoul", 1},  {"strtoll", 1}, {"strtoull", 1}, {"strtod", 1},
             {"strtof", 1},  {"strtold", 1}, {"getenv", 1},  {"setenv", 3},   {"unsetenv", 1}, {"opendir", 1}, {"closedir", 1},
             {"readdir", 1}, {"open", 1},    {"access", 1},  {"unlink", 1},   {"rmdir", 1},   {"mkdir", 1},    {"chdir", 1},
-            {"stat", 3},    {"lstat", 3},   {"fstat", 2},
+            {"stat", 3},    {"lstat", 3},   {"fstat", 2},   {"mktime", 1}, {"timegm", 1},
         };
         auto r = find(rows, n, &Row::name);
         return r != std::end(rows) && i < 32 && (r->mask >> i & 1);

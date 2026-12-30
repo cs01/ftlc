@@ -393,6 +393,17 @@ struct LibCheck {
                 nested_count(e->a);
                 if (e->a->ty->is_struct() && r.holds_sync(e->a->ty) && copies(e->b)) sync(e->loc, e->a->ty);
                 read_only(e->b, e->a->ty);
+                kept_text(e);
+                length(e);
+                return;
+            case ExprKind::InitList:
+                for (const Expr* x : e->args())
+                    if (x && x->ty && x->ty->is_struct() && r.holds_sync(x->ty) && copies(x)) sync(x->loc, x->ty);
+                return;
+            case ExprKind::Member:
+                if (e->a->ty->atomic && e->a->ty->is_struct())
+                    refuse(e->loc, "a member of an '_Atomic' struct is read or written without the atomic operation: load the whole struct, change "
+                                   "the copy, and store it");
                 return;
             case ExprKind::Add:
             case ExprKind::Sub:
@@ -478,6 +489,32 @@ struct LibCheck {
                                "set reads whatever was there: use a constant length, or 'calloc'");
         }
     }
+    // A string a function made, kept as a plain 'char *', which may be written past its end.
+    void kept_text(const Expr* e) {
+        const Var* v = e->a->kind == ExprKind::Var && !e->a->var->is_temp && lib_text(e->a->ty) ? e->a->var : nullptr;
+        const StrictDecl* d = v ? p.strict_ann(v) : nullptr;
+        if (!d || d->type.levels.empty() || std::ranges::find(f->params, v) != f->params.end()) return;
+        const StrictLevel& l = d->type.levels[0];
+        if (!l.has(Ann::Owned) || l.has(Ann::NullTerminated) || l.has(Ann::TerminatedBy) || l.has(Ann::Single) || counted(l)) return;
+        const Expr* c = e->b;
+        while (c->kind == ExprKind::Cast && c->a->ty->is_ptr()) c = c->a;
+        if (c->kind != ExprKind::Call || !c->fn || !library(c->fn)) return;
+        const StringView n = OwnRules::plain(OwnRules::name(c->fn));
+        if (n != "strdup" && n != "strndup" && n != "realpath") return;
+        refuse(v->loc.line ? v->loc : e->loc, "'" + String(OwnRules::name(v)) + "' is '_Owned', but as a local 'char *' it is a buffer with bounds, and '"
+                                                  + String(n) + "' makes a string: declare it '__null_terminated' too");
+    }
+    static const Type* run_length(const Type* t) {
+        if (!t->is_ptr()) return nullptr;
+        for (t = t->base; t->kind == TypeKind::Array; t = t->base)
+            if (t->vla()) return t;
+        return nullptr;
+    }
+    void length(const Expr* e) {
+        if (e->a->kind != ExprKind::Var || e->a->var->is_temp || !run_length(e->a->ty)) return;
+        refuse(e->a->var->loc.line ? e->a->var->loc : e->loc, "the array length in this pointer's type is known only at run time, and is not checked "
+                                                              "against what it points to: point to the first element, with a count");
+    }
     bool is_main = false;
     // Only the parser knows a lane index that is constant: the tree has it as an offset.
     void lane(const Expr* e) {
@@ -497,7 +534,8 @@ struct LibCheck {
     }
     void library_variable(const Expr* e) {
         const Var* v = e->var;
-        if (!v->global || v->tls || v->is_temp || !v->loc.line || !diag_line_in_system_header(v->loc.line)) return;
+        if (!v->global || v->tls || v->is_temp || r.mine(v->loc)) return;
+        if (!v->loc.line && !one_of(OwnRules::name(v), {"optind", "opterr", "optopt", "optarg", "environ", "timezone", "daylight", "tzname", "signgam"})) return;
         const Type* t = v->ty;
         while (t->kind == TypeKind::Array) t = t->base;
         if (t->atomic || (t->cv & Type::cv_const) || v->is_const || (v->cv & Var::obj_const)) return;
@@ -587,6 +625,7 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
             refuse(loc, "a '" + Types::display(t) + "' is closed, not freed: call 'fclose', 'pclose' or 'closedir'");
     // A struct the library's own header leaves incomplete, as FILE, is its business.
     auto named_here = [&](u32 tag) {
+        if (one_of(interner().name(tag), {"FILE", "_IO_FILE", "__ftl_FILE", "DIR", "__dirstream"})) return false;
         for (usize k = user_start_; k < pos_; ++k)
             if (toks_[k].kind == Tok::Ident && toks_[k].sym == tag && diag_line_in_system_header(toks_[k].line)) return false;
         return true;
