@@ -304,7 +304,7 @@ b0:
   %3 place n
   %4 load %3
   if %4
-  true -> b1
+  true goto -> b1
   false -> b2
 b1: from b0
   %5 int 0  ; line 20

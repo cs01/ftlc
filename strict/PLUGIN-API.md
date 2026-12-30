@@ -289,9 +289,9 @@ shared blocks and edges, with each block's range pointing at its own steps, and 
 | `ScopeStart` element, with the scope's locals | a lifetime begins at the top of the scope, not at the `Decl`: `goto` can enter below it, and a `switch` body can skip it |
 | `Scope { up, first, count, value }`, `FunctionIn::scopes` | "does `q` outlive `a`" is a question about the scope tree, not about one path |
 | `Scope::value`: the element that is the value of a `({ ... })` | the value leaves the scope it was made in, so it is checked against the scope around it |
-| a jump edge's `label` is the statement that jumps | a leak at a `break` or `goto` is reported there, not where the paths meet |
+| `Edge::by`, the first statement that jumps on this way | a lock still held at a `break` or `goto` can be reported there, not where the paths meet. A block that only jumps on is skipped, so in `if (x) break;` it is the `true` edge that has it, and a case edge needs its label as well |
 | `join(into, from, edge, settled)` | the message names the branch that differs, and a join that must be refused is reported in the last sweep only |
-| `solve` returns false if a loop head still changes in the last sweep | a join that depends on order would otherwise pass without a word. Ownership and null refuse the function |
+| `solve` returns false if a loop head still changes in the last sweep | a join that depends on order would otherwise pass without a word. Ownership and null refuse the function (`strict/tests/plugins/unsettled.cpp`) |
 | a body whose first block is a loop head joins what it started with once | it was joined again in every sweep, through an edge that does not exist |
 
 ### What stayed in ownership, and why
@@ -316,7 +316,11 @@ Each has a test in `strict/tests/own/values.c`.
 | refused | `&s` of a struct parameter, and `__int128` parameters: a parameter that arrives by reference had no origin |
 | refused | `*s = (struct owner){0, q}` with an owner `q`: the owner was never seen to move |
 
-Both sides still accept an owner in an unnamed struct that is thrown away: `(void)(struct owner){0, malloc(4)}`.
+One thing moved that no test suite shows. When two paths disagree about a lock, the error is at the one that arrives
+second. The old worklist took the last arm first, and the graph runs in source order, so the same refusal can be at
+the other arm.
+
+Both versions still accept an owner in an unnamed struct that is thrown away: `(void)(struct owner){0, malloc(4)}`.
 That is a leak, not a use of freed memory.
 
 ### What bounds needs next

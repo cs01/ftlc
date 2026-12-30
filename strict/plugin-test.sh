@@ -14,5 +14,10 @@ for i in 1 2; do
   got=$(grep -oE "^[^ ]*locks.c:[0-9]+:[0-9]+: error" /tmp/out | cut -d: -f2 | sort -nu)
   [ "$want" = "$got" ] || { echo "FAIL: want lines" $want "got" $got; bad=1; }
 done
+u=strict/tests/plugins/unsettled.c
+restless=$(grep -n "// refused" $u | cut -d: -f1)
+$p --check-unsettled $u >/tmp/out 2>&1 || true
+got=$(grep -oE "^[^ ]*unsettled.c:[0-9]+:[0-9]+: error" /tmp/out | cut -d: -f2 | sort -nu)
+[ -n "$restless" ] && [ "$restless" = "$got" ] || { echo "FAIL: want lines" $restless "of $u got" $got; bad=1; }
 if build/ftlc -c -o /tmp/o.o --check-locks $f 2>/dev/null; then echo "FAIL: a compiler without the plugin took its flag"; bad=1; fi
 [ -n "$want" ] && [ $bad = 0 ] && echo "ok: plugin errors on" $(echo "$want" | wc -l) "lines"'

@@ -116,9 +116,10 @@ struct Edge {
     };
     u32 from, to;
     Kind kind = Kind::Jump;
-    // Case, Default: the label. Jump: the statement that jumps ('break', 'goto', the loop that goes round, the label
-    // fallen into), for an analysis that reports where paths meet; none at the end of an arm. Unwind: none.
-    Node label;
+    Node label; // Case, Default: the label
+    // The first statement that jumps on this way ('break', 'goto', the loop that goes round, the label fallen into), for
+    // an analysis that reports where paths meet. In 'if (x) break;' the True edge has it. None at the end of an arm.
+    Node by;
 };
 
 // The scopes of the source, outermost first. A variable may point to one of a scope around its own.

@@ -85,7 +85,7 @@ b1: from b0, b3 (loop)
   %3 int 3
   %4 eq %2 %3
   if %4
-  true -> b2
+  true break -> b2
   false -> b3
 b2: from b1
   %5 place n  ; line 7
@@ -156,7 +156,7 @@ b1: from b0, b3 (loop)
   %3 int 2
   %4 eq %2 %3
   if %4
-  true -> b3
+  true continue -> b3
   false -> b2
 b2: from b1
   %5 place n  ; line 10
@@ -332,7 +332,7 @@ b0:
   %1 place c  ; line 31
   %2 load %1
   if %2
-  true -> b2
+  true goto -> b2
   false -> b1
 b1: from b0, b4 (loop)
   %3 start scope k
@@ -406,7 +406,7 @@ b1: from b0, b1 (loop)
   %3 place n
   %4 load %3
   if %4
-  true -> b1
+  true goto -> b1
   false -> b2
 b2: from b1
   %5 place n  ; line 45
@@ -452,7 +452,7 @@ b0:
   %1 place n  ; line 52
   %2 load %1
   if %2
-  true -> b2
+  true goto -> b2
   false -> b1
 b1: from b0
   %3 place n  ; line 52

@@ -990,7 +990,7 @@ struct OwnLower {
         b.entry = u32(b.ins.size());
         for (u32 i = 0; i < in.blocks.size(); ++i) block(i);
         b.edges.assign(in.edges.begin(), in.edges.end());
-        for (Edge& e : b.edges) b.edge_locs.push_back(e.label.loc()), e.label = {};
+        for (Edge& e : b.edges) b.edge_locs.push_back(e.by.loc()), e.label = e.by = {};
     }
 };
 

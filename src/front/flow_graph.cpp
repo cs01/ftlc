@@ -203,7 +203,7 @@ struct Parser::FlowBuilder {
         return at;
     }
     static bool lists_locals(EK k) { return k == EK::ScopeStart || k == EK::ScopeEnd || k == EK::TempEnd; }
-    void edge(u32 to, Edge::Kind kind = Edge::Kind::Jump, Node label = {}) { edges.push_back({cur, to, kind, label}); }
+    void edge(u32 to, Edge::Kind kind = Edge::Kind::Jump, Node label = {}) { edges.push_back({cur, to, kind, kind == Edge::Kind::Jump ? Node{} : label, kind == Edge::Kind::Jump ? label : Node{}}); }
     // What follows a jump is unreachable unless something names the new block.
     void jump(u32 to, Node by = {}) { edge(to, Edge::Kind::Jump, by), cur = block(); }
 
@@ -746,18 +746,34 @@ struct Parser::FlowBuilder {
 
         // A block that only jumps on is not one. A ring of them is an empty endless loop, and stays.
         Vec<u32> goes(n);
-        for (u32 i = 0; i < n; ++i)
-            goes[i] = !count(step_at, i) && count(edge_at, i) == 1 && edges[edge_of[edge_at[i]]].kind == Edge::Kind::Jump ? edges[edge_of[edge_at[i]]].to : i;
+        Vec<Node> by(n); // the first statement that jumps on the way through it
+        for (u32 i = 0; i < n; ++i) {
+            goes[i] = i;
+            if (count(step_at, i) || count(edge_at, i) != 1) continue;
+            if (const Edge& e = edges[edge_of[edge_at[i]]]; e.kind == Edge::Kind::Jump) goes[i] = e.to, by[i] = e.by;
+        }
+        Vec<u32> chain;
         for (u32 i = 0; i < n; ++i) {
             u32 x = i;
-            for (usize k = 0; goes[x] != x; x = goes[x])
-                if (++k > n) {
+            for (chain.clear(); goes[x] != x; x = goes[x]) {
+                if (chain.size() == n) {
                     goes[x] = x;
                     break;
                 }
-            for (u32 y = i; goes[y] != x && y != x;) y = exchange(goes[y], x);
+                chain.push_back(x);
+            }
+            Node next;
+            for (usize k = chain.size(); k-- > 0;) {
+                const u32 y = chain[k];
+                if (y == x) continue;
+                if (!by[y]) by[y] = next;
+                next = by[y], goes[y] = x;
+            }
         }
-        for (Edge& e : edges) e.to = goes[e.to];
+        for (Edge& e : edges) {
+            if (goes[e.to] != e.to && !e.by) e.by = by[e.to];
+            e.to = goes[e.to];
+        }
         const u32 entry = goes[0];
 
         // Post-order with the last way out first, so that the order reads like the source.
@@ -1013,7 +1029,8 @@ struct FlowPrinter {
                     o += " ";
                 } else if (e.kind != K::Jump) {
                     o += e.kind == K::True ? "true " : e.kind == K::False ? "false " : e.kind == K::Default ? "default " : "throws ";
-                } else if (const Ftl::Stmt* by = e.label.stmt()) {
+                }
+                if (const Ftl::Stmt* by = e.by.stmt()) {
                     if (by->kind == StmtKind::Break) o += "break ";
                     if (by->kind == StmtKind::Continue) o += "continue ";
                     if (by->kind == StmtKind::Goto) o += "goto ";
