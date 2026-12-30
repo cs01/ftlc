@@ -2040,6 +2040,7 @@ Program parse(LexResult& lx, usize user_start, bool cxx) {
     if (!lx.marks.covers(user_start, lx.tokens.size())) lx.marks.words = LexResult::WordsAll;
     if (strict_cxx) strict_cxx_library(lx, user_start);
     strip_attributes(lx, user_start, cxx);
+    if (strict_cxx) strict_cxx_facts(lx, user_start), strict_cxx_tokens(lx, user_start);
     if (lx.plugin_attr_lists) lx.marks.words = LexResult::WordsAll;
     if (lx.plugin_attr_lists) plugin_attributes(lx, user_start);
     Program prog = skip_teardown ? (new Parser(lx, user_start, cxx))->run() : Parser(lx, user_start, cxx).run();

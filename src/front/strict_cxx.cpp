@@ -82,7 +82,10 @@ void strict_cxx_library(LexResult& lx, usize from) {
 void Parser::strict_cxx_dump(const Func* f, const Stmt* body) const {
     CxxDump d;
     d.out = "== " + Types::signature(f);
-    for (const Var* p : f->params) d.out += " " + d.var(p) + ":" + Types::display(p->ty);
+    auto at = [&](SrcLoc l) { return "@" + std::to_string(file_line(l.line)) + ":" + std::to_string(l.col); };
+    d.out += at(f->loc);
+    if (f->cls) d.out += " cls@" + at(toks_[f->cls->sd->def_pos].loc());
+    for (const Var* p : f->params) d.out += " " + d.var(p) + at(p->loc) + (p->ty->copy_in ? "copy" : "") + ":" + Types::display(p->ty);
     d.stmt(body, 0);
     d.out += "\n";
     std::fwrite(d.out.data(), 1, d.out.size(), stdout);

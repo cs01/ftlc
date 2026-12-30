@@ -451,6 +451,9 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
 void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, bool names_register);
 // --strict on C++ input, before that: a unit with a standard library of its own does not get the built-in one.
 void strict_cxx_library(LexResult& lx, usize from);
+// After it: read the attributes, and refuse what is refused by how it is written (front/strict_cxx_ban.cpp).
+void strict_cxx_facts(LexResult& lx, usize from);
+void strict_cxx_tokens(LexResult& lx, usize from);
 void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body);
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
