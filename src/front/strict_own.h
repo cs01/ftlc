@@ -126,6 +126,7 @@ struct OwnRules {
     UnorderedSet<const StructDef*> described;    // a library's structs whose fields a types file annotates
     UnorderedSet<const StructDef*> restated;     // how a types file wrote them
     UnorderedSet<const Var*> vlas;               // already looked at
+    UnorderedSet<const Var*> own_vars;           // defined in this file
     // How this file uses its functions as callbacks, for strict_callback.cpp.
     struct Use {
         const Expr *call, *user;

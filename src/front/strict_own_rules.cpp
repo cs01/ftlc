@@ -632,6 +632,18 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
             error(at(i), "passing this struct by value copies the owners in it: pass a pointer");
         }
     }
+    if (!before && !d.system && !d.body && compiler_knows(name(f)))
+        for (usize i = 0; i < n; ++i)
+            if (kind(par(d, i)) == OwnKind::InPoolOf)
+                error(at(i), "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
+    if (before && before->system && !d.system && !d.types_file && !d.body && !d.same_type && library(name(f)) == OwnLib::None) {
+        const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};
+        bool differs = mark(was) != mark(r);
+        for (usize i = 0; i < n; ++i) differs |= mark(par(*before, i)) != mark(par(d, i));
+        if (differs)
+            return error(d.loc, "this declaration of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a "
+                                "header that starts with '#pragma clang safe_c types'", name(f));
+    }
     if (!before || (before->system && d.types_file) || (before->system && !before->d)) return;
     if (d.same_type) return;
     const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};

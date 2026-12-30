@@ -410,6 +410,10 @@ struct LibCheck {
                 if (!e->ty->is_ptr()) return;
                 return e->a->ty->is_ptr() ? order(e->a, e->b, e->loc) : order(e->b, e->a, e->loc);
             case ExprKind::Deref:
+                if (lib_from(e->a)->kind == ExprKind::AddrOf)
+                    if (const Expr* m = lib_from(e->a)->a; m->kind == ExprKind::Member && m->a->ty->is_struct() && !m->a->ty->sd->fields.empty()
+                                                           && interner().name(m->a->ty->sd->fields.back().name) == "__ftl_vlanes")
+                        return lane(e);
                 if (e->vec_elem) lane(e);
                 return;
             case ExprKind::Call:
@@ -501,8 +505,9 @@ struct LibCheck {
         if (c->kind != ExprKind::Call || !c->fn || !library(c->fn)) return;
         const StringView n = OwnRules::plain(OwnRules::name(c->fn));
         if (n != "strdup" && n != "strndup" && n != "realpath") return;
-        refuse(v->loc.line ? v->loc : e->loc, "'" + String(OwnRules::name(v)) + "' is '_Owned', but as a local 'char *' it is a buffer with bounds, and '"
-                                                  + String(n) + "' makes a string: declare it '__null_terminated' too");
+        if (unsafe) return;
+        r.later.push_back({v->loc.line ? v->loc : e->loc, "'" + String(OwnRules::name(v)) + "' is '_Owned', but as a local 'char *' it is a buffer with bounds, and '"
+                                                  + String(n) + "' makes a string: declare it '__null_terminated' too"});
     }
     static const Type* run_length(const Type* t) {
         if (!t->is_ptr()) return nullptr;
@@ -534,8 +539,8 @@ struct LibCheck {
     }
     void library_variable(const Expr* e) {
         const Var* v = e->var;
-        if (!v->global || v->tls || v->is_temp || r.mine(v->loc)) return;
-        if (!v->loc.line && !one_of(OwnRules::name(v), {"optind", "opterr", "optopt", "optarg", "environ", "timezone", "daylight", "tzname", "signgam"})) return;
+        if (!v->global || v->tls || v->is_temp || r.own_vars.contains(v)) return;
+        if (r.mine(v->loc) && !one_of(OwnRules::name(v), {"optind", "opterr", "optopt", "optarg", "environ", "timezone", "daylight", "tzname", "signgam"})) return;
         const Type* t = v->ty;
         while (t->kind == TypeKind::Array) t = t->base;
         if (t->atomic || (t->cv & Type::cv_const) || v->is_const || (v->cv & Var::obj_const)) return;
@@ -696,7 +701,9 @@ void Parser::strict_library_function(Func* f, Stmt* body) {
 // A pthread mutex that starts as anything but its initializer may lock nothing.
 void Parser::strict_library_global(const Var* v, const Expr* init, SrcLoc loc) {
     OwnRules& r = strict_own();
-    if (!strict_rules || cxx() || soft_depth || v->tls || !r.mine(loc)) return;
+    if (!strict_rules || cxx() || soft_depth) return;
+    if (!in_runtime()) r.own_vars.insert(v);
+    if (v->tls || !r.mine(loc)) return;
     const Type* t = v->ty;
     while (t->kind == TypeKind::Array) t = t->base;
     if (!r.capability(t)) return;

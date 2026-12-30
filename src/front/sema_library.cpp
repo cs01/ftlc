@@ -3891,6 +3891,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         return pun(deref(cast(p, ptr(t)), loc));
     }
     if (name == "__builtin_bit_cast" && peek(1).kind == Tok::LParen) {
+        if (strict_rules) strict_refuse(loc, "--strict has no rule for '__builtin_bit_cast', which can make up a pointer or a bool: copy the bytes with 'memcpy'");
         next();
         expect(Tok::LParen);
         Type* t = type_name();

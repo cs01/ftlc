@@ -1564,6 +1564,7 @@ Expr* Parser::unary_full() {
         case Tok::AmpAmp:
             if (label_fn_ && peek(1).kind == Tok::Ident) {
                 next();
+                if (strict_rules) strict_refuse(loc, "--strict has no rule for the address of a label: use a 'switch'");
                 u32 sym = label_sym(next().sym);
                 if (label_fn_ == fn_) body_label_uses_.push_back({sym, loc});
                 auto& ls = label_fn_->rare.own().label_addrs;

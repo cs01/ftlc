@@ -709,6 +709,8 @@ void Parser::strict_struct_notes(Type* st, usize from, usize to) {
     auto& recs = lx_.strict_recs;
     auto it = std::ranges::lower_bound(recs, u32(from), {}, &LexResult::StrictRec::at);
     for (; it != recs.end() && it->at <= to; ++it) {
+        if (it->kind == u8(Ann::Count) && !it->args.empty() && it->args[0].kind == Tok::Ident)
+            if (const StringView n = interner().name(it->args[0].sym); n.contains("warn_unused_result") || n == "nodiscard") st->sd->nodiscard = true;
         if (it->kind == u8(Ann::Count) || ann_info(Ann(it->kind)).place != AnnPlace::Rec) continue;
         if (it->kind == u8(Ann::TaggedBy) && (!st->sd->is_union || (strict_.frames.empty() && (!st->sd->name || toks_[it->at - 1].kind == Tok::RBrace)))) continue;
         it->used = true;

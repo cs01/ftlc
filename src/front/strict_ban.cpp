@@ -1365,8 +1365,7 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     if (e->kind == ExprKind::Comma) return strict_fn_convert(to, e->b);
     const Type* t = e->kind == ExprKind::FuncRef ? e->fn->ty : e->ty->kind == TypeKind::Ptr ? e->ty->base : e->ty;
     if (t->kind != TypeKind::Func || null_ptr_const(e)) return;
-    if (e->kind == ExprKind::FuncRef && !cxx()) {
-        const Func* f = e->fn;
+    if (const Func* f = cxx() ? nullptr : strict_named(e)) {
         const StrictDecl* d = strict_ann(f);
         const StringView n = name_of(f);
         bool named = d && (d->own.has(Ann::Requires) || d->own.has(Ann::Acquires) || d->own.has(Ann::Releases));
