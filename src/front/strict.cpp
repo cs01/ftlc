@@ -9,6 +9,11 @@ namespace Ftl {
 
 void Parser::strict_check_function(Func* f, Stmt* body) {
     if (soft_depth > 0 || !f || !body) return;
+    // Each rule family has its own file and walks the body itself.
+    strict_ban_function(f, body);
+    strict_null_function(f, body);
+    strict_bounds_function(f, body);
+    strict_own_function(f, body);
 }
 
 }

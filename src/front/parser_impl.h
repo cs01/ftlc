@@ -2154,6 +2154,10 @@ class Parser : TokenCursor, ParseState, SoftState {
     void check_delete_dtor(Type* t, SrcLoc loc);
     void check_moves(Func* f);
     void strict_check_function(Func* f, Stmt* body);
+    void strict_ban_function(Func* f, Stmt* body);
+    void strict_null_function(Func* f, Stmt* body);
+    void strict_bounds_function(Func* f, Stmt* body);
+    void strict_own_function(Func* f, Stmt* body);
 
     // What a checker asks. Null means nothing was written there.
     const StrictDecl* strict_ann(const Var* v) const;

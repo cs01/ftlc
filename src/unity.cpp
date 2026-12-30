@@ -51,6 +51,10 @@
 #include "front/lifetime.cpp"
 #include "front/strict.cpp"
 #include "front/strict_ann.cpp"
+#include "front/strict_ban.cpp"
+#include "front/strict_null.cpp"
+#include "front/strict_bounds.cpp"
+#include "front/strict_own.cpp"
 #include "ir/print.cpp"
 #include "ir/cfg.cpp"
 #if !defined(FTL_OS_LINUX)
