@@ -901,7 +901,14 @@ struct NullFlow {
                 return v;
             }
             case ExprKind::AddrOf: return address(e, place_of(on[0]));
-            case ExprKind::Cast: return cast(e, take(on[0]));
+            case ExprKind::Cast:
+                // '&*p' reads nothing, but it says there is an object there.
+                if (const auto& known = in.annotations->tables().address_of; known.contains(e) && known.find(e)->second->kind == ExprKind::Deref)
+                    {
+                    const NullValue v = take(on[0]);
+                    return deref(e->a, v, e->loc), cast(e, v);
+                }
+                return cast(e, take(on[0]));
             case ExprKind::LogNot: return negated(take(on[0]));
             case ExprKind::StmtExpr: return take(on[0]);
             case ExprKind::Eq:

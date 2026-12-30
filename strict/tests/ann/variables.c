@@ -38,7 +38,7 @@ __unsafe void *casts(void *_Nullable p, int *q) {
   const char *str = __unsafe_forge_null_terminated(const char *, p);
   const char *idx = __null_terminated_to_indexable(str);
   idx = __unsafe_null_terminated_to_indexable(str);
-  idx = __unsafe_null_terminated_from_indexable(idx, 0);
+  str = __unsafe_null_terminated_from_indexable(idx, 0);
   one = _Take(many);
   int *lit = (int *_Nonnull[]){q}[0];
   return deep ? same : (void)idx, (void)lit, (void)one, same;

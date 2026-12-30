@@ -206,6 +206,8 @@ struct Said {
     bool or_null = false;
     bool single_written = false;
     bool unchecked = false; // '_Unchecked': a pointer like any other, but only '__unsafe' code follows it
+    const StrictType* type = nullptr; // where it was said, for what the levels inside say
+    int level = -1;
 };
 
 struct Effects {
@@ -282,10 +284,16 @@ struct Parser::StrictBounds {
 
     // ---- Errors
 
-    bool fresh(SrcLoc loc) { return settled && !quiet && told.insert(u64{loc.line} << 32 | loc.col).second; }
-    // A rule about how pointers are declared holds on every line, reached or not.
+    bool fresh(SrcLoc loc) { return settled && told.insert(u64{loc.line} << 32 | loc.col).second; }
+    // A rule about how pointers are declared and converted holds on every line, reached or not, and in '__unsafe' code
+    // too: those words change what a pointer is, not what is allowed.
     void flat(SrcLoc loc, const char* msg) {
         if (fresh(loc)) error(loc, msg);
+    }
+    // What '__unsafe' is there to allow.
+    template <class T, class... Ts>
+    void made_up(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
+        if (!quiet && fresh(loc)) error(loc, fmt, a, as...);
     }
     template <class T, class... Ts>
     void flat(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
@@ -293,7 +301,7 @@ struct Parser::StrictBounds {
     }
     template <class T, class... Ts>
     void unproven(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (st.live && fresh(loc)) error(loc, fmt, a, as...);
+        if (st.live && !quiet && fresh(loc)) error(loc, fmt, a, as...);
     }
 
     static String of_name(u32 sym) { return String(interner().name(sym)); }
@@ -980,10 +988,11 @@ struct Parser::StrictBounds {
             case Ann::Single: s.kind = Ptr::Single, s.single_written = true; break;
             case Ann::Indexable:
             case Ann::BidiIndexable: s.kind = Ptr::Wide; break;
-            case Ann::Unchecked: s.unchecked = true; [[fallthrough]];
+            case Ann::Unchecked: s.unchecked = true; s.kind = Ptr::Unsafe; break;
             case Ann::UnsafeIndexable: s.kind = Ptr::Unsafe; break;
             default: break;
         }
+        s.unchecked &= !l.has(Ann::UnsafeIndexable);
         return s;
     }
     // local: the outermost level of a local variable, which keeps the bounds of what it is given.
@@ -991,6 +1000,7 @@ struct Parser::StrictBounds {
         Said s;
         if (!ptr->is_ptr() || ptr->base->kind == TypeKind::Func) return s;
         if (t && level >= 0 && usize(level) < t->levels.size()) s = read(t->levels[usize(level)], ptr);
+        s.type = t, s.level = level;
         if (s.kind != Ptr::None) return s;
         if (local) {
             auto it = var_kinds.find(local);
@@ -1292,9 +1302,7 @@ struct Parser::StrictBounds {
     void access(const Expr* e, const Ptr& v) {
         const Type* t = e->ty;
         if (v.no_length) {
-            const int was = exchange(quiet, 0); // it fails in __unsafe too
             flat(e->loc, "'{}' has no length, so no access to its elements can be proven; declare one with '__counted_by(n)'", text(e));
-            quiet = was;
             return;
         }
         if (v.kind == Ptr::Unsafe) {
@@ -1443,11 +1451,9 @@ struct Parser::StrictBounds {
         if (is_const(d, 0)) return;
         switch (v.p.kind) {
             case Ptr::Single: {
-                // Moving it is an error in __unsafe too, except for a 'va_list', which 'va_arg' moves.
-                const int was = exchange(quiet, p.strict_.va_moves.contains(ptr) ? quiet : 0);
-                flat(loc, "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
+                // Not a 'va_list', which 'va_arg' moves.
+                if (!p.strict_.va_moves.contains(ptr) || !quiet) flat(loc, "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
                      index ? "indexed past 0" : "moved");
-                quiet = was;
                 v.p = {};
                 return;
             }
@@ -1463,12 +1469,14 @@ struct Parser::StrictBounds {
                 v.p.base = 0;
                 return;
             case Ptr::Wide:
+                if (constant(d) && d.c < 0 && says(v.p, Ann::Indexable))
+                    flat(loc, "'{}' is '__indexable', which keeps no lower bound, so it can't move back; declare it '__bidi_indexable'", text(ptr));
                 if (const Expr* x = bare(ptr); x->kind == ExprKind::Var && one_element.contains(x->var))
                     flat(loc, "'{}' was given a pointer to one element, so it can't be moved or indexed past 0; "
                               "declare the length where that pointer comes from", text(ptr));
                 if (index && constant(d) && st.live && ptr->kind == ExprKind::AddrOf && ptr->a->ty->kind == TypeKind::Array && ptr->a->ty->count > 0
                     && (d.c < 0 || d.c / u >= ptr->a->ty->count))
-                    flat(loc, "'{}' has {} elements, so there is none at {}", text(ptr), ptr->a->ty->count, floor_div(d.c, u));
+                    made_up(loc, "'{}' has {} elements, so there is none at {}", text(ptr), ptr->a->ty->count, floor_div(d.c, u));
                 v.p.off = plus(v.p.off, d), v.p.known = v.p.known && v.p.off.ok;
                 return;
             default: return;
@@ -1581,7 +1589,7 @@ struct Parser::StrictBounds {
         v.p.fn = fn;
         if (const StrictDecl* d = fn ? p.strict_ann(fn) : nullptr) v.p.type = &d->type;
         if (fn && p.strict_flag(fn, Ann::Pre))
-            flat(e->loc, "'{}' has a '_Pre', which a call through a pointer would not prove; call it by name", of_name(fn->name));
+            made_up(e->loc, "'{}' has a '_Pre', which a call through a pointer would not prove; call it by name", of_name(fn->name));
     }
 
     Lin arithmetic(const Expr* e, const Lin& a, const Lin& b) {
@@ -1724,7 +1732,7 @@ struct Parser::StrictBounds {
             case Ann::ToIndexable:
             case Ann::UnsafeToIndexable:
                 if (n.kind == Ann::UnsafeToIndexable && !reads_only)
-                    flat(e->loc, "this makes up a writable view of a string's terminator, which nothing checks; do it in '__unsafe' code");
+                    made_up(e->loc, "this makes up {}, which nothing checks; do it in '__unsafe' code", "a writable view of a string's terminator");
                 r.kind = Ptr::Wide, r.off = lin(0);
                 if (v.p.kind == Ptr::Terminated && v.p.base && is_const(v.p.off, 0)) {
                     r.known = true, r.cnt = lin_var(id(Known::Len, v.p.base));
@@ -1736,15 +1744,15 @@ struct Parser::StrictBounds {
                 break;
             case Ann::UnsafeFromIndexable:
             case Ann::ForgeTerminated:
-                flat(e->loc, "nothing checks that this pointer has a terminator; do it in '__unsafe' code");
+                made_up(e->loc, "nothing checks that this {}; do it in '__unsafe' code", "pointer has a terminator");
                 r.kind = Ptr::Terminated, r.off = lin(0);
                 break;
             case Ann::ForgeSingle:
-                flat(e->loc, "nothing checks that this points to an object; do it in '__unsafe' code");
+                made_up(e->loc, "nothing checks that this {}; do it in '__unsafe' code", "points to an object");
                 r = one_object(t);
                 break;
             case Ann::ForgeBidi: {
-                flat(e->loc, "nothing checks the length this makes up; do it in '__unsafe' code");
+                made_up(e->loc, "nothing checks {}; do it in '__unsafe' code", "the length this makes up");
                 r.kind = Ptr::Wide, r.off = lin(0);
                 if (!n.exprs.empty()) r.cnt = length(n.exprs[0], {}), r.known = r.cnt.ok;
                 break;
@@ -2014,8 +2022,15 @@ struct Parser::StrictBounds {
         String callee; // for a call
     };
     // v goes to a place declared as s.
-    static bool other_end(const Ptr& x) {
-        return x.type && x.level >= 0 && usize(x.level) < x.type->levels.size() && x.type->levels[usize(x.level)].has(Ann::TerminatedBy);
+    static bool says(const Ptr& x, Ann a) { return x.type && x.level >= 0 && usize(x.level) < x.type->levels.size() && x.type->levels[usize(x.level)].has(a); }
+    static bool other_end(const Ptr& x) { return says(x, Ann::TerminatedBy); }
+    static bool incomplete(const Type* t) { return t->is_ptr() && (t->base->kind == TypeKind::Void || opaque(t->base)); }
+    // A pointer to 'void' or to a struct with no body, where no cast says what is there.
+    bool points_to_nothing(const Expr* e) const {
+        for (;; e = e->a) {
+            if (p.strict_forge(e)) return false;
+            if (e->kind != ExprKind::Cast || e->spelled || !e->a->ty->is_ptr()) return incomplete(e->ty);
+        }
     }
     static bool volatile_in(const Expr* e) {
         if (!e) return false;
@@ -2024,14 +2039,19 @@ struct Parser::StrictBounds {
     }
     void give(Val& v, const Said& s, const Type* t, const Expr* src, SrcLoc loc, Use use, const Site& site) {
         Ptr& x = v.p;
-        if (x.kind == Ptr::Null || x.kind == Ptr::None || s.kind == Ptr::None || x.unchecked) return;
+        if (use != Argument && nested_mismatch(src, said(s.type, s.level + 1, t->base), t))
+            return flat(loc, "'{}' keeps bounds next to its pointer, and this would point to a pointer without them; declare it '__single'",
+                        text(src->a));
+        if (x.kind == Ptr::Null || x.kind == Ptr::None || s.kind == Ptr::None) return;
+        if (s.kind == Ptr::Wide && !s.count && (x.kind == Ptr::Single || x.unchecked) && !x.counted && points_to_nothing(src))
+            return flat(loc, "'{}' does not say what it points to, so it has no bounds to give this pointer; declare this one '__single'", text(src));
+        if (x.unchecked) return;
         const bool text_type = t->base->size == 1;
         switch (s.kind) {
             case Ptr::Single:
                 if (x.kind == Ptr::Unsafe && use != Cast)
                     return flat(loc, "'{}' has no bounds ('__unsafe_indexable'), and this needs a pointer to a whole object; "
                                      "convert it in '__unsafe' code", text(src));
-                if (x.kind == Ptr::Terminated && s.single_written) return;
                 if (x.kind == Ptr::Terminated && text_type && use != Cast)
                     return flat(loc, "'{}' is a string, and this pointer would lose that; declare the destination '__null_terminated'", text(src));
                 if (x.kind != Ptr::Wide || !proven) return;
@@ -2081,8 +2101,8 @@ struct Parser::StrictBounds {
         if (x.kind == Ptr::Terminated) return;
         if (x.literal && (is_const(x.off, 0) || use != Argument)) return;
         if (use != Argument || x.kind != Ptr::Wide)
-            return flat(loc, "nothing shows that '{}' ends with a terminator; pass it to a function that takes a string, or declare it "
-                             "'__null_terminated' where it comes from", text(src));
+            return made_up(loc, "nothing shows that '{}' ends with a terminator; pass it to a function that takes a string, or declare it "
+                                "'__null_terminated' where it comes from", text(src));
         if (!proven) return;
         const bool inside = x.known && proves(times(x.off, -1));
         for (const Zero& z : Vec<Zero>(st.zeros))
@@ -2291,7 +2311,7 @@ struct Parser::StrictBounds {
         }
         if (!t->is_integer()) return store_through(l, t, 0), end(e), out;
         if (e->a->kind == ExprKind::Deref && is_text_store(l, e->a))
-            flat(e->loc, "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
+            made_up(e->loc, "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
         const Lin next = plus(v.n, e->ival);
         const bool exact = fits(next, t);
         if (post && !exact) out.n = held(v.n, e, 5);
@@ -2612,7 +2632,6 @@ struct Parser::StrictBounds {
                             for (const Expr* x : c->exprs)
                                 if (bare(x)->kind == ExprKind::Deref) return;
         }
-        if (p.strict_in_unsafe(e)) return;
         deferred.push_back({e->loc, "'" + text(e->a) + "' and its count or pointer are only right together, so neither can be "
                                                        "changed through an address; use a local and assign both"});
     }
@@ -2667,7 +2686,7 @@ struct Parser::StrictBounds {
                 if (j == i + 1 || names[j].sd != names[i].sd || names[j].sym == names[i].sym) continue;
                 if (names[j].sd ? !contains(g.syms, names[j].sym) : names[j].var == names[i].var || !contains(g.vars, names[j].var)) continue;
                 for (u32 k = i + 1; k < j; ++k)
-                    if (!part(k) && !p.strict_in_unsafe(parts[k]) && separating.insert(parts[k]).second)
+                    if (!part(k) && separating.insert(parts[k]).second)
                         deferred.push_back({parts[k]->loc, "this stands between a pointer and its count, which are set together: move it before or "
                                                            "after them, or use '_Set'"});
             }
@@ -2675,6 +2694,14 @@ struct Parser::StrictBounds {
     }
     UnorderedSet<const Expr*> separating;
 
+    // A local that has its pointer's bounds beside it, which a parameter, a field or a '__single' has not.
+    bool keeps_bounds(const Expr* e) const {
+        e = bare(e);
+        if (e->kind != ExprKind::Var || e->var->global || is_param(e->var)) return false;
+        const StrictDecl* d = p.strict_ann(e->var);
+        const Ptr::Kind k = d && !d->type.levels.empty() ? read(d->type.levels[0], e->ty).kind : Ptr::None;
+        return k == Ptr::None || k == Ptr::Wide;
+    }
     void add_run(Vec<const Expr*> parts) {
         if (parts.empty()) return;
         const u32 r = u32(runs.size());
@@ -2685,23 +2712,23 @@ struct Parser::StrictBounds {
             const Group g = group(names[i]);
             const bool hidden = p.strict_in_unsafe(parts[i]);
             const String what = "'" + text(unpinned(parts[i]->a)) + "'";
-            if (g.array && !hidden) {
+            if (g.array) {
                 // The count of a trailing array describes memory that already exists.
                 const Expr* owner = names[i].base && names[i].base->kind == ExprKind::Deref ? names[i].base->a : nullptr;
                 const bool fresh_base = owner && i > 0 && parts[i - 1]->kind == ExprKind::Assign && same(parts[i - 1]->a, owner);
                 // At run time Safe C checks that the length only shrinks.
-                if (owner && !fresh_base && !proven && parts[i]->kind == ExprKind::Assign && !reads_member(parts[i]->b, names[i].sym)) continue;
+                const bool once = std::ranges::count_if(names, [&](const Named& x) { return same_object(x, names[i]) && x.sym == names[i].sym; }) == 1;
+                if (owner && !fresh_base && !proven && once && keeps_bounds(owner) && parts[i]->kind == ExprKind::Assign && !reads_member(parts[i]->b, names[i].sym)) continue;
                 if (owner && !fresh_base)
                     deferred.push_back({parts[i]->loc, what + " is the length of the array at the end of its struct, so it can only be set right "
                                                               "after the pointer to the struct is"});
-                else if (owner && proven)
+                else if (owner && proven && !hidden)
                     deferred.push_back({parts[i]->loc, "cannot prove that the array at the end of the struct has as many elements as " + what + " says"});
             }
             if (g.size() < 2) continue;
             if (names[i].base && impure(names[i].base)) {
-                if (!hidden)
-                    deferred.push_back({parts[i]->loc, "a pointer and its count are set together, through a plain variable; "
-                                                       "read the struct's address into a local first"});
+                deferred.push_back({parts[i]->loc, "a pointer and its count are set together, through a plain variable; "
+                                                   "read the struct's address into a local first"});
                 continue;
             }
             // The members of the group in the statements around this one.
@@ -2722,7 +2749,6 @@ struct Parser::StrictBounds {
                 if (!contains(syms, s)) missing = of_name(s);
             for (const Var* v : g.vars)
                 if (!contains(vars, v)) missing = of_name(v->name);
-            if (hidden) continue;
             if (!missing.empty())
                 deferred.push_back({parts[i]->loc, "a pointer and its count are set together: assign '" + missing + "' next to " + what});
             else if (twice)
@@ -2866,11 +2892,9 @@ struct Parser::StrictBounds {
                 continue;
             }
             if (c.system && c.name == "free") continue;
-            if (nested_mismatch(a, t, pt)) {
-                const int was = exchange(quiet, 0); // the caller's pointer would be left wrong in __unsafe too
+            if (nested_mismatch(bare(a), said(pt, 1, t->base), t)) {
                 flat(loc, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
                           "declare it with the annotation the parameter has", text(bare(a)->a), callee);
-                quiet = was;
                 continue;
             }
             if (c.system && (c.name == "strncmp" || c.name == "strncasecmp") && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) {
@@ -3099,7 +3123,7 @@ struct Parser::StrictBounds {
         if (!c.pointer && !only_for_call(c.fn, u32(i), seen)) {
             const Var* param = where[i] < c.fn->params.size() ? c.fn->params[where[i]] : c.type && i < c.type->vars.size() ? c.type->vars[i] : nullptr;
             const String name = param && param->name ? of_name(param->name) : "parameter " + std::to_string(i + 1);
-            flat(loc, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
+            made_up(loc, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
                       "annotate '{}' '_Noescape', or pass a string", name, text(src), name);
         }
         const Var* buf = starts_from(src);
@@ -3112,7 +3136,7 @@ struct Parser::StrictBounds {
             && (ret->levels[0].has(Ann::Owned) || ret->levels[0].has(Ann::Static) || ret->levels[0].has(Ann::Unchecked));
         if (c.system) {
             if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
-                flat(loc, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
+                made_up(loc, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
                      c.name, text(src));
         } else if (!lasting && (e->ty->is_struct() || (e->ty->is_ptr() && said(ret, 0, e->ty).kind == Ptr::Terminated))) {
             bool first = true;
@@ -3124,7 +3148,7 @@ struct Parser::StrictBounds {
                 first &= !(t->is_struct() || (t->is_ptr() && !apart));
             }
             if (first)
-                flat(loc, "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
+                made_up(loc, "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
         }
         for (usize k = 0; k < where.size(); ++k) {
             if (k == i) continue;
@@ -3133,14 +3157,14 @@ struct Parser::StrictBounds {
             Effects fx;
             effects(o, fx);
             const bool sets = fx.mem_write || !fx.field_writes.empty() || any_of(fx.writes, [](const Var* v) { return !v->is_temp; });
-            if (sets || (!ours && calls_ours(*this, o))) flat(at, "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
+            if (sets || (!ours && calls_ours(*this, o))) made_up(at, "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
             const Type* ot = o->ty;
             const Type* rt = ot->is_ptr() ? ot->base : ot;
             if (!opaque_struct(rt) && holds_writable(rt)) {
                 const StrictLevel* rec = rt->sd ? p.strict_ann(rt->sd) : nullptr;
                 const Var* root = starts_from(o, true);
                 if ((rec && rec->has(Ann::View)) || (root && root == starts_from(src, true))) {
-                    flat(at, "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer",
+                    made_up(at, "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer",
                          text(o), text(src));
                     continue;
                 }
@@ -3152,23 +3176,22 @@ struct Parser::StrictBounds {
             const bool arrays = other && buf && other->ty->kind == TypeKind::Array && buf->ty->kind == TypeKind::Array;
             const bool apart = other && buf && other != buf
                 && (arrays || (local && is_param(other)) || (other->ty->kind == TypeKind::Array && !other->global && is_param(buf)) || owner(buf) || owner(other));
-            if (bytes && !apart) flat(at, "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
+            if (bytes && !apart) made_up(at, "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
         }
         if (!c.system && !ours)
-            flat(loc, "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.pointer ? String("this function") : String(c.name), text(src));
+            made_up(loc, "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.pointer ? String("this function") : String(c.name), text(src));
     }
     bool opaque_struct(const Type* t) const { return !t->sd || !t->sd->def_pos || p.strict_declared_outside(p.toks_[t->sd->def_pos].line); }
     // '&local' where the callee stores a pointer: a local pointer keeps its bounds beside it.
-    bool nested_mismatch(const Expr* a, const Type* t, const StrictType* pt) const {
-        a = bare(a);
+    // inner: what the destination says of the pointer it points to.
+    bool nested_mismatch(const Expr* a, const Said& inner, const Type* t) const {
         if (a->kind != ExprKind::AddrOf || a->a->kind != ExprKind::Var || !a->a->ty->is_ptr() || !t->base->is_ptr()) return false;
         const Var* var = a->a->var;
         if (var->global || is_param(var) || a->a->ty->base->kind == TypeKind::Func || opaque(a->a->ty->base)) return false;
         const StrictDecl* d = p.strict_ann(var);
         if (d && !d->type.levels.empty() && read(d->type.levels[0], a->a->ty).kind != Ptr::None) return false;
         if (auto it = var_kinds.find(var); it != var_kinds.end() && it->second == Ptr::Terminated) return false;
-        const Said s = said(pt, 1, t->base);
-        return s.kind == Ptr::Terminated || s.kind == Ptr::Unsafe || s.kind == Ptr::Single;
+        return inner.kind == Ptr::Terminated || inner.kind == Ptr::Unsafe || inner.kind == Ptr::Single;
     }
 
     Val result(const Expr* e, const Callee& c, const Vec<Val>& vals, const Vec<u32>& where, const Vec<Lin>& numbers, const Scope& in) {
@@ -3468,7 +3491,7 @@ struct Parser::StrictBounds {
         const StrictDecl* d = p.strict_ann(v);
         const bool says = d && !d->type.levels.empty() && read(d->type.levels[0], v->ty).kind != Ptr::None;
         if (!says && x.p.kind == Ptr::Terminated && v->ty->base->size == 1) var_kinds[v] = Ptr::Terminated;
-        if (!says && x.p.kind == Ptr::Unsafe) var_kinds[v] = Ptr::Unsafe;
+        if (!says && x.p.unchecked && !points_to_nothing(e->b)) var_kinds[v] = Ptr::Unsafe;
         if (!says && x.p.ended)
             flat(e->b->loc.line ? e->b->loc : e->loc, "'{}' is a string, and finding its length means reading to the terminator; "
                  "say so with '__null_terminated_to_indexable'", text(e->b));

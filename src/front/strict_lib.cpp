@@ -24,7 +24,7 @@ struct LibCheck {
     Parser& p;
     OwnRules& r;
     const Func* f;
-    int unsafe = 0;
+    int unsafe = 0, taking = 0;
     UnorderedSet<const void*> seen{};
     UnorderedSet<const Var*> counts{};
 
@@ -90,6 +90,7 @@ struct LibCheck {
     }
     void changed(const Expr* e, bool address) {
         while (e->kind == ExprKind::Cast) e = e->a;
+        half(e);
         nested_count(e);
         if (e->kind != ExprKind::Member) return;
         const Field* x = field(e);
@@ -100,6 +101,11 @@ struct LibCheck {
         if (address && e->ty->is_integer() && counts_another(e))
             refuse(e->loc, said(e) + " is the count of another field, and a write through its address would not be checked: use a local "
                                    "variable and assign the field from it");
+    }
+
+    // '__real__ z' as a place: only its value has a rule.
+    void half(const Expr* e) {
+        if (e->kind == ExprKind::Member && p.is_cplx(e->a->ty)) p.strict_unruled(e->loc, "__real__' or '__imag__");
     }
 
     // ---- Order of evaluation
@@ -172,6 +178,33 @@ struct LibCheck {
         if (a->kind == ExprKind::Cast && a->a->ty->kind == TypeKind::Array) return guard(a->a, name);
         return a->kind == ExprKind::AddrOf ? guard(a->a, name) : nullptr;
     }
+    // A pointer into guarded data that is kept would reach it without the lock. Used on the spot it is fine: indexed,
+    // compared, or handed straight to a function called by name, where the lock is checked at the call.
+    UnorderedSet<const Expr*> on_the_spot{};
+    UnorderedSet<u64> told{};
+    void used_here(const Expr* e) {
+        bool address = false;
+        for (;; e = e->a) {
+            address |= p.strict_.address_of.contains(e);
+            if (e->kind != ExprKind::Cast || !(e->a->ty->is_ptr() || e->a->ty->kind == TypeKind::Array)) break;
+        }
+        // '&table[1]' is an address, 'table + 1' is arithmetic on one that was kept.
+        on_the_spot.insert(address ? lib_from(e) : e);
+    }
+    // The parser drops an operand of 'sizeof', and what '!&hits' tests. Safe C has rules for those too.
+    void dropped_addresses() {
+        for (const auto& a : p.strict_.addresses)
+            if (a.loc.line >= f->loc.line && (!a.address || !seen.contains(a.address))) refuse_kept(a.of, a.loc);
+    }
+    void kept_guarded(const Expr* e) {
+        if (!on_the_spot.contains(e)) refuse_kept(e->a, e->loc);
+    }
+    void refuse_kept(const Expr* of, SrcLoc loc) {
+        String name;
+        if (guard(of, name) && told.insert(u64{loc.line} << 32 | loc.col).second)
+            refuse(loc, "'" + name + "' is guarded by a lock, and a pointer to it kept here could be used without the lock: pass '&" + name
+                               + "' directly to the function that needs it");
+    }
     static bool borrows(OwnT t) {
         if (!OwnRules::ptr(t) || OwnRules::fn_ptr(t)) return false;
         const OwnKind k = OwnRules::kind(t);
@@ -215,6 +248,10 @@ struct LibCheck {
         const bool in = p.strict_in_unsafe(s);
         unsafe += in;
         if (s->kind == StmtKind::Return && s->expr) returned(s->expr);
+        // '_Take' is a macro with a pointer to the owner in it.
+        if (s->kind == StmtKind::Decl && s->var && !s->var->global && !s->var->is_temp && !(taking && OwnRules::name(s->var) == "__safec_p"))
+            r.check_local(s->var, s->var->loc.line ? s->var->loc : s->loc);
+        if (s->kind == StmtKind::Decl && s->var && s->var->cleanup()) p.strict_unruled(s->loc.line ? s->loc : s->var->loc, "cleanup");
         const bool kept = s->kind == StmtKind::Return || s->kind == StmtKind::Decl || s->kind == StmtKind::Switch;
         stmt(s->init), expr(s->expr, kept), stmt(s->body), stmt(s->else_stmt()), expr(s->step_expr(), false);
         for (const Stmt* x : s->list()) stmt(x);
@@ -236,6 +273,9 @@ struct LibCheck {
         if (!e || !seen.insert(e).second) return;
         const bool in = p.strict_in_unsafe(e);
         unsafe += in;
+        const StrictNote* forge = e->kind == ExprKind::Cast ? p.strict_forge(e) : nullptr;
+        const bool take = forge && forge->kind == Ann::Take;
+        taking += take;
         node(e, used);
         const ExprKind k = e->kind;
         const bool tests = k == ExprKind::LogNot || k == ExprKind::LogAnd || k == ExprKind::LogOr || k == ExprKind::Eq || k == ExprKind::Ne;
@@ -246,12 +286,25 @@ struct LibCheck {
         expr(e->third(), used);
         for (const Expr* x : e->args()) expr(x, true);
         stmt(e->body_stmt());
+        taking -= take;
         unsafe -= in;
     }
     void node(const Expr* e, bool used) {
         switch (e->kind) {
             case ExprKind::Var: return library_variable(e);
+            case ExprKind::Comma: // where 'table[f()] += 1' keeps its place, but not '(int *){&hits}'
+                if (const Expr* set = e->a; set->kind == ExprKind::Assign && set->a->kind == ExprKind::Var && set->a->var->is_temp
+                                            && !(e->b->kind == ExprKind::Var && e->b->var == set->a->var))
+                    used_here(set->b);
+                return;
+            case ExprKind::Lt:
+            case ExprKind::Le:
+            case ExprKind::Gt:
+            case ExprKind::Ge:
+            case ExprKind::Eq:
+            case ExprKind::Ne: return used_here(e->a), used_here(e->b);
             case ExprKind::AddrOf:
+                kept_guarded(e);
                 if (e->a->kind == ExprKind::Var && !e->a->var->global && !e->a->var->is_temp && counts.contains(e->a->var))
                     refuse(e->loc.line ? e->loc : e->a->loc, "'" + String(OwnRules::name(e->a->var)) + "' is the count of another pointer, and a write through its address "
                                        "would not be checked: use another variable and assign this one from it");
@@ -259,7 +312,8 @@ struct LibCheck {
             case ExprKind::PreInc:
             case ExprKind::PostInc: return changed(e->a, false);
             case ExprKind::Assign:
-                nested_count(e->a);
+                nested_count(e->a), half(e->a);
+
                 if (e->a->ty->is_struct() && r.holds_sync(e->a->ty) && copies(e->b)) sync(e->loc, e->a->ty);
                 read_only(e->b, e->a->ty);
                 kept_text(e);
@@ -282,6 +336,7 @@ struct LibCheck {
                 if (!e->ty->is_ptr()) return;
                 return e->a->ty->is_ptr() ? order(e->a, e->b, e->loc) : order(e->b, e->a, e->loc);
             case ExprKind::Deref:
+                if (e->spelled) on_the_spot.insert(lib_from(e->a));
                 if (lib_from(e->a)->kind == ExprKind::AddrOf)
                     if (const Expr* m = lib_from(e->a)->a; m->kind == ExprKind::Member && m->a->ty->is_struct() && !m->a->ty->sd->fields.empty()
                                                            && interner().name(m->a->ty->sd->fields.back().name) == "__ftl_vlanes")
@@ -290,6 +345,9 @@ struct LibCheck {
                 return;
             case ExprKind::Call:
                 locks(e);
+                if (e->fn && !e->fn->dispatcher)
+                    for (const Expr* a : e->args()) used_here(a);
+                if (e->fn && OwnRules::name(e->fn) == "__builtin_unreachable") p.strict_unruled(e->loc, "__builtin_unreachable");
                 return call(e, used);
             default: return;
         }
@@ -461,6 +519,27 @@ static bool lib_header(const Func* f) {
     return diag_line_file(f->loc.line, &file, &line) && file && StringView(file).contains("/usr/include/");
 }
 
+// Something the ownership rules have nothing to say about, so a block that says '__unsafe' does not allow it: only a whole function does.
+void Parser::strict_unruled(SrcLoc loc, StringView op) {
+    if (!strict_rules || cxx() || soft_depth || in_runtime() || !fn_ || strict_unsafe(fn_) || diag_line_in_system_header(loc.line)) return;
+    const bool believed = op == "__builtin_assume" || op == "__builtin_unreachable" || op == "unreachable";
+    strict_own().later.push_back({loc, "'" + String(op) + (believed
+        ? "' is believed, and nothing checks it: call 'abort()' where the program must not get to"
+        : "' has no ownership rule: use it in a small function annotated '__unsafe'")});
+}
+
+Expr* Parser::strict_address(Expr* of, Expr* address, SrcLoc loc) {
+    if (soft_depth || in_runtime() || !address->ty->is_ptr()) return address;
+    if (of->kind == ExprKind::Deref) {
+        // '&*p' is given a node of its own, so that a check of 'p' itself is not one of this.
+        address = un(ExprKind::Cast, address->ty, address);
+        address->loc = loc;
+    }
+    strict_.addresses.push_back({of, address, loc});
+    strict_.address_of[address] = of;
+    return address;
+}
+
 // A call by name of a function of the C library, before the tree loses which one it was.
 void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const StringView n = interner().name(f->name);
@@ -578,7 +657,12 @@ void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
 }
 
 void Parser::strict_library_function(Func* f, Stmt* body) {
-    if (!strict_rules || cxx() || strict_unsafe(f) || f->body_errors || !f->loc.line || diag_line_in_system_header(f->loc.line)) return;
+    if (!strict_rules || cxx()) return;
+    struct Forget {
+        Parser& p;
+        ~Forget() { p.strict_.addresses.clear(), p.strict_.address_of.clear(); }
+    } forget{*this};
+    if (strict_unsafe(f) || f->body_errors || !f->loc.line || diag_line_in_system_header(f->loc.line)) return;
     LibCheck c{*this, strict_own(), f};
     c.is_main = OwnRules::name(f) == "main";
     c.parameters();
@@ -586,6 +670,7 @@ void Parser::strict_library_function(Func* f, Stmt* body) {
     c.allocates = strict_ban().promises[f].bits & PromAllocSize;
     c.find_counts();
     c.stmt(body);
+    c.dropped_addresses();
 }
 
 // A pthread mutex that starts as anything but its initializer may lock nothing.

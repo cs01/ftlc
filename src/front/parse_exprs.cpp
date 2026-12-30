@@ -1562,7 +1562,9 @@ Expr* Parser::unary_full() {
         case Tok::PlusPlus:
         case Tok::MinusMinus: {
             Tok op = next().kind;
-            return finish_unary(op, unary(), {loc});
+            Expr* of = unary();
+            if (op == Tok::Star) strict_array_pointer(of, loc);
+            return finish_unary(op, of, {loc});
         }
         case Tok::Plus: {
             next();
@@ -1593,6 +1595,7 @@ Expr* Parser::unary_full() {
             const usize amp = amp_pos_ - 1;
             amp_pos_ = sv_amp;
             if (strict_cxx) strict_cxx_address(a, amp);
+            if (strict_rules && !cxx()) return strict_address(a, finish_unary(Tok::Amp, a, {loc}), loc);
             return finish_unary(Tok::Amp, a, {loc});
         }
         case Tok::KwNoexcept:
@@ -2286,6 +2289,7 @@ Expr* Parser::postfix_full(Expr* e) {
             }
             expect(Tok::RBrack);
             e = finish_subscript(e, i, loc);
+
         } else if (is(Tok::LParen)) {
             CallSyntax syntax{loc, adl_sym_, e == adl_ref_};
             Vec<Expr*> args = parse_args();
@@ -2295,7 +2299,7 @@ Expr* Parser::postfix_full(Expr* e) {
         } else if ((is(Tok::Dot) || is(Tok::Arrow)) && !(cxx() && peek(1).kind == Tok::Star)) {
             bool arrow = next().kind == Tok::Arrow;
             bool of_prvalue = !arrow && cxx() && e->ty->is_struct() && is_rvalue(e);
-            if (arrow) e = finish_arrow(e, loc);
+            if (arrow) strict_array_pointer(e, loc), e = finish_arrow(e, loc);
             bool global_q = cxx() && is(Tok::ColonColon) && peek(1).kind == Tok::Ident;
             if (global_q) next();
             if (cxx() && is(Tok::Ident)) {
@@ -5737,6 +5741,7 @@ Expr* Parser::gcc_builtin(StringView name, SrcLoc loc) {
         return x;
     };
     if (name == "__builtin_object_size" || name == "__builtin_dynamic_object_size") {
+        strict_unruled(loc, name);
         auto a = builtin_args(name, 2, loc);
         i64 type = const_int(a[1]);
         struct Extent {
@@ -5924,6 +5929,7 @@ Expr* Parser::gcc_builtin(StringView name, SrcLoc loc) {
                     void_type);
     }
     if (name == "__builtin_assume") {
+        strict_unruled(loc, name);
         next();
         usize tmark = temps_.size();
         parse_args();

@@ -113,19 +113,21 @@ static StringView plain(StringView n) {
     return n.size() > 4 && n.starts_with("__") && n.ends_with("__") ? n.substr(2, n.size() - 4) : n;
 }
 
-// Attributes Clang knows and Safe C has no rule for: what the optimizer, the
-// linker or the call convention does with them is not checked.
-static constexpr StringView no_rule[] = {
-    "optnone", "tls_model", "common", "nocommon", "interrupt", "signal", "disable_tail_calls", "convergent",
-    "not_tail_called", "musttail", "regparm", "ms_abi", "sysv_abi", "vectorcall", "stdcall", "fastcall", "thiscall",
-    "pascal", "ms_struct", "gcc_struct", "transparent_union", "init_priority", "preserve_most", "preserve_all",
-    "preserve_none", "no_split_stack", "speculative_load_hardening", "no_speculative_load_hardening",
-    "xray_always_instrument", "xray_never_instrument", "xray_log_args", "cfi_canonical_jump_table",
-    "cmse_nonsecure_entry", "cmse_nonsecure_call", "target_clones", "target_version", "cpu_dispatch", "cpu_specific",
-    "nocf_check", "cf_check", "zero_call_used_regs", "model", "code_model", "aligned_new", "no_stack_limit",
-    "no_builtin", "nomerge", "nouwtable", "no_caller_saved_registers", "no_callee_saved_registers",
-    "force_align_arg_pointer", "exclude_from_explicit_instantiation", "stack_protect", "strict_gs_check",
-    "noderef", "address_space", "matrix_type", "btf_decl_tag", "btf_type_tag", "loader_uninitialized",
+// Attributes Safe C checks itself, or that promise nothing about memory. Any other one is refused, and __unsafe allows it.
+static constexpr StringView c_rule[] = {
+    "annotate", "annotate_type", "unused", "maybe_unused", "used", "retain", "deprecated", "unavailable", "availability", "format", "nonnull",
+    "noreturn", "_Noreturn", "analyzer_noreturn", "pure", "const", "nodiscard", "warn_unused_result", "malloc", "alloc_size", "ownership_returns",
+    "ownership_takes", "ownership_holds", "lifetimebound", "noescape", "capability", "lockable", "scoped_lockable", "guarded_by", "pt_guarded_by",
+    "acquire_capability", "acquire_shared_capability", "exclusive_lock_function", "shared_lock_function", "release_capability",
+    "release_shared_capability", "release_generic_capability", "unlock_function", "try_acquire_capability", "try_acquire_shared_capability",
+    "exclusive_trylock_function", "shared_trylock_function", "requires_capability", "requires_shared_capability", "exclusive_locks_required",
+    "shared_locks_required", "locks_excluded", "acquired_before", "acquired_after", "cleanup", "aligned", "packed", "visibility", "always_inline",
+    "noinline", "cold", "hot", "gnu_inline", "flatten", "minsize", "leaf", "nothrow", "nodebug", "enum_extensibility", "flag_enum", "overloadable",
+    "suppress", "fallthrough", "vector_size", "ext_vector_type", "mode", "counted_by", "counted_by_or_null", "sized_by", "sized_by_or_null",
+    "cdecl", "error", "warning", "nonstring", "no_instrument_function", "no_profile_instrument_function", "patchable_function_entry", "callback",
+    // GCC's own, which Clang ignores: hints for warnings or for where code goes.
+    "noipa", "noclone", "no_icf", "noplt", "no_reorder", "externally_visible", "access", "fd_arg", "fd_arg_read", "fd_arg_write",
+    "null_terminated_string_arg", "designated_init", "warn_if_not_aligned", "expected_throw", "unsequenced", "reproducible",
 };
 
 // The declaration an attribute stands in may say __unsafe after it.
@@ -214,7 +216,7 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
             if (!unsafe()) error(loc, "'{}' is a claim about a library and checked code may not make it: remove it", written);
         } else if (strict_cxx && n == "lifetimes" && at + 2 < e && t[at + 2].kind != Tok::Ident && t[at + 2].kind != Tok::KwReturn) {
             error(loc, "'lifetimes' takes 'name = parameter'");
-        } else if (strict_cxx ? !std::ranges::contains(cxx_rule, n) : std::ranges::contains(no_rule, n)) {
+        } else if (strict_cxx ? !std::ranges::contains(cxx_rule, n) : !std::ranges::contains(c_rule, n)) {
             if (!unsafe()) error(loc, "--strict has no rules for the attribute '{}': remove it", written);
         } else if (n == "aligned") {
             usize s = decl_start(t, from, w);
@@ -1947,6 +1949,11 @@ void Parser::strict_atomic_pointer(const Expr* e, SrcLoc loc) {
     if (const StrictPlace at = e->kind == ExprKind::Var || e->kind == ExprKind::Member ? strict_place(e) : StrictPlace{}; at.t && !at.t->levels.empty())
         for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::Indexable, Ann::BidiIndexable})
             wide |= at.t->levels[0].has(a);
+    // A local keeps bounds beside its pointer unless it says otherwise.
+    if (e->kind == ExprKind::Var && e->ty->is_ptr() && !e->var->global && fn_ && !contains(fn_->params, e->var)) {
+        const StrictDecl* d = strict_ann(e->var);
+        wide |= !d || d->type.levels.empty() || !d->type.levels[0].has(Ann::Single);
+    }
     if (wide)
         error(e->loc.line ? e->loc : loc, "{}", "this pointer's bounds are not checked by an atomic operation: pass '&variable', '&s->field', or a "
               "pointer to one object");
@@ -1959,14 +1966,14 @@ void Parser::strict_builtins() {
         if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen) continue;
         const StringView n = interner().name(t.sym);
         if (!n.starts_with("__") && n != "va_arg" && n != "atomic_init") continue;
-        const bool sync = n.starts_with("__atomic_")
+        const bool sync = n.starts_with("__atomic_") || n == "__sync_synchronize"
             || (n.starts_with("__sync_") && (n.contains("_and_") || n.contains("compare_and_swap") || n == "__sync_lock_release" || n == "__sync_swap"));
         String why;
         if (n == "atomic_init") {
             why = "it is not an atomic operation, so another thread's access races with it: assign the variable, or use 'atomic_store'";
         } else if (n == "va_arg" || n == "__builtin_va_arg") {
             why = "nothing checks how many arguments there are or their types: pass an array and its length";
-        } else if (sync && n.find("fence") == StringView::npos && n != "__sync_synchronize" && !n.ends_with("lock_free")) {
+        } else if (sync && n.find("fence") == StringView::npos) {
             why = "it accesses memory without any check: use the '_Atomic' type and the functions of <stdatomic.h>";
         } else if (n.starts_with("__builtin_")) {
             const StringView b = n.substr(10);
@@ -1974,7 +1981,9 @@ void Parser::strict_builtins() {
                 || b.ends_with("_chk") || b.starts_with("wmem") || b.starts_with("wcs") || b.ends_with("printf") || b.ends_with("scanf")
                 || one_of(b, {"bzero", "bcopy", "bcmp", "index", "rindex", "counted_by_ref", "launder", "assume_aligned", "longjmp",
                               "setjmp", "return_address", "frame_address", "extract_return_addr", "char_memchr", "return", "apply", "apply_args",
-                              "align_up", "align_down", "is_aligned", "nontemporal_load", "nontemporal_store", "alloca_with_align"}))
+                              "align_up", "align_down", "is_aligned", "nontemporal_load", "nontemporal_store", "alloca_with_align", "malloc",
+                              "calloc", "realloc", "puts", "putchar", "frexp", "frexpf", "frexpl", "modf", "modff", "modfl", "remquo", "remquof",
+                              "remquol", "sincos", "sincosf", "sincosl"}))
                 why = "it takes a pointer without its bounds, so nothing checks it: call the C library's function";
         }
         if (why.empty() || diag_line_in_system_header(t.line) || covered_by_unsafe(toks_, lx_.strict_recs, user_start_, k, true)) continue;
@@ -1985,12 +1994,14 @@ void Parser::strict_builtins() {
 // ---- Function bodies
 
 // Calls fn on every expression below, each one once.
-template <class F>
+template <class F, class G = void (*)(const Stmt*)>
 struct EachExpr {
     F fn;
     UnorderedSet<const void*> seen;
+    G on_stmt = [](const Stmt*) {};
     void stmt(const Stmt* s) {
         if (!s || !seen.insert(s).second) return;
+        on_stmt(s);
         expr(s->expr), stmt(s->init), stmt(s->body), stmt(s->else_stmt()), expr(s->step_expr());
         for (const Stmt* x : s->list()) stmt(x);
     }
@@ -2447,6 +2458,12 @@ void Parser::strict_ban_function(Func* f, Stmt* body) {
     strict_promise_body(f, body);
     const Type* r = f->ty->base;
     const bool ends = (f->attrs & FnAttr::NoReturn) || (!cxx() && one_of(name_of(f), {"exit", "_exit", "_Exit", "abort", "quick_exit"}) && !f->is_static);
+    if (ends && pos_)
+        EachExpr{[](const Expr*) {}, {}, [&](const Stmt* s) {
+            if (s->kind == StmtKind::Return && s->loc.line)
+                error(s->loc, "'{}' says it never returns and this does: call a function that never returns, such as 'abort', instead",
+                      String(name_of(f)));
+        }}.stmt(body);
     if (ends && falls_through(body) && pos_)
         error(toks_[pos_ - 1].loc(), "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
                                      "function that never returns, such as 'abort', on every path", String(name_of(f)));

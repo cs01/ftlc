@@ -792,6 +792,21 @@ void OwnRules::check_fields() {
         if (m.sd->complete && mine(m.loc) && !restated.contains(m.sd)) check_field(m);
 }
 
+// What a local may be. A pointer to pointers would let one be replaced where the flow rules don't see it.
+void OwnRules::check_local(const Var* v, SrcLoc loc) {
+    const StrictDecl* d = p.strict_ann(v);
+    const OwnT a{v->ty, d ? &d->type : nullptr, 0}, e = elem(a);
+    auto bad = [&](const char* text) { later.push_back({loc, "'" + String(name(v)) + "' " + text}); };
+    const bool array = v->ty->kind == TypeKind::Array;
+    if (fn_ptr(e) && (array || !marks(e)))
+        return bad("is a function pointer whose calls can't be checked: call the function by name");
+    if (indirect_view(a.t)) return bad("is a '_View' in an array or behind a pointer: use the variable itself");
+    if (ptr(e) && !fn_ptr(e) && (array || ptr_ptr(e)) && !owned_everywhere(a))
+        bad(array ? "is an array of pointers that are not owners, and nothing ends them when their owner does: a table that never changes is "
+                    "'static const char *const names[] = {...}'"
+                  : "points to a pointer that is not an owner, and nothing ends that when its owner does: use the pointer itself");
+}
+
 // A function's address in an initializer is called through later, where nothing says which function it is.
 void OwnRules::check_initializer(const Expr* e, SrcLoc loc) {
     if (!e) return;
