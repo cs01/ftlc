@@ -160,6 +160,10 @@ struct CxxRules {
         if (!f->cls && c.member == "main" && c.cls.empty()) report(e->loc, "calling 'main' again would break what is assumed of its arguments: call another function");
         const CxxClass* obj = !c.method ? nullptr : c.on ? &ty.cls(c.on) : ty.cls(CxxTypes::bare(f->cls));
 
+        // The front end makes calls of memset and memcpy itself, to clear and copy objects.
+        const auto written = [&] { return std::ranges::any_of(cxx_unit.names, [&](auto& x) { return x.second == f->name; }); };
+        if (!f->cls && c.cls.empty() && ty.built_in_call(f) && written() && !cxx_lib_function_listed(c.member) && !posix(c.member) && !c.unsafe && !c.member.starts_with("operator"))
+            return report(e->loc, "'" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.member == "close") return report(e->loc, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
             if (posix(c.member))
@@ -186,6 +190,10 @@ struct CxxRules {
             if (!obj->lib && !cxx_lib_type_listed(last) && !obj->view)
                 return report(e->loc, "'" + obj->name + "' is not on the list of library classes known to be safe: use another class");
         }
+        if (c.std && obj && c.ctor && ty.built_in_call(f) && !obj->lib && !obj->view && !obj->closure && !cxx_lib_type_listed(obj->name.substr(obj->name.rfind(':') + 1)))
+            return report(e->loc, "'" + obj->name + "' is not on the list of library classes known to be safe: use another class");
+        if (c.std && ty.built_in_call(f) && !c.ctor && !c.dtor && !f->implicit && !f->defaulted && c.effect == CxxEffect::Unknown && !cxx_lib_function_listed(c.member) && !cxx_builtin_known(c.cls, c.member))
+            return report(e->loc, "--strict has no rule for '" + c.cls + "::" + c.member + "' yet: use another way to write this");
         if (c.std && c.system && ty.built_in_call(f) && raw_text(e, f, c, obj, first, n)) return;
         if (c.facts && c.facts->pre) return report(e->loc, "'" + c.member + "' has a '_Pre', which nothing proves for C++: call it from a checked __unsafe wrapper");
         // The object may be of a trusted class that names this base's method in a using-declaration.
@@ -205,7 +213,7 @@ struct CxxRules {
                 if (cxx_one_of(c.member, {"make_exception_ptr", "throw_with_nested"}) && ty.borrows(pt))
                     return report(e->loc, "the exception can outlive what this points to: put a value in it");
                 const Type* own = f->ty->params[i]->kind == TypeKind::Ref ? CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) : CxxTypes::bare(f->ty->params[i]);
-                if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && strip(e->args()[i])->kind != ExprKind::Str && !c.sret
+                if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && !literal(e->args()[i])
                     && !cxx_one_of(c.member, {"forward", "move", "size", "ssize", "make_unique", "make_shared"}))
                     return report(e->args()[i]->loc, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
             }
@@ -226,6 +234,22 @@ struct CxxRules {
                     report(e->loc, "nothing follows what the result of a std::function points to: return a value");
     }
 
+    // The built-in std::function has no constructor call to look at: the callable is written straight into its storage.
+    void stored_callable(const Expr* e) {
+        const Expr* to = strip(e->a);
+        if (to->kind != ExprKind::Deref || to->a->kind != ExprKind::Cast || !CxxTypes::bare(to->ty)->is_struct() || CxxTypes::pointee(strip(to->a)->ty) == CxxTypes::bare(to->ty)) return;
+        const CxxClass* k = ty.cls(to->ty);
+        const Func* op = call_operator(CxxTypes::bare(to->ty)->sd);
+        if (!k || !op || k->name == "std::function") return;
+        if (k->borrows) report(e->loc, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
+        else if (mutates(op)) report(e->loc, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
+    }
+    // A string literal, or no pointer at all.
+    static bool literal(const Expr* a) {
+        a = strip(a);
+        if (a->kind == ExprKind::AddrOf) a = strip(a->a);
+        return a->kind == ExprKind::Str || (a->kind == ExprKind::Int && !a->ival);
+    }
     static i64 known_length(const Expr* a) {
         if (a->kind == ExprKind::Deref) a = strip(a->a);
         const Type* t = CxxTypes::bare(a->ty);
@@ -290,6 +314,7 @@ struct CxxRules {
                 if (x.second == 'b' && y.second == 'e') ++i;
                 continue;
             }
+            if (x.second == 'b' && i >= first + 2 && iter(i - 2) && origin(e->args()[i - 2]) == x) continue; // written over the range it was read from
             if (!c.method && !c.ctor && x.second == 'b') return report(e->args()[i]->loc, "nothing checks that the container this iterator starts in is long enough: use std::back_inserter, or a loop");
         }
     }
@@ -392,7 +417,12 @@ struct CxxRules {
             case ExprKind::Call:
                 if (e->fn) call(e);
                 break;
+            case ExprKind::Var:
+                if (e->var->global && ty.built_in_var(e->var) && cxx_one_of(interner().name(e->var->name), {"cout", "cerr", "clog", "wcout", "wcerr", "wclog"}))
+                    report(e->loc, "every thread shares this stream's formatting state unlocked: use std::println");
+                break;
             case ExprKind::Assign:
+                stored_callable(e);
                 if (interner().name(fn->name) == "main" && e->a->kind == ExprKind::Deref && e->a->ty->kind == TypeKind::Ptr)
                     report(e->loc, "argv's strings are raw memory that is read for the whole program: read argv[i] into a std::string and change that");
                 break;
