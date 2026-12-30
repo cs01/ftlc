@@ -7277,6 +7277,8 @@ Stmt* Parser::function_block(u32 fn_depth) {
         if (diag_error_events() != diag_errs) fn_->body_errors = true;
         if (strict_safe) strict_index_unsafe(fn_, b), strict_check_function(fn_, b);
         if (strict_cxx && !fn_->is_ctor) strict_cxx_function(fn_, b);
+        if ((flow_dump || !analyzers_.empty()) && !fn_->is_ctor) [[unlikely]]
+            flow_function(fn_, b);
         finish_function_warnings(fn_, b, diag_body_start, diag_errs);
     }
     bool nrvo = nrvo_var_ && nrvo_ok_;

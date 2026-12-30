@@ -127,6 +127,17 @@ void add_uses(Vec<const Plugin*>& used) {
     used = std::move(out);
 }
 
+bool switch_on(StringView flag) {
+    bool any = false;
+    for (const Plugin* p : all())
+        for (const char* f : p->flags)
+            if (f && flag == f) {
+                any = true;
+                if (!contains(switched_on, p)) switched_on.push_back(p);
+            }
+    return any;
+}
+
 const Plugin* find_literal(StringView tag) {
     check_registry();
     for (const Plugin* p : all())

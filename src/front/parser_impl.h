@@ -606,6 +606,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         if (!lx.plugins_used.empty() || sym_derive_mark_) sym_support_mark_ = interner().intern("__ftl_support");
         if (Plugin::whole_program)
             for (const Plugin::Plugin* pl : lx.plugins_used) view_on_ |= pl->collect || pl->check || pl->emit;
+        for (const Plugin::Plugin* pl : lx.plugins_used)
+            if (pl->analyze) analyzers_.push_back(pl);
         usize coro_room = 0;
         if (cxx) {
             u32 sym_aw = interner().intern("co_await"), sym_y = interner().intern("co_yield"),
@@ -2172,6 +2174,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_ban_function(Func* f, Stmt* body);
     void strict_null_function(Func* f, Stmt* body);
     struct StrictNull;
+    // The body as a control-flow graph (flow_graph.cpp), built only for --flow-dump and plugins that analyze.
+    void flow_function(Func* f, Stmt* body);
+    struct FlowBuilder;
+    friend class Plugin::Annotations;
+    Vec<const Plugin::Plugin*> analyzers_;
     void strict_null_end();
     void strict_null_list(const Expr* written, const Expr* checked);
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);

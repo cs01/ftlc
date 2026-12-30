@@ -921,6 +921,8 @@ Options parse_args(int argc, char** argv) {
             flag = on != no;
             return true;
         };
+        // The driver may know the flag too ('--strict'), so this does not end the search.
+        const bool plugin_flag = Ftl::Plugin::switch_on(a);
         if (a == "-Os" || a == "-Oz") o.opt_level = 2, level_given = true;
         else if (a == "-O" || a == "-Ofast" || a == "-Og") o.opt_level = 3, level_given = true;
         else if (a.size() > 2 && a[0] == '-' && a[1] == 'O' && a.find_first_not_of("0123456789", 2) == String::npos)
@@ -945,6 +947,7 @@ Options parse_args(int argc, char** argv) {
             if (!o.strict) Ftl::diag_set_error_limit(0);
             o.strict = true, o.strict_dump |= a == "--strict-dump";
         }
+        else if (a == "--flow-dump") Ftl::flow_dump = true;
         else if (a == "-fapinotes") Ftl::strict_apinotes = true;
         else if (a.starts_with("--strict-bounds=")) {
             const String mode = a.substr(16);
@@ -1278,6 +1281,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-nostdlib" || a == "-nostdlib++" || a == "-nodefaultlibs" || a == "-nostartfiles")
             option_error("'%s': FTLC does not support it: every program gets FTLC's own C and C++ runtime",
                        a.c_str());
+        else if (plugin_flag) continue;
         else if (a[0] == '-' && a.size() > 1) {
             static constexpr StringView known[] = {"--help", "--version", "--fix", "--fix-dry-run", "--time",
                 "--diff-opt", "--cache", "--color", "--diagnostics-format", "--facts", "--emit-ir", "--plugins",
@@ -3367,6 +3371,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!front_units)
         for (const String& d : opt.include_dirs)
             if (!contains(load_dirs, d)) load_dirs.push_back(d);
+    for (const Plugin::Plugin* pl : Plugin::switched_on)
+        if (!contains(lx.plugins_used, pl)) lx.plugins_used.push_back(pl);
     Vec<const Plugin::Plugin*> emitters;
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
@@ -3758,7 +3764,7 @@ StringView uncached_variable() {
 bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache::Config& cfg, Ftl::Hash128& key,
                Ftl::Hash128& pack) {
     if (opt.emit_ir || opt.syntax_only || opt.preprocess || opt.assembly || opt.time_phases
-        || opt.time_json || opt.plugin_trace || !opt.facts.empty()
+        || opt.time_json || opt.plugin_trace || Ftl::flow_dump || !opt.facts.empty()
         || opt.pgo != Options::Pgo::None || !opt.pgo_train.empty()
         || opt.fix != Ftl::FixMode::Off)
         return false;

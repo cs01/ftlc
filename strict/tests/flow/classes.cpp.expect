@@ -1,0 +1,1278 @@
+function local
+b0:
+  %0 decl t  ; line 15
+  %1 place t
+  %2 addr %1
+  %3 int 1
+  %4 call T::T %2 %3
+  %5 place t
+  %6 addr %5
+  %7 call T::get %6
+  %8 ~place tmp0
+  %9 store %8 %7
+  %10 place t
+  %11 addr %10
+  %12 ~call T::~T %11
+  %13 ~place tmp0
+  %14 ~load %13
+  %15 end scope tmp0 t
+  %16 return %14
+b1: (unreachable)
+  %17 place t  ; line 15
+  %18 addr %17
+  %19 ~call T::~T %18
+  %20 end scope tmp0 t
+  %21 ~return
+function two_locals
+b0:
+  %0 decl a  ; line 16
+  %1 place a
+  %2 addr %1
+  %3 int 1
+  %4 call T::T %2 %3
+  %5 place c
+  %6 load %5
+  if %6
+  true -> b1
+  false -> b2
+b1: from b0
+  %7 decl b  ; line 16
+  %8 place b
+  %9 addr %8
+  %10 int 2
+  %11 call T::T %9 %10
+  %12 place b
+  %13 addr %12
+  %14 call T::get %13
+  %15 call f %14
+  %16 place b
+  %17 addr %16
+  %18 ~call T::~T %17
+  %19 end scope b
+  -> b2
+b2: from b0, b1
+  %20 place a  ; line 16
+  %21 addr %20
+  %22 call T::get %21
+  %23 ~place tmp0
+  %24 store %23 %22
+  %25 place a
+  %26 addr %25
+  %27 ~call T::~T %26
+  %28 ~place tmp0
+  %29 ~load %28
+  %30 end scope tmp0 a
+  %31 end scope c
+  %32 return %29
+b3: (unreachable)
+  %33 place a  ; line 16
+  %34 addr %33
+  %35 ~call T::~T %34
+  %36 end scope tmp0 a
+  %37 end scope c
+  %38 ~return
+function leaves_loop
+b0: from b4, b5 (loop)
+  %0 place n  ; line 17
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b6
+b1: from b0
+  %2 decl t  ; line 17
+  %3 place t
+  %4 addr %3
+  %5 place n
+  %6 load %5
+  %7 call T::T %4 %6
+  %8 place t
+  %9 place %8.v
+  %10 load %9
+  if %10
+  true -> b2
+  false -> b3
+b2: from b1
+  %11 place t  ; line 17
+  %12 addr %11
+  %13 ~call T::~T %12
+  %14 end scope t
+  -> b6
+b3: from b1
+  %15 place n  ; line 17
+  %16 load %15
+  %17 int 2
+  %18 eq %16 %17
+  if %18
+  true -> b4
+  false -> b5
+b4: from b3
+  %19 place t  ; line 17
+  %20 addr %19
+  %21 ~call T::~T %20
+  %22 end scope t
+  -> b0
+b5: from b3
+  %23 place n  ; line 17
+  %24 decrement %23
+  %25 place t
+  %26 addr %25
+  %27 ~call T::~T %26
+  %28 end scope t
+  -> b0
+b6: from b0, b2
+  %29 place n  ; line 17
+  %30 load %29
+  %31 end scope n
+  %32 return %30
+function temporary
+b0:
+  %0 ~place tmp0  ; line 18
+  %1 addr %0
+  %2 int 1
+  %3 call T::T %1 %2
+  %4 ~place tmp0
+  %5 addr %4
+  %6 call T::get %5
+  %7 ~place tmp1
+  %8 store %7 %6
+  %9 ~place tmp0
+  %10 addr %9
+  %11 ~call T::~T %10
+  %12 end temporaries tmp0
+  %13 ~place tmp1
+  %14 ~load %13
+  %15 end scope tmp1
+  %16 return %14
+function temporary_in_condition
+b0:
+  %0 ~place tmp0  ; line 19
+  %1 addr %0
+  %2 place c
+  %3 load %2
+  %4 call make %1 %3
+  %5 ~place tmp0
+  %6 addr %5
+  %7 call T::get %6
+  if %7
+  true -> b1
+  false -> b3
+b1: from b0
+  %8 place c  ; line 19
+  %9 load %8
+  if %9
+  true -> b2
+  false -> b3
+b2: from b1
+  %10 choose %12 = 1  ; line 19
+  -> b4
+b3: from b0, b1
+  %11 choose %12 = 0  ; line 19
+  -> b4
+b4: from b2, b3
+  %12 merge  ; line 19
+  %13 ~place tmp1
+  %14 store %13 %12
+  %15 ~place tmp0
+  %16 addr %15
+  %17 ~call T::~T %16
+  %18 ~place tmp1
+  %19 ~load %18
+  if %19
+  true -> b5
+  false -> b6
+b5: from b4
+  %20 end temporaries tmp1 tmp0
+  %21 int 1  ; line 19
+  %22 end scope c
+  %23 return %21
+b6: from b4
+  %24 end temporaries tmp1 tmp0
+  %25 int 2  ; line 19
+  %26 end scope c
+  %27 return %25
+function extended
+b0:
+  %0 decl r  ; line 21
+  %1 ~place tmp0
+  %2 addr %1
+  %3 int 1
+  %4 call make %2 %3
+  %5 ~place tmp0
+  %6 addr %5
+  %7 place r
+  %8 store %7 %6
+  %9 int 0
+  %10 call f %9
+  %11 place r
+  %12 load %11
+  %13 call T::get %12
+  %14 ~place tmp1
+  %15 store %14 %13
+  %16 ~place tmp0
+  %17 addr %16
+  %18 ~call T::~T %17
+  %19 ~place tmp1
+  %20 ~load %19
+  %21 end scope tmp1 tmp0 r
+  %22 return %20
+b1: (unreachable)
+  %23 ~place tmp0  ; line 21
+  %24 addr %23
+  %25 ~call T::~T %24
+  %26 end scope tmp1 tmp0 r
+  %27 ~return
+function not_extended
+b0:
+  %0 decl r  ; line 22
+  %1 ~place tmp0
+  %2 addr %1
+  %3 int 1
+  %4 call make %2 %3
+  %5 ~place tmp0
+  %6 addr %5
+  %7 call same %6
+  %8 place r
+  %9 store %8 %7
+  %10 ~place tmp0
+  %11 addr %10
+  %12 ~call T::~T %11
+  %13 end temporaries tmp0
+  %14 int 0
+  %15 call f %14
+  %16 place r
+  %17 load %16
+  %18 place %17->
+  %19 place %18.v
+  %20 load %19
+  %21 end scope r
+  %22 return %20
+function extended_number
+b0:
+  %0 decl r  ; line 23
+  %1 int 5
+  %2 ~place tmp0
+  %3 store %2 %1
+  %4 ~place tmp0
+  %5 addr %4
+  %6 place r
+  %7 store %6 %5
+  %8 place r
+  %9 load %8
+  %10 place %9->
+  %11 load %10
+  %12 call f %11
+  %13 end scope tmp0 r
+  %14 return %12
+function assigned
+b0:
+  %0 ~place tmp0  ; line 25
+  %1 addr %0
+  %2 place n
+  %3 load %2
+  %4 call make %1 %3
+  %5 ~place tmp0
+  %6 addr %5
+  %7 place p
+  %8 load %7
+  %9 int 1
+  %10 call f %9
+  %11 ~cast long %10
+  %12 ~int 4
+  %13 mul %11 %12
+  %14 add %8 %13
+  %15 call T::operator= %14 %6
+  %16 place %15->
+  %17 load %16
+  %18 ~place tmp0
+  %19 addr %18
+  %20 ~call T::~T %19
+  %21 end temporaries tmp0
+  %22 end scope n p
+  %23 ~return
+function declared_in_if
+b0:
+  %0 decl k  ; line 26
+  %1 place n
+  %2 load %1
+  %3 call f %2
+  %4 place k
+  %5 store %4 %3
+  %6 place k
+  %7 load %6
+  if %7
+  true -> b1
+  false -> b2
+b1: from b0
+  %8 place k  ; line 26
+  %9 load %8
+  %10 end scope k
+  %11 end scope n
+  %12 return %9
+b2: from b0
+  %13 place k  ; line 26
+  %14 load %13
+  %15 neg %14
+  %16 end scope k
+  %17 end scope n
+  %18 return %15
+function declared_in_while
+b0: from b5 (loop)
+  %0 decl k  ; line 27
+  %1 place n
+  %2 load %1
+  %3 call f %2
+  %4 place k
+  %5 store %4 %3
+  %6 place k
+  %7 load %6
+  %8 lognot %7
+  if %8
+  true -> b1
+  false -> b2
+b1: from b0
+  %9 end scope k
+  -> b4
+b2: from b0
+  %10 place k  ; line 27
+  %11 load %10
+  %12 int 2
+  %13 eq %11 %12
+  if %13
+  true -> b3
+  false -> b5
+b3: from b2
+  %14 end scope k
+  -> b4
+b4: from b1, b3
+  %15 place n  ; line 27
+  %16 load %15
+  %17 end scope n
+  %18 return %16
+b5: from b2
+  %19 place k  ; line 27
+  %20 load %19
+  %21 place n
+  %22 store %21 %20
+  %23 end scope k
+  -> b0
+function range_for
+b0:
+  %0 decl a  ; line 28
+  %1 int 1
+  %2 int 2
+  %3 int 3
+  %4 init %0 %1 %2 %3
+  %5 decl s
+  %6 int 0
+  %7 place s
+  %8 store %7 %6
+  %9 place a
+  %10 ~addr %9
+  %11 ~place tmp0
+  %12 store %11 %10
+  %13 ~int 3
+  %14 ~place tmp1
+  %15 store %14 %13
+  %16 ~int 0
+  %17 ~place tmp2
+  %18 store %17 %16
+  -> b1
+b1: from b0, b2 (loop)
+  %19 ~place tmp2  ; line 28
+  %20 ~load %19
+  %21 ~place tmp1
+  %22 ~load %21
+  %23 lt %20 %22
+  if %23
+  true -> b2
+  false -> b3
+b2: from b1
+  %24 decl x  ; line 28
+  %25 ~place tmp0
+  %26 ~load %25
+  %27 ~place tmp2
+  %28 ~load %27
+  %29 ~int 4
+  %30 mul %28 %29
+  %31 add %26 %30
+  %32 place %31->
+  %33 load %32
+  %34 place x
+  %35 store %34 %33
+  %36 place s
+  %37 load %36
+  %38 place x
+  %39 load %38
+  %40 add %37 %39
+  %41 place s
+  %42 store %41 %40
+  %43 end scope x
+  %44 ~place tmp2
+  %45 increment %44
+  -> b1
+b3: from b1
+  %46 end scope tmp2 tmp1 tmp0
+  %47 place s  ; line 28
+  %48 load %47
+  %49 end scope s a
+  %50 return %48
+function caught
+b0:
+  %0 call __ftl_cap_level  ; line 29
+  -> b1
+  throws -> b8
+b1: from b0
+  %1 ~place tmp0  ; line 29
+  %2 store %1 %0
+  %3 place __ftl_exc_obj
+  %4 load %3
+  %5 ~place tmp1
+  %6 store %5 %4
+  %7 place __ftl_exc_type
+  %8 load %7
+  %9 ~place tmp2
+  %10 store %9 %8
+  %11 place __ftl_exc_active
+  %12 load %11
+  %13 ~place tmp3
+  %14 store %13 %12
+  %15 decl t
+  %16 place t
+  %17 addr %16
+  %18 place n
+  %19 load %18
+  %20 call T::T %17 %19
+  -> b2
+  throws -> b7
+b2: from b1
+  %21 place t  ; line 29
+  %22 addr %21
+  %23 call T::get %22
+  -> b3
+  throws -> b6
+b3: from b2
+  %24 call f %23  ; line 29
+  -> b4
+  throws -> b5
+b4: from b3
+  %25 place t  ; line 29
+  %26 addr %25
+  %27 ~call T::~T %26
+  %28 end scope t
+  %29 end scope tmp3 tmp2 tmp1 tmp0
+  %30 int 0
+  %31 end scope n
+  %32 return %30
+b5: from b3
+  %33 place t  ; line 29
+  %34 addr %33
+  %35 ~call T::~T %34
+  %36 end scope t
+  %37 end scope tmp3 tmp2 tmp1 tmp0
+  -> b8
+b6: from b2
+  %38 place t  ; line 29
+  %39 addr %38
+  %40 ~call T::~T %39
+  %41 end scope t
+  %42 end scope tmp3 tmp2 tmp1 tmp0
+  -> b8
+b7: from b1
+  %43 end scope t
+  %44 end scope tmp3 tmp2 tmp1 tmp0
+  -> b8
+b8: from b0, b5, b6, b7
+  %45 place __ftl_exc_type  ; line 29
+  %46 load %45
+  %47 int 1
+  %48 call __ftl_exc_isa %46 %47
+  %49 ~int 0
+  %50 ne %48 %49
+  if %50
+  true -> b9
+  false -> b10
+b9: from b8
+  %51 decl e  ; line 29
+  %52 place __ftl_exc_obj
+  %53 load %52
+  %54 ~cast int* %53
+  %55 place %54->
+  %56 load %55
+  %57 place e
+  %58 store %57 %56
+  %59 place __ftl_exc_obj
+  %60 load %59
+  %61 ~cast long %60
+  %62 ~place tmp4
+  %63 ~addr %62
+  %64 ~int 0
+  %65 add %63 %64
+  %66 place %65->
+  %67 store %66 %61
+  %68 place __ftl_exc_type
+  %69 load %68
+  %70 ~cast long %69
+  %71 ~place tmp4
+  %72 ~addr %71
+  %73 ~int 8
+  %74 add %72 %73
+  %75 place %74->
+  %76 store %75 %70
+  %77 ~place tmp1
+  %78 ~load %77
+  %79 ~cast long %78
+  %80 ~place tmp4
+  %81 ~addr %80
+  %82 ~int 16
+  %83 add %81 %82
+  %84 place %83->
+  %85 store %84 %79
+  %86 ~place tmp2
+  %87 ~load %86
+  %88 ~cast long %87
+  %89 ~place tmp4
+  %90 ~addr %89
+  %91 ~int 24
+  %92 add %90 %91
+  %93 place %92->
+  %94 store %93 %88
+  %95 ~place tmp3
+  %96 ~load %95
+  %97 ~cast long %96
+  %98 ~place tmp4
+  %99 ~addr %98
+  %100 ~int 32
+  %101 add %99 %100
+  %102 place %101->
+  %103 store %102 %97
+  %104 place __ftl_exc_hobj
+  %105 load %104
+  %106 ~cast long %105
+  %107 ~place tmp4
+  %108 ~addr %107
+  %109 ~int 40
+  %110 add %108 %109
+  %111 place %110->
+  %112 store %111 %106
+  %113 place __ftl_exc_htype
+  %114 load %113
+  %115 ~cast long %114
+  %116 ~place tmp4
+  %117 ~addr %116
+  %118 ~int 48
+  %119 add %117 %118
+  %120 place %119->
+  %121 store %120 %115
+  %122 place __ftl_exc_obj
+  %123 load %122
+  %124 place __ftl_exc_hobj
+  %125 store %124 %123
+  %126 place __ftl_exc_type
+  %127 load %126
+  %128 place __ftl_exc_htype
+  %129 store %128 %127
+  %130 ~place tmp0
+  %131 ~load %130
+  %132 call __ftl_cap_unwind %131
+  %133 place e
+  %134 load %133
+  %135 ~place tmp5
+  %136 store %135 %134
+  %137 ~place tmp4
+  %138 addr %137
+  %139 ~cast long* %138
+  %140 call __ftl_exc_end %139
+  %141 ~place tmp5
+  %142 ~load %141
+  %143 end scope tmp5
+  %144 end scope tmp4 e
+  %145 end scope n
+  %146 return %142
+b10: from b8
+  %147 place __ftl_exc_obj  ; line 29
+  %148 load %147
+  %149 ~cast long %148
+  %150 ~place tmp6
+  %151 ~addr %150
+  %152 ~int 0
+  %153 add %151 %152
+  %154 place %153->
+  %155 store %154 %149
+  %156 place __ftl_exc_type
+  %157 load %156
+  %158 ~cast long %157
+  %159 ~place tmp6
+  %160 ~addr %159
+  %161 ~int 8
+  %162 add %160 %161
+  %163 place %162->
+  %164 store %163 %158
+  %165 ~place tmp1
+  %166 ~load %165
+  %167 ~cast long %166
+  %168 ~place tmp6
+  %169 ~addr %168
+  %170 ~int 16
+  %171 add %169 %170
+  %172 place %171->
+  %173 store %172 %167
+  %174 ~place tmp2
+  %175 ~load %174
+  %176 ~cast long %175
+  %177 ~place tmp6
+  %178 ~addr %177
+  %179 ~int 24
+  %180 add %178 %179
+  %181 place %180->
+  %182 store %181 %176
+  %183 ~place tmp3
+  %184 ~load %183
+  %185 ~cast long %184
+  %186 ~place tmp6
+  %187 ~addr %186
+  %188 ~int 32
+  %189 add %187 %188
+  %190 place %189->
+  %191 store %190 %185
+  %192 place __ftl_exc_hobj
+  %193 load %192
+  %194 ~cast long %193
+  %195 ~place tmp6
+  %196 ~addr %195
+  %197 ~int 40
+  %198 add %196 %197
+  %199 place %198->
+  %200 store %199 %194
+  %201 place __ftl_exc_htype
+  %202 load %201
+  %203 ~cast long %202
+  %204 ~place tmp6
+  %205 ~addr %204
+  %206 ~int 48
+  %207 add %205 %206
+  %208 place %207->
+  %209 store %208 %203
+  %210 place __ftl_exc_obj
+  %211 load %210
+  %212 place __ftl_exc_hobj
+  %213 store %212 %211
+  %214 place __ftl_exc_type
+  %215 load %214
+  %216 place __ftl_exc_htype
+  %217 store %216 %215
+  %218 ~place tmp0
+  %219 ~load %218
+  %220 call __ftl_cap_unwind %219
+  %221 int -1
+  %222 ~place tmp7
+  %223 store %222 %221
+  %224 ~place tmp6
+  %225 addr %224
+  %226 ~cast long* %225
+  %227 call __ftl_exc_end %226
+  %228 ~place tmp7
+  %229 ~load %228
+  %230 end scope tmp7
+  %231 end scope tmp6
+  %232 end scope n
+  %233 return %229
+b11: (unreachable)
+  %234 end scope tmp5
+  %235 ~place tmp4  ; line 29
+  %236 addr %235
+  %237 ~cast long* %236
+  %238 call __ftl_exc_end %237
+  %239 end scope tmp4 e
+  -> b4
+b12: (unreachable)
+  %240 end scope tmp7
+  %241 ~place tmp6  ; line 29
+  %242 addr %241
+  %243 ~cast long* %242
+  %244 call __ftl_exc_end %243
+  %245 end scope tmp6
+  -> b4
+function thrown
+b0:
+  %0 place n  ; line 30
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 ~int 20
+  %3 call __ftl_alloc_exc %2  ; line 30
+  %4 ~cast long %3
+  %5 ~int 16
+  %6 add %4 %5
+  %7 ~cast int* %6
+  %8 ~place tmp0
+  %9 store %8 %7
+  %10 int 1
+  %11 ~place tmp0
+  %12 ~load %11
+  %13 place %12->
+  %14 store %13 %10
+  %15 ~place tmp0
+  %16 ~load %15
+  %17 ~cast void* %16
+  %18 place __ftl_exc_obj
+  %19 store %18 %17
+  %20 int 1
+  %21 place __ftl_exc_type
+  %22 store %21 %20
+  %23 int 1
+  %24 place __ftl_exc_active
+  %25 store %24 %23
+  %26 call __ftl_throw_point
+  %27 end scope n
+b2: from b0
+  %28 place n  ; line 30
+  %29 load %28
+  %30 end scope n
+  %31 return %29
+function thrown_and_caught
+b0:
+  %0 call __ftl_cap_level  ; line 31
+  -> b1
+  throws -> b7
+b1: from b0
+  %1 ~place tmp0  ; line 31
+  %2 store %1 %0
+  %3 place __ftl_exc_obj
+  %4 load %3
+  %5 ~place tmp1
+  %6 store %5 %4
+  %7 place __ftl_exc_type
+  %8 load %7
+  %9 ~place tmp2
+  %10 store %9 %8
+  %11 place __ftl_exc_active
+  %12 load %11
+  %13 ~place tmp3
+  %14 store %13 %12
+  %15 place n
+  %16 load %15
+  if %16
+  true -> b2
+  false -> b6
+b2: from b1
+  %17 ~int 20
+  %18 call __ftl_alloc_exc %17  ; line 31
+  -> b3
+  throws -> b5
+b3: from b2
+  %19 ~cast long %18  ; line 31
+  %20 ~int 16
+  %21 add %19 %20
+  %22 ~cast int* %21
+  %23 ~place tmp4
+  %24 store %23 %22
+  %25 int 1
+  %26 ~place tmp4
+  %27 ~load %26
+  %28 place %27->
+  %29 store %28 %25
+  %30 ~place tmp4
+  %31 ~load %30
+  %32 ~cast void* %31
+  %33 place __ftl_exc_obj
+  %34 store %33 %32
+  %35 int 1
+  %36 place __ftl_exc_type
+  %37 store %36 %35
+  %38 int 1
+  %39 place __ftl_exc_active
+  %40 store %39 %38
+  %41 call __ftl_throw_point
+  throws -> b4
+b4: from b3
+  %42 end scope tmp3 tmp2 tmp1 tmp0
+  -> b7
+b5: from b2
+  %43 end scope tmp3 tmp2 tmp1 tmp0
+  -> b7
+b6: from b1
+  %44 end scope tmp3 tmp2 tmp1 tmp0
+  %45 place n  ; line 31
+  %46 load %45
+  %47 end scope n
+  %48 return %46
+b7: from b0, b4, b5
+  %49 place __ftl_exc_type  ; line 31
+  %50 load %49
+  %51 int 1
+  %52 call __ftl_exc_isa %50 %51
+  %53 ~int 0
+  %54 ne %52 %53
+  if %54
+  true -> b8
+  false -> b9
+b8: from b7
+  %55 decl e  ; line 31
+  %56 place __ftl_exc_obj
+  %57 load %56
+  %58 ~cast int* %57
+  %59 place %58->
+  %60 load %59
+  %61 place e
+  %62 store %61 %60
+  %63 place __ftl_exc_obj
+  %64 load %63
+  %65 ~cast long %64
+  %66 ~place tmp5
+  %67 ~addr %66
+  %68 ~int 0
+  %69 add %67 %68
+  %70 place %69->
+  %71 store %70 %65
+  %72 place __ftl_exc_type
+  %73 load %72
+  %74 ~cast long %73
+  %75 ~place tmp5
+  %76 ~addr %75
+  %77 ~int 8
+  %78 add %76 %77
+  %79 place %78->
+  %80 store %79 %74
+  %81 ~place tmp1
+  %82 ~load %81
+  %83 ~cast long %82
+  %84 ~place tmp5
+  %85 ~addr %84
+  %86 ~int 16
+  %87 add %85 %86
+  %88 place %87->
+  %89 store %88 %83
+  %90 ~place tmp2
+  %91 ~load %90
+  %92 ~cast long %91
+  %93 ~place tmp5
+  %94 ~addr %93
+  %95 ~int 24
+  %96 add %94 %95
+  %97 place %96->
+  %98 store %97 %92
+  %99 ~place tmp3
+  %100 ~load %99
+  %101 ~cast long %100
+  %102 ~place tmp5
+  %103 ~addr %102
+  %104 ~int 32
+  %105 add %103 %104
+  %106 place %105->
+  %107 store %106 %101
+  %108 place __ftl_exc_hobj
+  %109 load %108
+  %110 ~cast long %109
+  %111 ~place tmp5
+  %112 ~addr %111
+  %113 ~int 40
+  %114 add %112 %113
+  %115 place %114->
+  %116 store %115 %110
+  %117 place __ftl_exc_htype
+  %118 load %117
+  %119 ~cast long %118
+  %120 ~place tmp5
+  %121 ~addr %120
+  %122 ~int 48
+  %123 add %121 %122
+  %124 place %123->
+  %125 store %124 %119
+  %126 place __ftl_exc_obj
+  %127 load %126
+  %128 place __ftl_exc_hobj
+  %129 store %128 %127
+  %130 place __ftl_exc_type
+  %131 load %130
+  %132 place __ftl_exc_htype
+  %133 store %132 %131
+  %134 ~place tmp0
+  %135 ~load %134
+  %136 call __ftl_cap_unwind %135
+  %137 place e
+  %138 load %137
+  %139 ~place tmp6
+  %140 store %139 %138
+  %141 ~place tmp5
+  %142 addr %141
+  %143 ~cast long* %142
+  %144 call __ftl_exc_end %143
+  %145 ~place tmp6
+  %146 ~load %145
+  %147 end scope tmp6
+  %148 end scope tmp5 e
+  %149 end scope n
+  %150 return %146
+b9: from b7
+  %151 end scope n
+b10: (unreachable)
+  %152 end scope tmp6
+  %153 ~place tmp5  ; line 31
+  %154 addr %153
+  %155 ~cast long* %154
+  %156 call __ftl_exc_end %155
+  %157 end scope tmp5 e
+  -> b6
+function __lambda0::operator()
+b0:
+  %0 place __closure  ; line 33
+  %1 load %0
+  %2 place %1->
+  %3 place %2.n
+  %4 load %3
+  %5 place %4->
+  %6 load %5
+  %7 place k
+  %8 load %7
+  %9 add %6 %8
+  %10 end scope k
+  %11 return %9
+function captured
+b0:
+  %0 decl g  ; line 33
+  %1 place n
+  %2 addr %1
+  %3 ~place tmp0
+  %4 place %3.n
+  %5 store %4 %2
+  %6 ~place tmp0
+  %7 ~load %6
+  %8 end temporaries tmp0
+  %9 place g
+  %10 addr %9
+  %11 int 2
+  %12 call __lambda0::operator() %10 %11
+  %13 end scope g
+  %14 end scope n
+  %15 return %12
+function cleans_up_and_throws
+b0:
+  %0 decl t  ; line 34
+  %1 place t
+  %2 addr %1
+  %3 place n
+  %4 load %3
+  %5 call T::T %2 %4
+  %6 place n
+  %7 load %6
+  if %7
+  true -> b1
+  false -> b2
+b1: from b0
+  %8 ~int 20
+  %9 call __ftl_alloc_exc %8  ; line 34
+  %10 ~cast long %9
+  %11 ~int 16
+  %12 add %10 %11
+  %13 ~cast int* %12
+  %14 ~place tmp0
+  %15 store %14 %13
+  %16 int 1
+  %17 ~place tmp0
+  %18 ~load %17
+  %19 place %18->
+  %20 store %19 %16
+  %21 ~place tmp0
+  %22 ~load %21
+  %23 ~cast void* %22
+  %24 place __ftl_exc_obj
+  %25 store %24 %23
+  %26 int 1
+  %27 place __ftl_exc_type
+  %28 store %27 %26
+  %29 int 1
+  %30 place __ftl_exc_active
+  %31 store %30 %29
+  %32 call __ftl_throw_point
+  %33 place t
+  %34 addr %33
+  %35 ~call T::~T %34
+  %36 end scope t
+  %37 end scope n
+b2: from b0
+  %38 place n  ; line 34
+  %39 load %38
+  %40 ~place tmp1
+  %41 store %40 %39
+  %42 place t
+  %43 addr %42
+  %44 ~call T::~T %43
+  %45 ~place tmp1
+  %46 ~load %45
+  %47 end scope tmp1 t
+  %48 end scope n
+  %49 return %46
+b3: (unreachable)
+  %50 place t  ; line 34
+  %51 addr %50
+  %52 ~call T::~T %51
+  %53 end scope tmp1 t
+  %54 end scope n
+  %55 ~return
+function rethrown
+b0:
+  %0 call __ftl_cap_level  ; line 35
+  -> b1
+  throws -> b4
+b1: from b0
+  %1 ~place tmp0  ; line 35
+  %2 store %1 %0
+  %3 place __ftl_exc_obj
+  %4 load %3
+  %5 ~place tmp1
+  %6 store %5 %4
+  %7 place __ftl_exc_type
+  %8 load %7
+  %9 ~place tmp2
+  %10 store %9 %8
+  %11 place __ftl_exc_active
+  %12 load %11
+  %13 ~place tmp3
+  %14 store %13 %12
+  %15 place n
+  %16 load %15
+  %17 call f %16
+  -> b2
+  throws -> b3
+b2: from b1
+  %18 end scope tmp3 tmp2 tmp1 tmp0
+  %19 place n  ; line 35
+  %20 load %19
+  %21 end scope n
+  %22 return %20
+b3: from b1
+  %23 end scope tmp3 tmp2 tmp1 tmp0
+  -> b4
+b4: from b0, b3
+  %24 place __ftl_exc_type  ; line 35
+  %25 load %24
+  %26 int 1
+  %27 call __ftl_exc_isa %25 %26
+  %28 ~int 0
+  %29 ne %27 %28
+  if %29
+  true -> b5
+  false -> b11
+b5: from b4
+  %30 place __ftl_exc_obj  ; line 35
+  %31 load %30
+  %32 ~cast long %31
+  %33 ~place tmp4
+  %34 ~addr %33
+  %35 ~int 0
+  %36 add %34 %35
+  %37 place %36->
+  %38 store %37 %32
+  %39 place __ftl_exc_type
+  %40 load %39
+  %41 ~cast long %40
+  %42 ~place tmp4
+  %43 ~addr %42
+  %44 ~int 8
+  %45 add %43 %44
+  %46 place %45->
+  %47 store %46 %41
+  %48 ~place tmp1
+  %49 ~load %48
+  %50 ~cast long %49
+  %51 ~place tmp4
+  %52 ~addr %51
+  %53 ~int 16
+  %54 add %52 %53
+  %55 place %54->
+  %56 store %55 %50
+  %57 ~place tmp2
+  %58 ~load %57
+  %59 ~cast long %58
+  %60 ~place tmp4
+  %61 ~addr %60
+  %62 ~int 24
+  %63 add %61 %62
+  %64 place %63->
+  %65 store %64 %59
+  %66 ~place tmp3
+  %67 ~load %66
+  %68 ~cast long %67
+  %69 ~place tmp4
+  %70 ~addr %69
+  %71 ~int 32
+  %72 add %70 %71
+  %73 place %72->
+  %74 store %73 %68
+  %75 place __ftl_exc_hobj
+  %76 load %75
+  %77 ~cast long %76
+  %78 ~place tmp4
+  %79 ~addr %78
+  %80 ~int 40
+  %81 add %79 %80
+  %82 place %81->
+  %83 store %82 %77
+  %84 place __ftl_exc_htype
+  %85 load %84
+  %86 ~cast long %85
+  %87 ~place tmp4
+  %88 ~addr %87
+  %89 ~int 48
+  %90 add %88 %89
+  %91 place %90->
+  %92 store %91 %86
+  %93 place __ftl_exc_obj
+  %94 load %93
+  %95 place __ftl_exc_hobj
+  %96 store %95 %94
+  %97 place __ftl_exc_type
+  %98 load %97
+  %99 place __ftl_exc_htype
+  %100 store %99 %98
+  %101 ~place tmp0
+  %102 ~load %101
+  %103 call __ftl_cap_unwind %102
+  %104 place __ftl_exc_hobj
+  %105 load %104
+  %106 ~cast long %105
+  %107 ~int 0
+  %108 eq %106 %107
+  if %108
+  true -> b6
+  false -> b7
+b6: from b5
+  %109 ~int 0
+  %110 place __ftl_exc_obj  ; line 35
+  %111 store %110 %109
+  %112 int 1
+  %113 place __ftl_exc_active
+  %114 store %113 %112
+  %115 call __ftl_uncaught
+  -> b7
+b7: from b5, b6
+  %116 choose %117 = 0  ; line 35
+  %117 merge
+  %118 ~cast void %117
+  %119 place __ftl_exc_hobj
+  %120 load %119
+  %121 place __ftl_exc_obj
+  %122 store %121 %120
+  %123 place __ftl_exc_htype
+  %124 load %123
+  %125 place __ftl_exc_type
+  %126 store %125 %124
+  %127 place __ftl_exc_obj
+  %128 load %127
+  %129 ~cast long %128
+  %130 ~place tmp5
+  %131 store %130 %129
+  %132 ~place tmp5
+  %133 ~load %132
+  %134 ~int 0
+  %135 ne %133 %134
+  if %135
+  true -> b8
+  false -> b9
+b8: from b7
+  %136 int 0  ; line 35
+  %137 ~place tmp5
+  %138 ~load %137
+  %139 ~int 16
+  %140 sub %138 %139
+  %141 int 1
+  %142 builtin %136 %140 %141
+  %143 ~cast void %142
+  -> b10
+b9: from b7
+  %144 int 0  ; line 35
+  %145 ~cast void %144
+  -> b10
+b10: from b8, b9
+  %146 int 1  ; line 35
+  %147 place __ftl_exc_active
+  %148 store %147 %146
+  %149 call __ftl_throw_point
+  %150 ~place tmp4
+  %151 addr %150
+  %152 ~cast long* %151
+  %153 call __ftl_exc_end %152
+  %154 end scope tmp4
+  %155 end scope n
+b11: from b4
+  %156 end scope n
+b12: (unreachable)
+  %157 choose %117 = 1  ; line 35
+  -> b7
+b13: (unreachable)
+  %158 end temporaries tmp5
+  %159 ~place tmp4  ; line 35
+  %160 addr %159
+  %161 ~cast long* %160
+  %162 call __ftl_exc_end %161
+  %163 end scope tmp4
+  -> b2
+function uses_member
+b0:
+  %0 decl x  ; line 36
+  %1 place x
+  %2 addr %1
+  %3 int 1
+  %4 call Member::Member %2 %3
+  %5 place x
+  %6 place %5.0
+  %7 load %6
+  %8 ~place tmp0
+  %9 store %8 %7
+  %10 place x
+  %11 addr %10
+  %12 ~call Member::~Member %11
+  %13 ~place tmp0
+  %14 ~load %13
+  %15 end scope tmp0 x
+  %16 return %14
+b1: (unreachable)
+  %17 place x  ; line 36
+  %18 addr %17
+  %19 ~call Member::~Member %18
+  %20 end scope tmp0 x
+  %21 ~return
+function Member::Member
+b0:
+  %0 place this  ; line 32
+  %1 load %0
+  %2 place %1->
+  %3 place %2.0
+  %4 addr %3
+  %5 place n
+  %6 load %5
+  %7 call T::T %4 %6
+  %8 place this
+  %9 load %8
+  %10 place %9->
+  %11 place %10.0
+  %12 addr %11
+  %13 ~place tmp0
+  %14 store %13 %12
+  %15 end temporaries tmp0
+  %16 place this
+  %17 load %16
+  %18 place %17->
+  %19 place %18.m
+  %20 addr %19
+  %21 place n
+  %22 load %21
+  %23 int 1
+  %24 add %22 %23
+  %25 call T::T %20 %24
+  %26 place this
+  %27 load %26
+  %28 place %27->
+  %29 place %28.m
+  %30 addr %29
+  %31 ~place tmp1
+  %32 store %31 %30
+  %33 end temporaries tmp1
+  %34 place n
+  %35 load %34
+  %36 call f %35
+  %37 end scope n
+  %38 ~return
+exit 0

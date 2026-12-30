@@ -49,6 +49,7 @@
 #include "front/warnings.cpp"
 #include "front/lint.cpp"
 #include "front/lifetime.cpp"
+#include "front/flow_graph.cpp"
 #include "front/strict.cpp"
 #include "front/strict_ann.cpp"
 #include "front/strict_ban.cpp"

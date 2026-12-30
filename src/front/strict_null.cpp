@@ -95,12 +95,6 @@ const Expr* skip_casts(const Expr* e) {
 
 bool null_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); }
 
-bool never_returns(const Func* f) {
-    if (f->attrs & FnAttr::NoReturn) return true;
-    StringView n = interner().name(f->name);
-    return Libc::has(n, Libc::Ends) && (f->runtime || n.starts_with("__builtin_"));
-}
-
 }
 
 struct Parser::StrictNull {

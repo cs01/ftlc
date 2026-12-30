@@ -1,0 +1,466 @@
+function two_scopes
+b0:
+  %0 decl a  ; line 9
+  %1 int 1
+  %2 place a
+  %3 store %2 %1
+  %4 decl b
+  %5 int 2
+  %6 place b
+  %7 store %6 %5
+  %8 place b
+  %9 load %8
+  %10 call f %9
+  %11 end scope b
+  %12 decl c
+  %13 int 3
+  %14 place c
+  %15 store %14 %13
+  %16 place c
+  %17 load %16
+  %18 call f %17
+  %19 end scope c
+  %20 place a
+  %21 load %20
+  %22 end scope a
+  %23 return %21
+function early_return
+b0:
+  %0 decl a  ; line 10
+  %1 place n
+  %2 load %1
+  %3 place a
+  %4 store %3 %2
+  %5 decl b
+  %6 place a
+  %7 load %6
+  %8 place b
+  %9 store %8 %7
+  %10 place b
+  %11 load %10
+  if %11
+  true -> b1
+  false -> b2
+b1: from b0
+  %12 place b  ; line 10
+  %13 load %12
+  %14 end scope b
+  %15 end scope a
+  %16 end scope n
+  %17 return %13
+b2: from b0
+  %18 decl c  ; line 10
+  %19 place b
+  %20 load %19
+  %21 place c
+  %22 store %21 %20
+  %23 place c
+  %24 load %23
+  %25 call f %24
+  %26 end scope c b
+  %27 place a
+  %28 load %27
+  %29 end scope a
+  %30 end scope n
+  %31 return %28
+function side_effect_initializer
+b0:
+  %0 decl a  ; line 11
+  %1 place n
+  %2 increment %1
+  %3 place a
+  %4 store %3 %2
+  %5 decl b
+  %6 place a
+  %7 load %6
+  %8 call f %7
+  %9 place n
+  %10 load %9
+  %11 add %8 %10
+  %12 place b
+  %13 store %12 %11
+  %14 place b
+  %15 load %14
+  %16 end scope b a
+  %17 end scope n
+  %18 return %15
+function names_itself
+b0:
+  %0 decl p  ; line 12
+  %1 place p
+  %2 addr %1
+  %3 cast int* %2
+  %4 place p
+  %5 store %4 %3
+  %6 place p
+  %7 load %6
+  %8 ~cast unsigned long %7
+  %9 int 0
+  %10 ne %8 %9
+  %11 end scope p
+  %12 return %10
+function lists
+b0:
+  %0 decl s  ; line 13
+  %1 place n
+  %2 load %1
+  %3 int 1
+  %4 call f %3
+  %5 int 2
+  %6 int 3
+  %7 init %0 %2 %4 %5 %6
+  %8 decl a
+  %9 place n
+  %10 load %9
+  if %10
+  true -> b1
+  false -> b2
+b1: from b0
+  %11 int 1  ; line 13
+  %12 choose %15 = %11
+  -> b3
+b2: from b0
+  %13 int 2  ; line 13
+  %14 choose %15 = %13
+  -> b3
+b3: from b1, b2
+  %15 merge  ; line 13
+  %16 place n
+  %17 load %16
+  %18 init %8 %15 %17
+  %19 place s
+  %20 place %19.x
+  %21 load %20
+  %22 place a
+  %23 ~addr %22
+  %24 int 0
+  %25 add %23 %24
+  %26 place %25[]
+  %27 load %26
+  %28 add %21 %27
+  %29 end scope a s
+  %30 end scope n
+  %31 return %28
+function text
+b0:
+  %0 decl s  ; line 14
+  %1 place string
+  %2 init %0 %1
+  %3 place s
+  %4 ~addr %3
+  %5 int 0
+  %6 add %4 %5
+  %7 place %6[]
+  %8 load %7
+  %9 ~cast int %8
+  %10 end scope s
+  %11 return %9
+function variable_length
+b0:
+  %0 decl a  ; line 15
+  %1 place n
+  %2 load %1
+  %3 ~cast long %2
+  %4 ~place tmp0
+  %5 store %4 %3
+  %6 ~place tmp0
+  %7 ~load %6
+  %8 ~cast unsigned long %7
+  %9 ~int 4
+  %10 mul %8 %9
+  %11 ~cast long %10
+  %12 call __ftl_alloc %11
+  %13 ~cast int* %12
+  %14 place a
+  %15 store %14 %13
+  %16 end temporaries tmp0
+  %17 int 1
+  %18 place a
+  %19 load %18
+  %20 int 0
+  %21 add %19 %20
+  %22 place %21[]
+  %23 store %22 %17
+  %24 place a
+  %25 load %24
+  %26 int 0
+  %27 add %25 %26
+  %28 place %27[]
+  %29 load %28
+  %30 ~place tmp1
+  %31 store %30 %29
+  %32 place a
+  %33 load %32
+  %34 ~cast void* %33
+  %35 call free %34
+  %36 ~place tmp1
+  %37 ~load %36
+  %38 end scope tmp1 a
+  %39 end scope n
+  %40 return %37
+b1: (unreachable)
+  %41 place a  ; line 15
+  %42 load %41
+  %43 ~cast void* %42
+  %44 call free %43
+  %45 end scope tmp1 a
+  %46 end scope n
+  %47 ~return
+function compound_literal
+b0:
+  %0 decl p  ; line 17
+  %1 ~place tmp0
+  %2 place n
+  %3 load %2
+  %4 int 2
+  %5 init %1 %3 %4
+  %6 ~place tmp0
+  %7 ~addr %6
+  %8 place p
+  %9 store %8 %7
+  %10 decl k
+  %11 int 3
+  %12 ~place tmp1
+  %13 store %12 %11
+  %14 ~place tmp1
+  %15 addr %14
+  %16 ~cast const int* %15
+  %17 call use %16
+  %18 place k
+  %19 store %18 %17
+  %20 end temporaries tmp1
+  %21 place p
+  %22 load %21
+  %23 int 0
+  %24 add %22 %23
+  %25 place %24[]
+  %26 load %25
+  %27 place k
+  %28 load %27
+  %29 add %26 %28
+  %30 end scope k tmp0 p
+  %31 end scope n
+  %32 return %29
+function returned_struct
+b0:
+  %0 decl y  ; line 18
+  %1 ~place tmp0
+  %2 addr %1
+  %3 call make %2
+  %4 ~place tmp0
+  %5 place %4.in
+  %6 place %5.y
+  %7 load %6
+  %8 place y
+  %9 store %8 %7
+  %10 end temporaries tmp0
+  %11 place y
+  %12 load %11
+  %13 end scope y
+  %14 return %12
+function statement_expression
+b0:
+  %0 decl t  ; line 19
+  %1 place n
+  %2 load %1
+  %3 place t
+  %4 store %3 %2
+  %5 place t
+  %6 load %5
+  %7 call f %6
+  %8 place t
+  %9 load %8
+  %10 int 1
+  %11 add %9 %10
+  %12 end scope t
+  %13 call f %11
+  %14 end scope n
+  %15 return %13
+function leaves_statement_expression
+b0:
+  %0 decl k  ; line 20
+  %1 place n
+  %2 load %1
+  if %2
+  true -> b1
+  false -> b2
+b1: from b0
+  %3 int 0  ; line 20
+  %4 end scope k
+  %5 end scope n
+  %6 return %3
+b2: from b0
+  %7 place n  ; line 20
+  %8 load %7
+  %9 call f %8
+  %10 place k
+  %11 store %10 %9
+  %12 place k
+  %13 load %12
+  %14 end scope k
+  %15 end scope n
+  %16 return %13
+function does_not_return
+b0:
+  %0 place p  ; line 21
+  %1 load %0
+  %2 ~int 0
+  %3 eq %1 %2
+  if %3
+  true -> b1
+  false -> b2
+b1: from b0
+  %4 call die  ; line 21
+b2: from b0
+  %5 place p  ; line 21
+  %6 load %5
+  %7 place %6->
+  %8 load %7
+  %9 end scope p
+  %10 return %8
+function one_arm_does_not_return
+b0:
+  %0 place c  ; line 22
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 int 1  ; line 22
+  %3 call f %2
+  %4 choose %5 = %3
+  %5 merge
+  %6 end scope c
+  %7 return %5
+b2: from b0
+  %8 call die  ; line 22
+b3: (unreachable)
+  %9 int 0  ; line 22
+  %10 choose %5 = %9
+  -> b1
+function dead_after_call
+b0:
+  %0 call __builtin_unreachable  ; line 23
+b1: (unreachable)
+  %1 int 1  ; line 23
+  %2 call f %1
+  %3 return %2
+function dead_code
+b0:
+  %0 place n  ; line 24
+  %1 load %0
+  %2 end scope n
+  %3 return %1
+b1: (unreachable)
+  %4 place n  ; line 24
+  %5 load %4
+  %6 call f %5
+  %7 end scope n
+  %8 ~return
+function static_local
+b0:
+  %0 place n.0  ; line 25
+  %1 increment %0
+  %2 return %1
+function extern_local
+b0:
+  %0 place e  ; line 26
+  %1 load %0
+  %2 return %1
+function cleaned_up
+b0:
+  %0 decl a  ; line 27
+  %1 place n
+  %2 load %1
+  %3 place a
+  %4 store %3 %2
+  %5 place n
+  %6 load %5
+  if %6
+  true -> b1
+  false -> b2
+b1: from b0
+  %7 int 1  ; line 27
+  %8 ~place tmp0
+  %9 store %8 %7
+  %10 place a
+  %11 addr %10
+  %12 call done %11
+  %13 ~place tmp0
+  %14 ~load %13
+  %15 end scope tmp0
+  %16 end scope a
+  %17 end scope n
+  %18 return %14
+b2: from b0
+  %19 place a  ; line 27
+  %20 load %19
+  %21 ~place tmp1
+  %22 store %21 %20
+  %23 place a
+  %24 addr %23
+  %25 call done %24
+  %26 ~place tmp1
+  %27 ~load %26
+  %28 end scope tmp1 a
+  %29 end scope n
+  %30 return %27
+b3: (unreachable)
+  %31 place a  ; line 27
+  %32 addr %31
+  %33 call done %32
+  %34 end scope tmp1 a
+  %35 end scope n
+  %36 ~return
+function assembly
+b0:
+  %0 place n  ; line 28
+  %1 addr %0
+  %2 ~cast long %1
+  %3 builtin %2
+  %4 ~cast void %3
+  %5 place n
+  %6 load %5
+  %7 end scope n
+  %8 return %6
+function atomic
+b0:
+  %0 place p  ; line 29
+  %1 load %0
+  %2 ~place tmp0
+  %3 store %2 %1
+  %4 int 1
+  %5 ~place tmp1
+  %6 store %5 %4
+  %7 int 0
+  %8 ~place tmp0
+  %9 ~load %8
+  %10 ~cast long %9
+  %11 ~place tmp1
+  %12 ~load %11
+  %13 ~cast long %12
+  %14 int 5
+  %15 builtin %7 %10 %13 %14
+  %16 ~cast int %15
+  %17 end temporaries tmp1 tmp0
+  %18 end scope p
+  %19 return %16
+function no_return_statement
+b0:
+  %0 decl a  ; line 30
+  %1 place n
+  %2 load %1
+  %3 place a
+  %4 store %3 %2
+  %5 place a
+  %6 load %5
+  %7 call f %6
+  %8 end scope a
+  %9 end scope n
+  %10 ~return
+function unevaluated
+b0:
+  %0 int 8  ; line 31
+  %1 end scope p
+  %2 return %0
+exit 0

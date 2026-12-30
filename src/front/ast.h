@@ -550,6 +550,7 @@ struct Expr {
     bool moved = false;
     bool vec_elem : 1 = false;
     bool eager_select : 1 = false;
+    bool spelled : 1 = false; // Cast: the source has it; Deref: written 'a[i]', not '*(a + i)'. Only analyses read it
     SrcLoc loc;
     Type* ty;
     union {

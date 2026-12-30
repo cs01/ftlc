@@ -7750,6 +7750,8 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
     if (!synthesized) outer->list().push_back(function_block(fn_depth));
     // With the member initializers, which stand before the body.
     if (strict_cxx && !synthesized && f->is_ctor && !in_runtime()) strict_cxx_function(f, outer);
+    if ((flow_dump || !analyzers_.empty()) && !synthesized && f->is_ctor) [[unlikely]]
+        flow_function(f, outer);
     dtor_fn_ = sv_dtor_fn;
     dtor_live_mark_ = SIZE_MAX;
     if (!self_called_.empty() && !synthesized && !f->is_ctor && !in_runtime() && soft_depth == 0) [[unlikely]]

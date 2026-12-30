@@ -846,7 +846,7 @@ Expr* Parser::strict_value(Expr* e, usize at, SrcLoc loc) {
 Expr* Parser::strict_own_node(Expr* e, SrcLoc loc) {
     if (!e->ty->is_ptr() || (e->kind == ExprKind::Cast && !strict_.casts.contains(e) && !strict_.forges.contains(e))) return e;
     Expr* c = mk(ExprKind::Cast, e->ty, loc);
-    c->a = e;
+    c->a = e, c->spelled = true;
     return c;
 }
 

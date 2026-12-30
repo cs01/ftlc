@@ -1775,6 +1775,7 @@ Expr* Parser::unary_full() {
                 strict_.last_cast = written;
                 Expr* r = finish_cast(t, operand, loc);
                 strict_.last_cast = nullptr;
+                if (r != operand && r->kind == ExprKind::Cast) r->spelled = true;
                 return strict_cast(written, r, loc);
             }
             break;
@@ -2602,6 +2603,7 @@ Expr* Parser::finish_subscript(Expr* e, Expr* i, SrcLoc loc) {
     const Expr* last = cxx() && e->ty->kind == TypeKind::Array ? comma_last(e) : nullptr;
     bool arr_rv = last && (e->xvalue || (last->kind == ExprKind::Var && last->var->prvalue));
     e = index(e, i, loc);
+    if (e->kind == ExprKind::Deref) e->spelled = true;
     if ((xv && (member_moves(e) || e->ty->is_scalar() || e->ty->kind == TypeKind::Array)) || arr_rv) e = as_xvalue(e);
     return e;
 }

@@ -257,6 +257,9 @@ struct DeriveIn {
 inline String collect_table(StringView plugin, StringView attr) {
     return "__ftl_collect_" + String(plugin) + "_" + String(attr);
 }
+struct FunctionIn;
+class Annotations;
+
 inline bool whole_program = true;
 inline bool link_warnings = false;
 
@@ -295,6 +298,8 @@ struct Plugin {
     void (*derive)(const DeriveIn&, Out&) = nullptr;
     void (*collect)(const Program&, StringView attr, Out&) = nullptr;
     void (*check)(const Program&, Diags&) = nullptr;
+    // Once per function definition, after its body is typed: see plugin/analysis.h.
+    void (*analyze)(const FunctionIn&, Diags&) = nullptr;
     void (*emit)(const Program&, Files&) = nullptr;
     void (*explain)(const Diag&, Explain&) = nullptr;
     const char* support_headers[8] = {};
@@ -302,6 +307,8 @@ struct Plugin {
     const char* collects[8] = {};
     const char* entries[8] = {};
     const char* uses[4] = {};
+    // Driver flags that switch the plugin on for every file: {"--lock-order"}.
+    const char* flags[4] = {};
     const void* userdata = nullptr;
 };
 
@@ -340,6 +347,8 @@ const Plugin* find_provider(StringView path, const char** ext = nullptr);
 const Plugin* find(StringView name);
 usize utf8_invalid(const u8* b, const u8* e);
 void add_uses(Vec<const Plugin*>& used);
+inline Vec<const Plugin*> switched_on; // by a flag on the command line, so used in every file
+bool switch_on(StringView flag);
 const Plugin* find_collect(StringView plugin, StringView attr, const char** entry = nullptr);
 bool report(const Plugin* pl, const Vec<Message>& messages, SrcLoc fallback, const char* derive = nullptr);
 Vec<const Plugin*> with_hook(const Vec<const Plugin*>& used, bool emit);

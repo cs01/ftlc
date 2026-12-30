@@ -1,0 +1,435 @@
+function if_only
+b0:
+  %0 place c  ; line 5
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 int 1  ; line 5
+  %3 call f %2
+  -> b2
+b2: from b0, b1
+  %4 int 0  ; line 5
+  %5 end scope c
+  %6 return %4
+function if_else
+b0:
+  %0 place c  ; line 6
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 int 1  ; line 6
+  %3 call f %2
+  -> b3
+b2: from b0
+  %4 int 2  ; line 6
+  %5 call f %4
+  -> b3
+b3: from b1, b2
+  %6 int 0  ; line 6
+  %7 end scope c
+  %8 return %6
+function and_condition
+b0:
+  %0 place p  ; line 7
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b3
+b1: from b0
+  %2 place c  ; line 7
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b1
+  %4 place p  ; line 7
+  %5 load %4
+  %6 place %5->
+  %7 load %6
+  %8 end scope c p
+  %9 return %7
+b3: from b0, b1
+  %10 int 0  ; line 7
+  %11 end scope c p
+  %12 return %10
+function or_not
+b0:
+  %0 place p  ; line 8
+  %1 load %0
+  %2 ~int 0
+  %3 eq %1 %2
+  if %3
+  true -> b2
+  false -> b1
+b1: from b0
+  %4 place c  ; line 8
+  %5 load %4
+  %6 int 1
+  %7 eq %5 %6
+  if %7
+  true -> b2
+  false -> b3
+b2: from b0, b1
+  %8 int 0  ; line 8
+  %9 end scope c p
+  %10 return %8
+b3: from b1
+  %11 place p  ; line 8
+  %12 load %11
+  %13 place %12->
+  %14 load %13
+  %15 end scope c p
+  %16 return %14
+function not_both
+b0:
+  %0 place a  ; line 9
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b3
+b1: from b0
+  %2 place b  ; line 9
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b1
+  %4 int 2  ; line 9
+  %5 end scope b a
+  %6 return %4
+b3: from b0, b1
+  %7 int 1  ; line 9
+  %8 end scope b a
+  %9 return %7
+function compared_with_zero
+b0:
+  %0 place a  ; line 10
+  %1 load %0
+  if %1
+  true -> b2
+  false -> b1
+b1: from b0
+  %2 place b  ; line 10
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b0, b1
+  %4 int 2  ; line 10
+  %5 end scope b a
+  %6 return %4
+b3: from b1
+  %7 int 1  ; line 10
+  %8 end scope b a
+  %9 return %7
+function expected
+b0:
+  %0 place a  ; line 11
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b3
+b1: from b0
+  %2 place b  ; line 11
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b1
+  %4 int 1  ; line 11
+  %5 end scope b a
+  %6 return %4
+b3: from b0, b1
+  %7 int 2  ; line 11
+  %8 end scope b a
+  %9 return %7
+function conditional_condition
+b0:
+  %0 place a  ; line 12
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 place b  ; line 12
+  %3 load %2
+  if %3
+  true -> b3
+  false -> b4
+b2: from b0
+  %4 place c  ; line 12
+  %5 load %4
+  if %5
+  true -> b3
+  false -> b4
+b3: from b1, b2
+  %6 int 1  ; line 12
+  %7 end scope c b a
+  %8 return %6
+b4: from b1, b2
+  %9 int 2  ; line 12
+  %10 end scope c b a
+  %11 return %9
+function conditional_in_and
+b0:
+  %0 place a  ; line 13
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b6
+b1: from b0
+  %2 place b  ; line 13
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b1
+  %4 place c  ; line 13
+  %5 load %4
+  if %5
+  true -> b4
+  false -> b6
+b3: from b1
+  %6 place d  ; line 13
+  %7 load %6
+  if %7
+  true -> b4
+  false -> b6
+b4: from b2, b3
+  %8 place a  ; line 13
+  %9 load %8
+  %10 call f %9
+  if %10
+  true -> b5
+  false -> b6
+b5: from b4
+  %11 int 1  ; line 13
+  %12 end scope d c b a
+  %13 return %11
+b6: from b0, b2, b3, b4
+  %14 int 2  ; line 13
+  %15 end scope d c b a
+  %16 return %14
+function nested_conditional
+b0:
+  %0 place a  ; line 14
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b4
+b1: from b0
+  %2 place b  ; line 14
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b1
+  %4 place c  ; line 14
+  %5 load %4
+  if %5
+  true -> b3
+  false -> b3
+b3: from b1, b2, b2
+  %6 choose %8 = 1  ; line 14
+  -> b5
+b4: from b0
+  %7 choose %8 = 0  ; line 14
+  -> b5
+b5: from b3, b4
+  %8 merge  ; line 14
+  %9 end scope c b a
+  %10 return %8
+function and_value
+b0:
+  %0 decl both  ; line 15
+  %1 place a
+  %2 load %1
+  if %2
+  true -> b1
+  false -> b3
+b1: from b0
+  %3 place b  ; line 15
+  %4 load %3
+  if %4
+  true -> b2
+  false -> b3
+b2: from b1
+  %5 choose %7 = 1  ; line 15
+  -> b4
+b3: from b0, b1
+  %6 choose %7 = 0  ; line 15
+  -> b4
+b4: from b2, b3
+  %7 merge  ; line 15
+  %8 place both
+  %9 store %8 %7
+  %10 place both
+  %11 load %10
+  %12 end scope both
+  %13 end scope b a
+  %14 return %11
+function or_value
+b0:
+  %0 place a  ; line 16
+  %1 load %0
+  if %1
+  true -> b2
+  false -> b1
+b1: from b0
+  %2 place b  ; line 16
+  %3 load %2
+  if %3
+  true -> b2
+  false -> b3
+b2: from b0, b1
+  %4 choose %6 = 1  ; line 16
+  -> b4
+b3: from b1
+  %5 choose %6 = 0  ; line 16
+  -> b4
+b4: from b2, b3
+  %6 merge  ; line 16
+  %7 call f %6
+  %8 end scope b a
+  %9 return %7
+function not_value
+b0:
+  %0 place a  ; line 17
+  %1 load %0
+  %2 ~int 0
+  %3 eq %1 %2
+  %4 end scope a
+  %5 return %3
+function conditional_value
+b0:
+  %0 place p  ; line 18
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 place p  ; line 18
+  %3 load %2
+  %4 choose %8 = %3
+  -> b3
+b2: from b0
+  %5 place q  ; line 18
+  %6 load %5
+  %7 choose %8 = %6
+  -> b3
+b3: from b1, b2
+  %8 merge  ; line 18
+  %9 end scope q p
+  %10 return %8
+function gnu_conditional
+b0:
+  %0 place p  ; line 19
+  %1 load %0
+  %2 ~place tmp0
+  %3 store %2 %1
+  %4 ~place tmp0
+  %5 ~load %4
+  if %5
+  true -> b1
+  false -> b2
+b1: from b0
+  %6 ~place tmp0  ; line 19
+  %7 ~load %6
+  %8 choose %12 = %7
+  -> b3
+b2: from b0
+  %9 place q  ; line 19
+  %10 load %9
+  %11 choose %12 = %10
+  -> b3
+b3: from b1, b2
+  %12 merge  ; line 19
+  %13 place %12->
+  %14 load %13
+  %15 end temporaries tmp0
+  %16 end scope q p
+  %17 return %14
+function conditional_void
+b0:
+  %0 place c  ; line 20
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b2
+b1: from b0
+  %2 int 1  ; line 20
+  %3 call f %2
+  %4 cast void %3
+  -> b3
+b2: from b0
+  %5 int 2  ; line 20
+  %6 call f %5
+  %7 cast void %6
+  -> b3
+b3: from b1, b2
+  %8 end scope c
+  %9 ~return
+function carried
+b0:
+  %0 place a  ; line 22
+  %1 load %0
+  %2 place b
+  %3 load %2
+  if %3
+  true -> b1
+  false -> b2
+b1: from b0
+  %4 int 1  ; line 22
+  %5 choose %8 = %4
+  -> b3
+b2: from b0
+  %6 int 2  ; line 22
+  %7 choose %8 = %6
+  -> b3
+b3: from b1, b2
+  %8 merge  ; line 22
+  %9 call two %1 %8
+  %10 end scope b a
+  %11 return %9
+function comma_condition
+b0:
+  %0 int 1  ; line 23
+  %1 call f %0
+  %2 place a
+  %3 load %2
+  if %3
+  true -> b1
+  false -> b2
+b1: from b0
+  %4 int 1  ; line 23
+  %5 end scope a
+  %6 return %4
+b2: from b0
+  %7 int 2  ; line 23
+  %8 end scope a
+  %9 return %7
+function constant_condition
+b0:
+  %0 int 2  ; line 24
+  %1 call f %0
+  %2 place a
+  %3 load %2
+  %4 end scope a
+  %5 return %3
+function empty_arms
+b0:
+  %0 place c  ; line 25
+  %1 load %0
+  if %1
+  true -> b1
+  false -> b1
+b1: from b0, b0
+  %2 place c  ; line 25
+  %3 load %2
+  %4 end scope c
+  %5 return %3
+exit 0

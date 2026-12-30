@@ -441,6 +441,8 @@ extern bool strict_apinotes;
 extern bool strict_bounds_runtime;
 // --strict-dump: print what was recorded for each annotated declaration.
 extern bool strict_dump;
+// --flow-dump: print the control-flow graph of every function (front/flow_graph.cpp).
+extern bool flow_dump;
 // Off with --strict-own=off: the ownership, lifetime and thread rules of front/strict_own.cpp.
 extern bool strict_ownership;
 // --strict-bounds=off: no bounds check at all, for Safe C's tests of other rules.
