@@ -117,10 +117,22 @@ struct CxxTypes {
         for (const BaseSpec& b : sd->bases)
             if (!c.std && b.ty && b.ty->sd) {
                 const CxxClass& bc = cls(b.ty->sd);
+                // An owner may keep its representation in a base that checked code cannot name.
+                if (c.owner && !b.is_public && (b.access == 2 || sd->is_final)) continue;
                 c.borrows |= bc.borrows, c.writes |= bc.writes, c.owner |= bc.owner && bc.std;
             }
         if (strict_dump) std::printf("class %s std=%d view=%d borrows=%d owner=%d lib=%d\n", c.name.c_str(), c.std, c.view, c.borrows, c.owner, bool(c.lib));
         return classes[sd] = std::move(c);
+    }
+    // A class that holds a reference or a view is one itself, marked so or not.
+    bool view_class(const StructDef* sd, int depth = 0) {
+        const CxxClass& k = cls(sd);
+        if (k.view || (k.facts && !k.facts->lifetimes.empty())) return true;
+        if (k.std || k.owner || k.unsafe || k.closure || sd->is_union || depth > 8 || (k.facts && !k.facts->field_lifetime.empty())) return false;
+        return std::ranges::any_of(sd->fields, [&](const Field& f) {
+            const Type* t = bare(f.ty);
+            return t->kind == TypeKind::Ref || (t->is_struct() && t->sd && cls(t->sd).borrows && (cls(t->sd).view || (!cls(t->sd).std && view_class(t->sd, depth + 1))));
+        });
     }
     const CxxClass* cls(const Type* t) {
         t = bare(t);

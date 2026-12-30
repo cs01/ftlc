@@ -36,6 +36,7 @@ Program Parser::run() {
         drain_lazy();
         while (strict_cxx_unused()) drain_lazy();
         strict_cxx_globals();
+        strict_cxx_classes();
     }
     lib_prefix_ = false;
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {

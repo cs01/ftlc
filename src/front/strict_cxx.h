@@ -9,6 +9,9 @@
     friend struct CxxTypes;
     friend struct CxxFlow;
     friend struct CxxRules;
+    friend struct CxxClassRules;
+    Vec<const StructDef*> strict_cxx_made_; // the unit's own classes, as they are finished
+    void strict_cxx_classes();
     void strict_cxx_globals();
     void strict_cxx_moved(const Expr* v);
     void strict_cxx_address(const Expr* e, usize amp);
