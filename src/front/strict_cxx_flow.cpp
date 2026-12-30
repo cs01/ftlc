@@ -439,20 +439,26 @@ struct CxxFlow {
         }
         return out;
     }
+    // A borrow with a lifetime name is held by the fields annotated with that name only.
+    bool apart(const CxxPlace& x, const CxxHeld& h) {
+        if (!h.lifetime) return false;
+        const CxxClass* in = nullptr;
+        const Field* f = field_of(x, &in);
+        if (!f || !in->facts) return false;
+        auto l = in->facts->field_lifetime.find(f->name);
+        return l != in->facts->field_lifetime.end() && l->second != h.lifetime;
+    }
     CxxLoans load(const Expr* e) {
         CxxLoans out, through;
         for (const CxxPlace& x : places(e, &through)) {
             read(x, e->loc);
             if (auto it = st.held.find(x.root); it != st.held.end())
                 for (const CxxHeld& h : it->second) {
-                    if (h.lifetime) {
-                        const CxxClass* in = nullptr;
-                        if (const Field* f = field_of(x, &in); f && in->facts)
-                            if (auto l = in->facts->field_lifetime.find(f->name); l != in->facts->field_lifetime.end() && l->second != h.lifetime) continue;
-                    }
+                    if (apart(x, h)) continue;
                     // What a field of the caller's object refers to is apart from the object and its other fields.
                     CxxHeld y = h;
                     if (!x.path.empty()) y.lifetime = 0;
+                    if (by_capture(h.loan.place.root)) y.loan.at = e->loc;
                     if (x.from_caller() && x.path.size() > 1 && h.loan.place.root == x.root && h.loan.place.path.size() == 1) y.loan.place = x.step(CxxPlace::target);
                     cxx_add(out, {y});
                 }
@@ -667,7 +673,8 @@ struct CxxFlow {
                 if (!holder) continue;
                 if (auto it = st.held.find(h.loan.place.root); it != st.held.end())
                     for (const CxxHeld& x : it->second)
-                        if (x.loan.place.root != h.loan.place.root || !copy_of_ref(h.loan.place.root) || copy_param(h.loan.place.root)) cxx_add(inner[i], {x});
+                        if (apart(h.loan.place, x)) continue;
+                        else if (x.loan.place.root != h.loan.place.root || !copy_of_ref(h.loan.place.root) || copy_param(h.loan.place.root)) cxx_add(inner[i], {x});
             }
             use(inner[i]);
         }

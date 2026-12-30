@@ -139,6 +139,11 @@ struct CxxTokens {
         if (!made) return cxx_unit.fns[it->second];
         CxxFnFacts& f = cxx_unit.fns.emplace_back();
         cxx_unit.fn_at[CxxUnit::key(t[name].loc())] = it->second;
+        // A function whose result is a reference is placed at the '&'.
+        usize amp = name;
+        while (amp > from + 2 && t[amp - 1].kind == Tok::ColonColon && t[amp - 2].kind == Tok::Ident) amp -= 2;
+        while (amp > from + 1 && (t[amp - 1].kind == Tok::Amp || t[amp - 1].kind == Tok::AmpAmp || t[amp - 1].kind == Tok::Star))
+            cxx_unit.fn_at[CxxUnit::key(t[--amp].loc())] = it->second;
         usize o = params_open(name);
         if (kind(o) != Tok::LParen) return f;
         usize c = close(o);

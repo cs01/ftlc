@@ -403,7 +403,7 @@ struct CxxRules {
         for (const Var* v : fn->params) coroutine |= v && interner().name(v->name) == "__ftl_pr";
         if (coroutine) return;
         if ((fn->attrs & FnAttr::NoReturn) && falls) report(end, "this function says it never returns and can: call a function that never returns on every path");
-        else if (r->kind != TypeKind::Void && !fn->is_ctor && n != "main" && falls)
+        else if (r->kind != TypeKind::Void && !fn->is_ctor && n != "main" && falls && !fn->body_errors)
             report(end, "this function can reach its end without returning a value: return a value on every path");
         // Library code compares objects it may hold as const, or compare with themselves.
         const usize cut = n.find("operator");
@@ -512,7 +512,7 @@ void Parser::strict_cxx_globals() {
             if ((m->is_ctor || interner().name(m->method) == "operator=") && !m->implicit && m->ty->params.size() == usize(m->hidden) + 1)
                 if (const Type* t = m->ty->params.back(); t->kind == TypeKind::Ref && CxxTypes::pointee(t) == CxxTypes::bare(f->cls)) ++copies;
         const SrcLoc at = toks_[sd->def_pos].loc();
-        if (sd->deleted_members || sd->def_pos < user_start_) continue;
+        if (sd->deleted_members || (sd->sm.declared && sd->sm.deleted) || sd->def_pos < user_start_) continue;
         if (copies < 4 && cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line))
             error(at, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and "
                       "assignments, or '= delete' them");
