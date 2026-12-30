@@ -71,6 +71,8 @@ struct CxxTypes {
         const usize cut = s.rfind("::");
         const String last = cut == String::npos ? s : s.substr(cut + 2);
         c.name = sd->outer && sd->outer->sd ? cls(sd->outer->sd).name + "::" + last : cxx_plain_name(p.ns_prefix(sd->ns)) + last;
+        // The built-in library's classes are declared outside any namespace.
+        if (sd->def_pos && sd->def_pos < p.user_start_ && !c.name.starts_with("std::") && !cxx_reserved(c.name)) c.name = "std::" + c.name;
         c.std = c.name.starts_with("std::");
         c.closure = sd->is_closure;
         if (auto f = cxx_unit.classes.find(c.name); f != cxx_unit.classes.end()) c.facts = &f->second;

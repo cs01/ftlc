@@ -1581,9 +1581,8 @@ Expr* Parser::unary_full() {
             Expr* a = unary();
             const usize amp = amp_pos_ - 1;
             amp_pos_ = sv_amp;
-            a = finish_unary(Tok::Amp, a, {loc});
             if (strict_cxx) strict_cxx_address(a, amp);
-            return a;
+            return finish_unary(Tok::Amp, a, {loc});
         }
         case Tok::KwNoexcept:
             if (cxx() && peek(1).kind == Tok::LParen) {

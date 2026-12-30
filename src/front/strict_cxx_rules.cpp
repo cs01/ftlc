@@ -15,10 +15,12 @@ static bool cxx_pmr_arena(StringView n) {
 
 // '&' written on an object; the operand ends at pos_, the '&' is token amp.
 void Parser::strict_cxx_address(const Expr* e, usize amp) {
-    if (!strict_refuses(toks_[amp].loc()) || unevaluated() || e->kind != ExprKind::AddrOf) return;
-    if (e->a->ty->kind == TypeKind::Func) return;
+    if (!strict_refuses(toks_[amp].loc()) || unevaluated() || in_pattern_) return;
+    const Type* of = CxxTypes::bare(e->ty);
+    if (of->kind == TypeKind::Ref) of = CxxTypes::bare(of->base);
+    if (of->kind == TypeKind::Func || !of || e->kind == ExprKind::FuncRef) return;
     CxxTypes types{*this, {}, {}};
-    if (const CxxClass* k = types.cls(e->a->ty); k && cxx_pmr_arena(k->name)) return;
+    if (const CxxClass* k = types.cls(of); k && cxx_pmr_arena(k->name)) return;
     usize b = amp, n = pos_;
     while (b > user_start_ && toks_[b - 1].kind == Tok::LParen && toks_[n].kind == Tok::RParen
            && (b < 2 || !cxx_ends_operand(toks_[b - 2])))
