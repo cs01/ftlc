@@ -207,7 +207,6 @@ struct CxxTokens {
             if (n == "Owner") f.owner = true;
             if (n == "Pointer") f.view = true;
             if (n == "trusted_interface") f.trusted = true;
-            if (n == "thread_access") f.shareable = r.args.size() > 2 && interner().name(word(r.args[2])) == "shareable";
             if (n == "lifetime_params")
                 for (usize k = 1; k < r.args.size(); ++k)
                     if (u32 w = word(r.args[k])) f.lifetimes.push_back(w);
@@ -333,6 +332,7 @@ struct CxxTokens {
             if ((k == Tok::RParen || k == Tok::RBrack) && parens) --parens;
             if (k == Tok::LBrace) {
                 in.push_back(scope(stmt, i, in.back()));
+                if (const String& c = in.back().path; in.back().kind == 'c' && c.starts_with("std::") && diag_line_in_system_header(t[i].line)) cxx_unit.own_std.insert(c.substr(5));
                 stmt = i + 1;
             } else if (k == Tok::RBrace) {
                 if (in.size() > 1) in.pop_back();
@@ -461,6 +461,10 @@ struct CxxTokens {
         StringView n = interner().name(t[k].sym);
         if (ranges && kind(k + 1) == Tok::LParen && !cxx_lib_function_listed(n) && !cxx_one_of(n, {"advance", "distance", "next", "prev"}))
             refuse(i, "this library algorithm is not on the list of ones known to be safe: use a loop, or a listed algorithm");
+        // An awaited suspend_always hands nothing to anyone.
+        if (const bool awaited = i > from && is(i - 1, "co_await"); k == i + 2 && !awaited && n != "byte"
+            && ((cxx_unit.own_std.contains(String(n)) && !cxx_lib_class(n) && !cxx_lib_type_listed(n) && !cxx_lib_function_listed(n) && !customizable(n)) || cxx_one_of(n, {"coroutine_handle", "suspend_always", "suspend_never", "noop_coroutine", "move_only_function", "copyable_function"})))
+            refuse(i, "this library class is not on the list of ones known to be safe: use a listed class, or one of your own");
         if (is(i + 2, "execution") && cxx_one_of(n, {"seq", "par", "par_unseq", "unseq"}))
             refuse(i, "a parallel algorithm runs the callable on several threads at once: leave out the execution policy");
     }

@@ -72,7 +72,8 @@ struct CxxTypes {
         const String last = cut == String::npos ? s : s.substr(cut + 2);
         c.name = sd->outer && sd->outer->sd ? cls(sd->outer->sd).name + "::" + last : cxx_plain_name(p.ns_prefix(sd->ns)) + last;
         // The built-in library's classes are declared outside any namespace.
-        if (sd->def_pos && sd->def_pos < p.user_start_ && !c.name.starts_with("std::") && !cxx_reserved(c.name)) c.name = "std::" + c.name;
+        if (!sd->is_closure && sd->def_pos < p.user_start_ && !c.name.starts_with("std::") && (cxx_lib_class(c.name) || cxx_lib_type_listed(c.name) || c.name.starts_with("pmr::")))
+            c.name = "std::" + c.name;
         c.std = c.name.starts_with("std::");
         c.closure = sd->is_closure;
         if (auto f = cxx_unit.classes.find(c.name); f != cxx_unit.classes.end()) c.facts = &f->second;
@@ -86,6 +87,12 @@ struct CxxTypes {
         c.unsafe = c.facts && c.facts->unsafe;
         c.borrows = c.view || (c.facts && !c.facts->lifetimes.empty()) || (c.lib && c.lib->kind == 'n');
         c.writes = c.view && (c.std || sd->fields.empty()) && !(c.lib && c.lib->kind == 'w') && !c.name.ends_with("string_view");
+        // A task's frame keeps the coroutine's arguments.
+        if (!c.std)
+            for (const Field& f : sd->fields)
+                if (const CxxClass* h = cls(f.ty); h && h->name.ends_with("coroutine_handle")) c.borrows = c.writes = true;
+        // Which memory resource a container is on is not followed.
+        if (c.name.starts_with("std::pmr::") && !c.name.ends_with("string_view")) c.view = c.borrows = c.writes = false;
         c.plain = (!sd->dtor || sd->dtor->defaulted) && !(c.std && c.owner);
         bool arg_const = false;
         for (auto& [n, a] : sd->bindings)
@@ -125,6 +132,22 @@ struct CxxTypes {
         if (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) return !is_const(t->base) && !t->const_pointee && !(t->pcv & 1);
         const CxxClass* c = cls(t);
         return c && c->writes;
+    }
+    // Whether another thread may take over a value of this type.
+    bool sendable(const Type* t, int depth = 0) {
+        t = pointee(t);
+        const CxxClass* k = cls(t);
+        if (!k || depth > 6) return true;
+        for (auto& [n, a] : t->sd->bindings)
+            if (a.ty && ((k->name == "std::shared_ptr" && !is_const(a.ty) && !shareable(a.ty)) || ((k->std || k->view || k->owner) && !sendable(a.ty, depth + 1)))) return false;
+        if (!k->std && !k->view && !k->owner && !k->unsafe)
+            for (const Field& f : t->sd->fields)
+                if (!sendable(f.ty, depth + 1)) return false;
+        return true;
+    }
+    bool shareable(const Type* t) {
+        const CxxClass* k = cls(pointee(t));
+        return k && k->facts && k->facts->shareable;
     }
     const CxxCallee& callee(const Func* f) {
         auto [it, made] = callees.try_emplace(f);
@@ -578,6 +601,7 @@ struct CxxFlow {
             for (const Expr* x : e->args()) use(value(x).loans);
             return r;
         }
+        if (frame && c.member == "await_suspend") across_await();
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         const CxxClass* obj = c.method ? ty.cls(CxxTypes::bare(f->cls)) : nullptr;
         if (c.dtor && c.method && n) {
@@ -675,7 +699,7 @@ struct CxxFlow {
                 const bool element = ref_result && !(k && k->view) && ty.borrows(CxxTypes::pointee(rt));
                 CxxLoans in = element ? CxxLoans() : inner[i];
                 // A reference to a view gives what the view points to, and the view itself only when the result refers to it.
-                if (!(k && k->view) && (!(k && k->borrows) || ref_result || k->owner))
+                if (!(k && k->view) && (!(k && k->borrows) || ref_result || k->owner) && !(c.ctor && k == obj))
                     for (CxxHeld h : direct[i]) {
                         if (k && k->closure && h.loan.place.root->ty->is_struct() && h.loan.place.root->ty->sd->fields.empty()) continue;
                         h.loan.place = h.loan.place.step(CxxPlace::elem);
@@ -749,6 +773,18 @@ struct CxxFlow {
         return r;
     }
 
+    // Variables that live on while the coroutine waits, and resume on another thread.
+    void across_await() {
+        for (auto& s : scopes)
+            for (const Var* v : s) {
+                const CxxClass* k = ty.cls(v->ty);
+                if (k && cxx_one_of(k->name, {"std::lock_guard", "std::scoped_lock", "std::unique_lock", "std::shared_lock"}))
+                    report(v->loc, "this lock is held while the coroutine waits, and may be let go on another thread: end its scope before the co_await");
+                else if (!ty.sendable(v->ty))
+                    report(v->loc, "the coroutine may go on in another thread, which would share what this points to without a lock: end its scope before "
+                                   "the co_await, or use std::shared_ptr<const T>");
+            }
+    }
     bool iterator(const Type* t) {
         const CxxClass* k = ty.cls(t);
         return k && k->std && k->name.contains("iter") && !k->name.contains("filesystem");

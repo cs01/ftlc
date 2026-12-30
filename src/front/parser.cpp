@@ -34,6 +34,7 @@ Program Parser::run() {
         strict_ban_end();
     } else {
         while (strict_cxx_unused()) drain_lazy();
+        strict_cxx_globals();
     }
     lib_prefix_ = false;
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {

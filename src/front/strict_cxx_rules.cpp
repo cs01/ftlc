@@ -146,6 +146,8 @@ struct CxxRules {
         const Func* f = e->fn;
         const CxxCallee& c = ty.callee(f);
         if (interner().name(f->name).starts_with("__ftl_co")) return;
+        if (c.member == "await_ready" && f->cls && written_here(f->cls)) return report(e->loc, "an awaiter of your own can resume the coroutine twice or never: await a task");
+        if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->loc, "this could point into the coroutine's own frame: yield a value");
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.facts && c.facts->buffer) report(e->loc, "'" + c.member + "' is annotated [[clang::unsafe_buffer_usage]]: call a function whose bounds are checked");
         if (!f->cls && c.member == "main" && c.cls.empty()) report(e->loc, "calling 'main' again would break what is assumed of its arguments: call another function");
@@ -219,6 +221,57 @@ struct CxxRules {
         (void)self;
     }
 
+    static const Expr* find_call(const Stmt* s, StringView prefix) {
+        if (!s) return nullptr;
+        const Expr* found = nullptr;
+        std::function<void(const Expr*)> in = [&](const Expr* e) {
+            if (!e || found) return;
+            if (e->kind == ExprKind::Call && e->fn && interner().name(e->fn->name).starts_with(prefix)) return void(found = e);
+            in(e->a), in(e->b), in(e->third());
+            for (const Expr* x : e->args()) in(x);
+        };
+        in(s->expr);
+        for (const Stmt* x : s->list())
+            if (!found) found = find_call(x, prefix);
+        return found;
+    }
+    bool written_here(const Type* t) {
+        t = CxxTypes::pointee(t);
+        return t->is_struct() && t->sd && std::ranges::any_of(t->sd->methods, [](const Func* m) { return cxx_unit.sites.contains(CxxUnit::key(m->loc)) && !m->implicit && !diag_line_in_system_header(m->loc.line); });
+    }
+    // A coroutine runs on after its caller got the task back.
+    void coroutine(const Stmt* body) {
+        for (const Var* v : fn->params)
+            if (v && v->name && interner().name(v->name) == "__ftl_pr" && written_here(v->ty))
+                return report(fn->loc, "the promise type decides when the coroutine's frame is freed: use safe::task or safe::generator, not a promise of your own");
+        if (!find_call(body, "__ftl_co_run")) return;
+        const Type* rt = CxxTypes::bare(fn->ty->base);
+        const CxxClass* k = ty.cls(rt);
+        const bool task = k && k->name.ends_with("task");
+        const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
+        if (rt->is_struct() && rt->sd)
+            for (auto& [n, a] : rt->sd->bindings)
+                if (a.ty && ty.borrows(a.ty)) report(fn->loc, "what this coroutine hands out could point into its own frame: hand out values");
+        const CxxClass* in = fn->cls ? ty.cls(CxxTypes::bare(fn->cls)) : nullptr;
+        if (in && in->closure) {
+            if (!fn->cls->sd->fields.empty())
+                report(fn->loc, "the captures live in the lambda, which may be gone when the coroutine goes on: pass them as parameters");
+        } else if (in && !fn->is_static && !fn->is_ctor) {
+            if (!fn->const_method && !(in->facts && in->facts->shareable))
+                report(fn->loc, "the coroutine could change this object later, while its caller has a reference into it: make it const, or a function that takes the object by value");
+            else if (task && !ty.sendable(fn->cls))
+                report(fn->loc, "the task may run on another thread, which would share this object's members without a lock: take the object by value");
+        }
+        for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
+            const Type* t = fn->ty->params[i];
+            const SrcLoc at = facts && i - fn->hidden < facts->param_locs.size() ? facts->param_locs[i - fn->hidden] : fn->loc;
+            if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.shareable(t)))
+                report(at, "the coroutine could write through this later, while its caller has a reference to the same object: take it by value or by const reference");
+            else if (task && ty.borrows(t) && !ty.sendable(t))
+                report(at, "the task may run on another thread, which would share this without a lock: take it by value");
+        }
+    }
+
     void expr(const Expr* e) {
         if (!e) return;
         switch (e->kind) {
@@ -285,5 +338,49 @@ struct CxxRules {
         }
     }
 };
+
+// ---- Globals, statics and classes, once the unit is parsed
+
+// Whether its value is fixed at compile time and points only at others like it.
+static bool cxx_const_table(const Var* v, int depth = 0) {
+    if (depth > 8 || !v->global || v->tls || v->undefined || !(v->is_const || CxxTypes::is_const(v->ty) || (v->cv & Var::obj_const) || (v->ty->kind == TypeKind::Array && CxxTypes::is_const(v->ty->base)))) return false;
+    if (v->ty->kind == TypeKind::Ref) return false;
+    return std::ranges::all_of(v->relocs(), [&](const Var::Reloc& r) { return !r.target || (r.addend == 0 && cxx_const_table(r.target, depth + 1)); });
+}
+
+void Parser::strict_cxx_globals() {
+    CxxTypes ty{*this, {}, {}};
+    auto say = [&](SrcLoc at, StringView text) {
+        if (cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && !diag_line_in_system_header(at.line)) error(at, "{}", text);
+    };
+    for (const Var* v : prog_.globals) {
+        if (!v || !v->ty || !v->name || !v->loc.line || !cxx_unit.sites.contains(CxxUnit::key(v->loc)) || interner().name(v->name).starts_with("__")) continue;
+        const Type* t = CxxTypes::bare(v->ty);
+        while (t->kind == TypeKind::Array) t = CxxTypes::bare(t->base);
+        const CxxClass* k = ty.cls(t);
+        const bool fixed = v->ty->kind != TypeKind::Ref && (v->is_const || CxxTypes::is_const(v->ty) || (v->cv & Var::obj_const) || (v->ty->kind == TypeKind::Array && CxxTypes::is_const(v->ty->base)));
+        if (ty.borrows(t) && !(fixed && !v->undefined && !v->tls)) say(v->loc, "a static that points to something keeps it for the whole program: hold a value, or make it a constexpr table");
+        else if (!v->relocs().empty() && fixed && !cxx_const_table(v))
+            say(v->loc, "this points to something that is not a constant table, which could change or end: point only to constants, or store an index");
+        if (!fixed && !(v->tls && !v->undefined && t->is_arith()) && !(k && !v->undefined && (k->name == "std::atomic" || k->name == "std::atomic_flag")))
+            say(v->loc, "any function could change this while another has a reference into it: pass it as a parameter, make it const, or use std::atomic for a number");
+        if (k && !k->std && !k->unsafe && t->sd->dtor && !t->sd->dtor->defaulted && !t->sd->dtor->implicit)
+            say(v->loc, "statics are destroyed in an order nothing checks, and this destructor could read one that is gone: make it a local of main");
+    }
+    for (const Func* f : prog_.funcs) {
+        if (!f || !f->cls || f->method != S_dtor || !f->loc.line || f->defaulted || f->implicit || !f->cls->sd || f->cls->sd->is_closure) continue;
+        const StructDef* sd = f->cls->sd;
+        if (!std::ranges::any_of(sd->fields, [](const Field& x) { return x.ty->kind == TypeKind::Ptr && x.ty->base->kind != TypeKind::Func; })) continue;
+        int copies = 0;
+        for (const Func* m : sd->methods)
+            if ((m->is_ctor || interner().name(m->method) == "operator=") && !m->implicit && m->ty->params.size() == usize(m->hidden) + 1)
+                if (const Type* t = m->ty->params.back(); t->kind == TypeKind::Ref && CxxTypes::pointee(t) == CxxTypes::bare(f->cls)) ++copies;
+        const SrcLoc at = toks_[sd->def_pos].loc();
+        if (sd->deleted_members || sd->def_pos < user_start_) continue;
+        if (copies < 4 && cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line))
+            error(at, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and "
+                      "assignments, or '= delete' them");
+    }
+}
 
 }

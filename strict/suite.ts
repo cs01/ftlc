@@ -28,12 +28,17 @@ const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
 // The expected lines, and the text each wants.
 function expectedLines(lines: string[], why = new Map<number, string>()): Set<number> {
   const e = new Set<number>();
-  lines.forEach((l, i) => {
-    for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+|@#\w+)?(?:\s+\d+\+?)?\s*\{\{/g)) {
+  lines.forEach((l, line) => {
+    // A // comment ending in a backslash goes on, and clang counts all of it as being where it starts.
+    let i = line;
+    while (i > 0 && /\/\/.*\\$/.test(lines[i - 1])) i--;
+    for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+|@#\w+)?(?:\s+\d+(?:\+|-\d+)?)?\s*\{\{/g)) {
       if (/\s0\+\s*\{\{$/.test(m[0])) continue; // "0+" is optional
       const at = m[1];
+      const optional = /\s0(-\d+)?\s*\{\{$/.test(m[0]);
       const n = !at ? i + 1 : at[1] == "#" ? lines.findIndex(x => new RegExp(`//.*(?<!@)${at.slice(1)}\\b`).test(x)) + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1);
       const text = l.slice(m.index! + m[0].length).split("}}")[0];
+      if (optional) { why.set(-n, ""); continue; }
       e.add(n); why.set(n, (why.has(n) ? why.get(n) + " ## " : "") + text);
     }
   });
@@ -74,7 +79,7 @@ for (const s of suites) {
       const part = input == "%s" ? "" : input.slice(3);
       if (seen.has(part)) continue;
       seen.add(part);
-      const dirs = [...r.matchAll(/(-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[1]} ${x[2] == "%t" ? "@T@" : "@S@"}${x[3] ?? ""}`).join(" ") + (/-fapinotes\b/.test(r) ? " -fapinotes" : "");
+      const dirs = [...r.matchAll(/(-I|-isystem|-iquote|--embed-dir=)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[1]}${x[1].endsWith("=") ? "" : " "}${x[2] == "%t" ? "@T@" : "@S@"}${x[3] ?? ""}`).join(" ") + (/-fapinotes\b/.test(r) ? " -fapinotes" : "");
       const why = new Map<number, string>();
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
         expected: expectedLines(part ? parts.get(part)! : lines, why), why, flags: dirs, proven: /-fsafe-c-bounds=proven/.test(r)});
@@ -132,6 +137,7 @@ units.forEach((u, i) => {
     } catch {}
   }
   const c = [...u.expected].filter(x => got.has(x)).length, m = u.expected.size - c;
+  for (const x of [...got]) if (u.why.has(-x) && !u.expected.has(x)) got.delete(x); // allowed either way
   const e = [...got].filter(x => !u.expected.has(x)).length;
   const t = tot.get(u.suite) ?? tot.set(u.suite, {units: 0, exact: 0, caught: 0, missed: 0, extra: 0, crashed: 0}).get(u.suite)!;
   t.units++; t.caught += c; t.missed += m; t.extra += e;

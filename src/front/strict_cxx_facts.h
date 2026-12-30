@@ -44,6 +44,7 @@ struct CxxUnit {
     // function bodies, and its lines are counted from 1 like the unit's.
     UnorderedSet<u64> sites;
     UnorderedSet<u64> signs; // of + and -, written in the unit
+    UnorderedSet<String> own_std; // the classes the unit's own standard headers declare
     StringMap<CxxFnFacts> noted; // by qualified name, from API notes
     StringMap<CxxClassFacts> classes;  // by qualified name, see cxx_plain_name
     Vec<Pair<u64, u64>> unsafe;        // from key to key, what __unsafe covers
