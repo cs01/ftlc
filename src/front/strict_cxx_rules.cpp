@@ -264,6 +264,10 @@ struct CxxRules {
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.facts && c.facts->buffer) report(e->loc, "'" + c.member + "' is annotated [[clang::unsafe_buffer_usage]]: call a function whose bounds are checked");
         if (!f->cls && c.member == "main" && c.cls.empty()) report(e->loc, "calling 'main' again would break what is assumed of its arguments: call another function");
+        // Built-in == uses the addresses up; a class's own is a function that could keep one.
+        for (usize i = f->hidden; !c.std && (c.member == "operator==" || c.member == "operator!=") && i < n; ++i)
+            if (const Expr* a = strip(e->args()[i]); f->ty->params[i]->kind == TypeKind::Ptr && ((a->kind == ExprKind::AddrOf && a->a->kind != ExprKind::FuncRef) || (a->kind == ExprKind::Var && a->var->ty->kind == TypeKind::Ref)))
+                report(e->loc, "taking the address of an object makes a pointer that nothing follows, and this comparison is a function that could keep it: compare references");
         const CxxClass* obj = !c.method ? nullptr : c.on ? &ty.cls(c.on) : ty.cls(CxxTypes::bare(f->cls));
 
         // The front end makes calls of memset and memcpy itself, to clear and copy objects.

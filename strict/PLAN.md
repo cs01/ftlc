@@ -6,7 +6,8 @@ ownership, lifetime and "no way around the checks" rules).
 
 ## The number
 
-`bun strict/check.ts` runs Safe C's own tests (`clang/test/Sema/safe-c-*.c`) and compares verdicts per line.
+`strict/gate.sh` is the gate: it fails when a runner fails or any suite unit is worse than `strict/baseline/suite.tsv`,
+and prints today's score. The tables below are history, typed by hand; the gate's last line is the current number.
 
 | Date | Exact tests | Refused lines caught | Wrongly refused lines |
 |---|---|---|---|
@@ -35,14 +36,21 @@ Frontend (ownership, lifetimes, libraries) and CIR for C, SemaCXX for C++. `--su
 | | cir | 23 | 23 | 97 of 97 | 0 |
 | | cxx | 122 | 69 | 675 of 841 | 6 |
 
-`strict/all.sh` runs every gate. C suites are scored by `suite.ts`, C++ by `suite-cxx.ts` (to be made one).
+`strict/gate.sh` fails on any regression; `strict/all.sh` only prints scores. `strict/gate.sh --update` records a
+better result. Checked 2026-12-30 that the gate goes red with a compiler that accepts everything, with ownership
+off, and with one planted error per file.
+
+Passing the suite is not the goal. Most `Sema` tests run Safe C with ownership and other rules off, and the
+suites mirror each test's settings. `strict/lax-c.sh` compares against the real Safe C driver with every rule
+on: any line it refuses and `--strict` accepts is a bug. First run: 70 such lines in 19 of 202 files.
 
 What is left, in order:
-1. C++ against FTLC's built-in library: checks fail open there (9 of 13 probe bugs accepted). In progress.
-2. The 166 missed C++ lines: proven bounds on containers (44), pmr (28), callables (15), view classes (10).
-3. The 16 missed C lines are all macOS-only headers or calls; 4 wrong refusals are FTLC limits (24-byte pointers, no `getlogin_r`).
+1. Never laxer than Safe C: `strict/lax-c.sh` to zero, then the same for C++ against `safec++`.
+2. The missed C++ lines: proven bounds on containers, pmr, callables, view classes.
+3. The missed C lines are all macOS-only headers or calls; the wrong refusals are FTLC limits (24-byte pointers, no `getlogin_r`).
 4. Known stricter than Safe C: a hand-written declaration of `memset` and the like is refused; Safe C accepts one that matches the builtin.
-5. The plugin port, `strict/PLUGIN-API.md`.
+5. The plugin port, `strict/PLUGIN-API.md`: graph and null done, ownership in progress, then bounds and annotations as attributes.
+6. `--strict` on `src/unity.cpp` does not finish in 40 s.
 
 Not scored: CodeGen tests (they check generated code, and here nothing is generated for the checks) and Apple's
 973 `BoundsSafety` tests (run-time wide pointers).

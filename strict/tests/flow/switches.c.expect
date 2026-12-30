@@ -1,256 +1,273 @@
 function plain
 b0:
-  %0 place k  ; line 4
-  %1 load %0
-  switch %1
+  %0 start scope k
+  %1 place k  ; line 4
+  %2 load %1
+  switch %2
   case 1 -> b1
   case 2 -> b2
   default -> b3
 b1: from b0
-  %2 int 1  ; line 4
-  %3 end scope k
-  %4 return %2
+  %3 int 1  ; line 4
+  %4 end scope k
+  %5 return %3
 b2: from b0
-  %5 int 2  ; line 4
-  %6 end scope k
-  %7 return %5
+  %6 int 2  ; line 4
+  %7 end scope k
+  %8 return %6
 b3: from b0
-  %8 int 0  ; line 4
-  %9 end scope k
-  %10 return %8
+  %9 int 0  ; line 4
+  %10 end scope k
+  %11 return %9
 function falls_through
 b0:
-  %0 decl n  ; line 5
-  %1 int 0
-  %2 place n
-  %3 store %2 %1
-  %4 place k
-  %5 load %4
-  switch %5
+  %0 start scope k
+  %1 start scope n
+  %2 decl n  ; line 5
+  %3 int 0
+  %4 place n
+  %5 store %4 %3
+  %6 place k
+  %7 load %6
+  switch %7
   case 1 -> b1
   case 2 -> b2
   default -> b3
 b1: from b0
-  %6 int 1  ; line 5
-  %7 place n
-  %8 store %7 %6
+  %8 int 1  ; line 5
+  %9 place n
+  %10 store %9 %8
   -> b2
 b2: from b0, b1
-  %9 place n  ; line 5
-  %10 load %9
-  %11 int 2
-  %12 add %10 %11
-  %13 place n
-  %14 store %13 %12
-  -> b4
+  %11 place n  ; line 5
+  %12 load %11
+  %13 int 2
+  %14 add %12 %13
+  %15 place n
+  %16 store %15 %14
+  break -> b4
 b3: from b0
-  %15 int 9  ; line 5
-  %16 place n
-  %17 store %16 %15
+  %17 int 9  ; line 5
+  %18 place n
+  %19 store %18 %17
   -> b4
 b4: from b2, b3
-  %18 place n  ; line 5
-  %19 load %18
-  %20 end scope n
-  %21 end scope k
-  %22 return %19
+  %20 place n  ; line 5
+  %21 load %20
+  %22 end scope n
+  %23 end scope k
+  %24 return %21
 function default_in_the_middle
 b0:
-  %0 place k  ; line 6
-  %1 load %0
-  switch %1
+  %0 start scope k
+  %1 place k  ; line 6
+  %2 load %1
+  switch %2
   case 1 -> b1
   default -> b2
   case 2 -> b3
 b1: from b0
-  %2 int 1  ; line 6
-  %3 call f %2
-  -> b4
+  %3 int 1  ; line 6
+  %4 call f %3
+  break -> b4
 b2: from b0
-  %4 int 0  ; line 6
-  %5 call f %4
+  %5 int 0  ; line 6
+  %6 call f %5
   -> b3
 b3: from b0, b2
-  %6 int 2  ; line 6
-  %7 call f %6
+  %7 int 2  ; line 6
+  %8 call f %7
   -> b4
 b4: from b1, b3
-  %8 int 0  ; line 6
-  %9 end scope k
-  %10 return %8
+  %9 int 0  ; line 6
+  %10 end scope k
+  %11 return %9
 function shared_labels
 b0:
-  %0 place k  ; line 7
-  %1 load %0
-  switch %1
+  %0 start scope k
+  %1 place k  ; line 7
+  %2 load %1
+  switch %2
   case 1 -> b1
   case 2 -> b1
   case 3 -> b1
   default -> b2
 b1: from b0, b0, b0
-  %2 int 1  ; line 7
-  %3 end scope k
-  %4 return %2
+  %3 int 1  ; line 7
+  %4 end scope k
+  %5 return %3
 b2: from b0
-  %5 int 0  ; line 7
-  %6 end scope k
-  %7 return %5
+  %6 int 0  ; line 7
+  %7 end scope k
+  %8 return %6
 function ranges
 b0:
-  %0 place k  ; line 8
-  %1 load %0
-  switch %1
+  %0 start scope k
+  %1 place k  ; line 8
+  %2 load %1
+  switch %2
   case 1...5 -> b1
   default -> b2
 b1: from b0
-  %2 int 1  ; line 8
-  %3 end scope k
-  %4 return %2
-b2: from b0
-  %5 int 0  ; line 8
-  %6 end scope k
-  %7 return %5
-function empty_switch
-b0:
-  %0 place k  ; line 9
-  %1 load %0
-  switch %1
-  default -> b1
-b1: from b0
-  %2 place k  ; line 9
-  %3 load %2
+  %3 int 1  ; line 8
   %4 end scope k
   %5 return %3
-function only_default
-b0:
-  %0 place k  ; line 10
-  %1 load %0
-  switch %1
-  default -> b1
-b1: from b0
-  %2 place k  ; line 10
-  %3 load %2
-  %4 call f %3
-  %5 place k
-  %6 load %5
+b2: from b0
+  %6 int 0  ; line 8
   %7 end scope k
   %8 return %6
+function empty_switch
+b0:
+  %0 start scope k
+  %1 place k  ; line 9
+  %2 load %1
+  switch %2
+  default -> b1
+b1: from b0
+  %3 place k  ; line 9
+  %4 load %3
+  %5 end scope k
+  %6 return %4
+function only_default
+b0:
+  %0 start scope k
+  %1 place k  ; line 10
+  %2 load %1
+  switch %2
+  default -> b1
+b1: from b0
+  %3 place k  ; line 10
+  %4 load %3
+  %5 call f %4
+  %6 place k
+  %7 load %6
+  %8 end scope k
+  %9 return %7
 function before_first_label
 b0:
-  %0 place k  ; line 11
-  %1 load %0
-  switch %1
+  %0 start scope k
+  %1 start scope x
+  %2 place k  ; line 11
+  %3 load %2
+  switch %3
   case 1 -> b1
   default -> b2
 b1: from b0
-  %2 place k  ; line 11
-  %3 load %2
-  %4 place x
-  %5 store %4 %3
+  %4 place k  ; line 11
+  %5 load %4
   %6 place x
-  %7 load %6
-  %8 end scope x
-  %9 end scope k
-  %10 return %7
+  %7 store %6 %5
+  %8 place x
+  %9 load %8
+  %10 end scope x
+  %11 end scope k
+  %12 return %9
 b2: from b0
-  %11 int 0  ; line 11
-  %12 end scope k
-  %13 return %11
+  %13 int 0  ; line 11
+  %14 end scope k
+  %15 return %13
 b3: (unreachable)
-  %14 decl x  ; line 11
-  %15 int 1
-  %16 call f %15
+  %16 decl x  ; line 11
+  %17 int 1
+  %18 call f %17
   -> b1
 function in_a_loop
-b0: from b3, b5 (loop)
-  %0 place n  ; line 14
-  %1 decrement %0
-  if %1
-  true -> b1
-  false -> b6
-b1: from b0
-  %2 decl a  ; line 15
-  %3 place n
-  %4 load %3
-  %5 place a
-  %6 store %5 %4
-  %7 place a  ; line 16
-  %8 load %7
-  switch %8
-  case 1 -> b2
-  case 2 -> b5
-  default -> b5
+b0:
+  %0 start scope n
+  -> b1
+b1: from b0, b4, b6 (loop)
+  %1 place n  ; line 14
+  %2 decrement %1
+  if %2
+  true -> b2
+  false -> b7
 b2: from b1
-  %9 decl b  ; line 16
-  %10 place a
-  %11 load %10
-  %12 place b
-  %13 store %12 %11
-  %14 place b
-  %15 load %14
-  if %15
-  true -> b3
-  false -> b4
+  %3 start scope a
+  %4 decl a  ; line 15
+  %5 place n
+  %6 load %5
+  %7 place a
+  %8 store %7 %6
+  %9 place a  ; line 16
+  %10 load %9
+  switch %10
+  case 1 -> b3
+  case 2 break -> b6
+  default -> b6
 b3: from b2
-  %16 end scope b
-  %17 end scope a
-  -> b0
-b4: from b2
-  %18 end scope b
-  -> b5
-b5: from b1, b1, b4
-  %19 place a  ; line 17
-  %20 load %19
-  %21 call f %20
-  %22 end scope a
-  -> b0
-b6: from b0
-  %23 int 0  ; line 19
-  %24 end scope n
-  %25 return %23
+  %11 start scope b
+  %12 decl b  ; line 16
+  %13 place a
+  %14 load %13
+  %15 place b
+  %16 store %15 %14
+  %17 place b
+  %18 load %17
+  if %18
+  true -> b4
+  false -> b5
+b4: from b3
+  %19 end scope b
+  %20 end scope a
+  continue -> b1
+b5: from b3
+  %21 end scope b
+  break -> b6
+b6: from b2, b2, b5
+  %22 place a  ; line 17
+  %23 load %22
+  %24 call f %23
+  %25 end scope a
+  -> b1
+b7: from b1
+  %26 int 0  ; line 19
+  %27 end scope n
+  %28 return %26
 function into_a_loop
 b0:
-  %0 place n  ; line 22
-  %1 load %0
-  %2 int 1
-  %3 and %1 %2
-  switch %3
+  %0 start scope n
+  %1 place n  ; line 22
+  %2 load %1
+  %3 int 1
+  %4 and %2 %3
+  switch %4
   case 0 -> b2
   case 1 -> b1
   default -> b3
 b1: from b0, b2 (loop)
-  %4 place n  ; line 22
-  %5 decrement %4
-  %6 place n
-  %7 load %6
-  %8 int 0
-  %9 gt %7 %8
-  if %9
+  %5 place n  ; line 22
+  %6 decrement %5
+  %7 place n
+  %8 load %7
+  %9 int 0
+  %10 gt %8 %9
+  if %10
   true -> b2
   false -> b3
 b2: from b0, b1
-  %10 place n  ; line 22
-  %11 load %10
-  %12 call f %11
+  %11 place n  ; line 22
+  %12 load %11
+  %13 call f %12
   -> b1
 b3: from b0, b1
-  %13 place n  ; line 22
-  %14 load %13
-  %15 end scope n
-  %16 return %14
+  %14 place n  ; line 22
+  %15 load %14
+  %16 end scope n
+  %17 return %15
 function all_return
 b0:
-  %0 place k  ; line 23
-  %1 load %0
-  switch %1
+  %0 start scope k
+  %1 place k  ; line 23
+  %2 load %1
+  switch %2
   case 1 -> b1
   default -> b2
 b1: from b0
-  %2 int 1  ; line 23
-  %3 end scope k
-  %4 return %2
+  %3 int 1  ; line 23
+  %4 end scope k
+  %5 return %3
 b2: from b0
-  %5 int 2  ; line 23
-  %6 end scope k
-  %7 return %5
+  %6 int 2  ; line 23
+  %7 end scope k
+  %8 return %6
 exit 0

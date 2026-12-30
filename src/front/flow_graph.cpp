@@ -112,9 +112,10 @@ struct FlowGraph {
     Vec<Plugin::Edge> edges;
     Vec<const Var*> locals;
     Vec<const Stmt*> stmts;
+    Vec<Plugin::Scope> scopes;
 
     Plugin::FunctionIn view(const Func* fn, Plugin::Node body, Plugin::Annotations* notes) const {
-        return {fn, body, blocks, elements, operands, edges, into, locals, stmts, notes};
+        return {fn, body, blocks, elements, operands, edges, into, locals, stmts, scopes, notes};
     }
 };
 
@@ -141,9 +142,11 @@ struct Parser::FlowBuilder {
     struct Scope {
         u32 id;
         Vec<const Var*> vars;
+        u32 start = none;  // its ScopeStart
+        usize starts_with; // the open scope whose start its variables have: itself, or one around it that no jump into this one passes
+        Vec<const Var*> starts;
     };
     Vec<Scope> scopes;
-    Vec<u32> scope_up;
     struct Target {
         u32 block;
         usize depth; // scopes that stay open on the way there
@@ -154,6 +157,7 @@ struct Parser::FlowBuilder {
         bool has_default;
     };
     Vec<Switch> switches;
+    const Stmt* switch_body = nullptr;
     struct Label {
         u32 block, scope;
     };
@@ -164,6 +168,7 @@ struct Parser::FlowBuilder {
         Vec<Pair<u32, Vec<const Var*>>> open; // innermost first
         u32 block;
         bool computed;
+        const Stmt* by;
     };
     Vec<Jump> jumps;
 
@@ -197,23 +202,38 @@ struct Parser::FlowBuilder {
         locals.insert(locals.end(), vars.rbegin(), vars.rend());
         return at;
     }
-    void edge(u32 to, Edge::Kind kind = Edge::Kind::Jump, Node label = {}) { edges.push_back({cur, to, kind, label}); }
+    static bool lists_locals(EK k) { return k == EK::ScopeStart || k == EK::ScopeEnd || k == EK::TempEnd; }
+    void edge(u32 to, Edge::Kind kind = Edge::Kind::Jump, Node label = {}) { edges.push_back({cur, to, kind, kind == Edge::Kind::Jump ? Node{} : label, kind == Edge::Kind::Jump ? label : Node{}}); }
     // What follows a jump is unreachable unless something names the new block.
-    void jump(u32 to) { edge(to), cur = block(); }
+    void jump(u32 to, Node by = {}) { edge(to, Edge::Kind::Jump, by), cur = block(); }
 
     // ---- Scopes
 
-    void open() {
-        scope_up.push_back(scopes.empty() ? none : scopes.back().id);
-        scopes.push_back({u32(scope_up.size() - 1), {}});
+    void open(bool jumped_into = false) {
+        const usize at = scopes.size();
+        const u32 id = u32(g.scopes.size());
+        g.scopes.push_back({scopes.empty() ? none : scopes.back().id});
+        scopes.push_back({id, {}, add(EK::ScopeStart, Node()), jumped_into && at ? scopes[at - 1].starts_with : at, {}});
     }
     void leave(usize depth) {
         for (usize i = scopes.size(); i-- > depth;)
             if (!scopes[i].vars.empty()) add_locals(EK::ScopeEnd, scopes[i].vars);
     }
-    void close() { leave(scopes.size() - 1), scopes.pop_back(); }
+    void close() {
+        leave(scopes.size() - 1);
+        const Scope& s = scopes.back();
+        steps[s.start].first = u32(locals.size()), steps[s.start].count = u32(s.starts.size());
+        locals.insert(locals.end(), s.starts.begin(), s.starts.end());
+        Plugin::Scope& out = g.scopes[s.id];
+        out.first = u32(locals.size());
+        for (const Var* v : s.vars)
+            if (declared.contains(v)) locals.push_back(v), ++out.count;
+        scopes.pop_back();
+    }
     void declare(const Var* v) {
-        if (!v->global && declared.insert(v).second) scopes.back().vars.push_back(v);
+        if (v->global || !declared.insert(v).second) return;
+        scopes.back().vars.push_back(v);
+        scopes[scopes.back().starts_with].starts.push_back(v);
     }
     void name_temp(const Var* v) {
         if (!v->is_temp || v->global || declared.contains(v)) return;
@@ -319,7 +339,8 @@ struct Parser::FlowBuilder {
             for (const Stmt* x : s->list()) stmt(x);
         else stmt(s);
         temps = mine, full_id = id, in_stmt = outer;
-        const u32 v = e->a ? last(e->a) : none;
+        u32 v = e->a ? last(e->a) : none;
+        if (v != none && e->ty->is_scalar()) g.scopes[scopes.back().id].value = v = add(EK::Value, e, {v});
         close();
         return v;
     }
@@ -496,24 +517,24 @@ struct Parser::FlowBuilder {
     // ---- Statements
 
     void scoped(const Stmt* s) { open(), stmt(s), close(); }
-    void loop(const Expr* c, const Stmt* body, const Expr* step, bool test_first) {
+    void loop(const Stmt* s, const Expr* c, const Stmt* body, const Expr* step, bool test_first) {
         const u32 head = block(), in = block(), again = block(), out = block();
-        jump(test_first ? head : in);
+        jump(test_first ? head : in, s);
         cur = head;
         if (c) full_cond(c, in, out);
-        else jump(in);
+        else jump(in, s);
         cur = in;
         breaks.push_back({out, scopes.size()}), continues.push_back({again, scopes.size()});
         scoped(body);
         breaks.pop_back(), continues.pop_back();
-        jump(again);
+        jump(again, s);
         cur = again;
         full(step);
-        jump(head);
+        jump(head, s);
         cur = out;
     }
-    void go(const Vec<Target>& to) {
-        if (!to.empty()) leave(to.back().depth), edge(to.back().block);
+    void go(const Vec<Target>& to, const Stmt* by) {
+        if (!to.empty()) leave(to.back().depth), edge(to.back().block, Edge::Kind::Jump, by);
         cur = block();
     }
 
@@ -528,7 +549,7 @@ struct Parser::FlowBuilder {
         switch (s->kind) {
             case StmtKind::Block:
                 // Only braces are a scope: 'int a, b;' is a block of two declarations too.
-                if (s->is_default) open();
+                if (s->is_default) open(s == switch_body || jumped_into(s));
                 for (const Stmt* x : s->list()) stmt(x);
                 if (s->is_default) close();
                 return;
@@ -543,9 +564,9 @@ struct Parser::FlowBuilder {
                 cur = end;
                 return close();
             }
-            case StmtKind::While: return open(), stmt(s->init), loop(s->expr, s->body, nullptr, true), close();
-            case StmtKind::DoWhile: return loop(s->expr, s->body, nullptr, false);
-            case StmtKind::For: return open(), stmt(s->init), loop(s->expr, s->body, s->step_expr(), true), close();
+            case StmtKind::While: return open(), stmt(s->init), loop(s, s->expr, s->body, nullptr, true), close();
+            case StmtKind::DoWhile: return loop(s, s->expr, s->body, nullptr, false);
+            case StmtKind::For: return open(), stmt(s->init), loop(s, s->expr, s->body, s->step_expr(), true), close();
             case StmtKind::Return: {
                 const u32 v = full(s->expr);
                 leave(0);
@@ -553,8 +574,8 @@ struct Parser::FlowBuilder {
                 cur = block();
                 return;
             }
-            case StmtKind::Break: return go(breaks);
-            case StmtKind::Continue: return go(continues);
+            case StmtKind::Break: return go(breaks, s);
+            case StmtKind::Continue: return go(continues, s);
             case StmtKind::Switch: {
                 const u32 out = block();
                 open(), stmt(s->init);
@@ -563,8 +584,10 @@ struct Parser::FlowBuilder {
                 if (v != none) steps[v].used = true;
                 switches.push_back({cur, false}), breaks.push_back({out, scopes.size()});
                 cur = block();
-                scoped(s->body);
-                jump(out);
+                // A case is a jump into the body, so what the body declares starts with the switch.
+                switch_body = s->body;
+                open(true), stmt(s->body), close();
+                jump(out, s);
                 const Switch sw = switches.back();
                 switches.pop_back(), breaks.pop_back();
                 cur = sw.head;
@@ -574,7 +597,7 @@ struct Parser::FlowBuilder {
             }
             case StmtKind::Case: {
                 const u32 at = block();
-                jump(at);
+                jump(at, s);
                 if (!switches.empty()) {
                     switches.back().has_default |= s->is_default;
                     cur = switches.back().head;
@@ -585,7 +608,7 @@ struct Parser::FlowBuilder {
             }
             case StmtKind::Goto: {
                 full(s->expr);
-                Jump j{s->expr ? 0 : s->label, {}, cur, s->expr != nullptr};
+                Jump j{s->expr ? 0 : s->label, {}, cur, s->expr != nullptr, s};
                 for (usize i = scopes.size(); i-- > 0;) j.open.push_back({scopes[i].id, scopes[i].vars});
                 jumps.push_back(std::move(j));
                 cur = block();
@@ -594,13 +617,18 @@ struct Parser::FlowBuilder {
             case StmtKind::Label: {
                 const u32 at = block();
                 labels.insert_or_assign(s->label, Label{at, scopes.back().id});
-                jump(at);
+                jump(at, s);
                 cur = at;
                 return;
             }
             case StmtKind::Try: return attempt(s);
             case StmtKind::Empty: return;
         }
+    }
+
+    static bool jumped_into(const Stmt* block) {
+        const auto& l = block->list();
+        return !l.empty() && l[0] && (l[0]->kind == StmtKind::Case || l[0]->kind == StmtKind::Label);
     }
 
     void decl(const Stmt* s) {
@@ -664,11 +692,11 @@ struct Parser::FlowBuilder {
                 const u32 from = exchange(cur, j.computed ? block() : j.block);
                 for (const auto& [scope, vars] : j.open) {
                     u32 s = l.scope;
-                    while (s != none && s != scope) s = scope_up[s];
+                    while (s != none && s != scope) s = g.scopes[s].up;
                     if (s == scope) break; // the label is inside it, so inside every scope around it
                     if (!vars.empty()) add_locals(EK::ScopeEnd, vars);
                 }
-                edge(l.block);
+                edge(l.block, Edge::Kind::Jump, j.by);
                 if (j.computed) edges.push_back({j.block, cur});
                 cur = from;
             };
@@ -699,7 +727,7 @@ struct Parser::FlowBuilder {
             }
             e.count = k;
         }
-        auto empty = [&](const Element& e) { return (e.kind == EK::ScopeEnd || e.kind == EK::TempEnd) && !e.count; };
+        auto empty = [&](const Element& e) { return lists_locals(e.kind) && !e.count; };
 
         // Steps and edges by block, in the order they were made.
         Vec<u32> step_at(n + 1), edge_at(n + 1);
@@ -718,18 +746,34 @@ struct Parser::FlowBuilder {
 
         // A block that only jumps on is not one. A ring of them is an empty endless loop, and stays.
         Vec<u32> goes(n);
-        for (u32 i = 0; i < n; ++i)
-            goes[i] = !count(step_at, i) && count(edge_at, i) == 1 && edges[edge_of[edge_at[i]]].kind == Edge::Kind::Jump ? edges[edge_of[edge_at[i]]].to : i;
+        Vec<Node> by(n); // the first statement that jumps on the way through it
+        for (u32 i = 0; i < n; ++i) {
+            goes[i] = i;
+            if (count(step_at, i) || count(edge_at, i) != 1) continue;
+            if (const Edge& e = edges[edge_of[edge_at[i]]]; e.kind == Edge::Kind::Jump) goes[i] = e.to, by[i] = e.by;
+        }
+        Vec<u32> chain;
         for (u32 i = 0; i < n; ++i) {
             u32 x = i;
-            for (usize k = 0; goes[x] != x; x = goes[x])
-                if (++k > n) {
+            for (chain.clear(); goes[x] != x; x = goes[x]) {
+                if (chain.size() == n) {
                     goes[x] = x;
                     break;
                 }
-            for (u32 y = i; goes[y] != x && y != x;) y = exchange(goes[y], x);
+                chain.push_back(x);
+            }
+            Node next;
+            for (usize k = chain.size(); k-- > 0;) {
+                const u32 y = chain[k];
+                if (y == x) continue;
+                if (!by[y]) by[y] = next;
+                next = by[y], goes[y] = x;
+            }
         }
-        for (Edge& e : edges) e.to = goes[e.to];
+        for (Edge& e : edges) {
+            if (goes[e.to] != e.to && !e.by) e.by = by[e.to];
+            e.to = goes[e.to];
+        }
         const u32 entry = goes[0];
 
         // Post-order with the last way out first, so that the order reads like the source.
@@ -756,7 +800,7 @@ struct Parser::FlowBuilder {
             bool real = false;
             for (u32 k = step_at[b]; k < step_at[b + 1]; ++k) {
                 const Element& e = steps[step_of[k]];
-                real |= e.kind != EK::ScopeEnd && e.kind != EK::TempEnd && e.kind != EK::Merge && !(e.kind == EK::Return && !e.node);
+                real |= !lists_locals(e.kind) && e.kind != EK::Merge && !(e.kind == EK::Return && !e.node);
             }
             if (real) order.push_back(b);
         }
@@ -791,6 +835,8 @@ struct Parser::FlowBuilder {
         }
         for (u32& s : g.operands)
             if (s != none) s = new_step[s];
+        for (Plugin::Scope& s : g.scopes)
+            if (s.value != none) s.value = new_step[s.value];
         for (u32 i = 0; i < g.blocks.size(); ++i) {
             Plugin::Block& b = g.blocks[i];
             if (b.condition != none) b.condition = new_step[b.condition];
@@ -900,6 +946,7 @@ struct FlowPrinter {
             case K::Asm: return "asm";
             case K::Builtin: return "builtin";
             case K::InitList: return "list";
+            case K::StmtExpr: return "leave";
             default: return "value";
         }
     }
@@ -914,7 +961,8 @@ struct FlowPrinter {
     void element(const Element& e) {
         using K = Element::Kind;
         const Ftl::Expr* x = e.node.expr();
-        const Span<const u32> in = e.kind == K::ScopeEnd || e.kind == K::TempEnd ? Span<const u32>() : f.operands_of(e);
+        const bool scope = e.kind == K::ScopeStart || e.kind == K::ScopeEnd || e.kind == K::TempEnd;
+        const Span<const u32> in = scope ? Span<const u32>() : f.operands_of(e);
         switch (e.kind) {
             case K::Value:
                 if (x->kind == ExprKind::Int) return void(o += "int " + std::to_string(x->ival));
@@ -942,9 +990,10 @@ struct FlowPrinter {
                 return in[0] == no_step && x->kind != ExprKind::Cond ? void(o += std::to_string(e.arm)) : step(in[0]);
             case K::Merge: return void(o += "merge");
             case K::Decl: return o += "decl ", name(e.node.var());
+            case K::ScopeStart:
             case K::ScopeEnd:
             case K::TempEnd:
-                o += e.kind == K::ScopeEnd ? "end scope" : "end temporaries";
+                o += e.kind == K::ScopeStart ? "start scope" : e.kind == K::ScopeEnd ? "end scope" : "end temporaries";
                 for (const Ftl::Var* v : f.locals_of(e)) o += ' ', name(v);
                 return;
             case K::Return: return o += "return", in[0] == no_step ? void() : steps(in);
@@ -962,7 +1011,8 @@ struct FlowPrinter {
             u32 line = 0;
             for (u32 k = b.first; k < b.first + b.count; ++k) {
                 const Element& e = f.elements[k];
-                o += "  ", step(k), o += e.written || e.kind == Element::Kind::ScopeEnd || e.kind == Element::Kind::TempEnd ? " " : " ~";
+                o += "  ", step(k);
+                o += e.written || e.kind == Element::Kind::ScopeStart || e.kind == Element::Kind::ScopeEnd || e.kind == Element::Kind::TempEnd ? " " : " ~";
                 element(e);
                 if (const SrcLoc at = e.node.loc(); at.line && at.line != line) o += "  ; line " + std::to_string(Node::pos(at).line), line = at.line;
                 o += "\n";
@@ -979,6 +1029,11 @@ struct FlowPrinter {
                     o += " ";
                 } else if (e.kind != K::Jump) {
                     o += e.kind == K::True ? "true " : e.kind == K::False ? "false " : e.kind == K::Default ? "default " : "throws ";
+                }
+                if (const Ftl::Stmt* by = e.by.stmt()) {
+                    if (by->kind == StmtKind::Break) o += "break ";
+                    if (by->kind == StmtKind::Continue) o += "continue ";
+                    if (by->kind == StmtKind::Goto) o += "goto ";
                 }
                 o += "-> b" + std::to_string(e.to) + "\n";
             }

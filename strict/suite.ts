@@ -1,6 +1,6 @@
 // Scores `ftlc --strict` against every Safe C and Safe C++ test that states its
 // verdicts with -verify: Sema, Frontend and CIR for C, SemaCXX for C++.
-// check.ts is the quick loop on the Sema tests; this is the whole picture.
+// gate.sh is what fails; this prints the scores.
 // Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx|c] [--filter RE] [--show NAME] [--misses] [--plain]
 // --suite c is the three C suites. --misses prints every missed line and every extra error.
 // --plain compiles without --strict: what fails then is FTLC's own front end, not a rule.
@@ -121,7 +121,7 @@ for (const s of suites) {
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
         expected: new Set(stated.flatMap(x => x.expected)), allowed: new Set(stated.flatMap(x => x.allowed)), why: new Map(stated.flatMap(x => [...x.why])),
         text: at => { const k = at.lastIndexOf(":"); return ((k < 0 ? own : parts.get(at.slice(0, k)))?.[+at.slice(k + 1) - 1] ?? "").trim(); },
-        flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r),
+        flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : "", /%clang_cc1/.test(r) && !/-include safec\.h/.test(r) ? "--strict-macros=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r),
         // The driver turns bounds safety on by itself, cc1 only where the test says so.
         unbounded: s.id != "cxx" && /%clang_cc1/.test(r) && !/-fbounds-safety/.test(r)});
     }

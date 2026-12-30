@@ -272,3 +272,76 @@ globals (now a graph of one block), braced lists, and the check at the end of th
   pass one yet.
 - `Node` needs fields (member name, record), parameter and pointer types, and the text of an expression for messages.
   `strict_null.cpp` still reads the tree for these through `Node::expr()`.
+
+## Step 2, first half: ownership on the graph, 2026-12-30
+
+Ownership, lifetimes, locks and threads now read the same graph as the null rules and run through `solve`. Their own
+blocks, branches, scope stack and solver loop are gone. What is left of the lowering
+(`src/front/strict_own_lower.cpp`) is an adapter: it turns elements into ownership's steps, once for each function,
+because the rules run at the end of the file, after the tree and the graph of a body are gone. `OwnBody` keeps the
+shared blocks and edges, with each block's range pointing at its own steps, and hands them to `solve` as a
+`FunctionIn`.
+
+### What the API gained
+
+| Added | Why |
+|---|---|
+| `ScopeStart` element, with the scope's locals | a lifetime begins at the top of the scope, not at the `Decl`: `goto` can enter below it, and a `switch` body can skip it |
+| `Scope { up, first, count, value }`, `FunctionIn::scopes` | "does `q` outlive `a`" is a question about the scope tree, not about one path |
+| `Scope::value`: the element that is the value of a `({ ... })` | the value leaves the scope it was made in, so it is checked against the scope around it |
+| `Edge::by`, the first statement that jumps on this way | a lock still held at a `break` or `goto` can be reported there, not where the paths meet. A block that only jumps on is skipped, so in `if (x) break;` it is the `true` edge that has it, and a case edge needs its label as well |
+| `join(into, from, edge, settled)` | the message names the branch that differs, and a join that must be refused is reported in the last sweep only |
+| `solve` returns false if a loop head still changes in the last sweep | a join that depends on order would otherwise pass without a word. Ownership and null refuse the function (`strict/tests/plugins/unsettled.cpp`) |
+| a body whose first block is a loop head joins what it started with once | it was joined again in every sweep, through an edge that does not exist |
+
+### What stayed in ownership, and why
+
+- **Struct values.** The graph shows a struct copy as one element with its type. Which fields are owners is
+  ownership's question, so it expands the members. A struct temporary that is written once and read once is passed on
+  without a place of its own.
+- **`Choose` and `Merge`** become a phi for a pointer and a shared place for a struct.
+- **Splitting paths** (`own_split`) copies blocks of `OwnBody`. No other family needs it yet.
+- **Pool results.** The rule asks what every `return` gives back, so it needs all of them visited before it can
+  report. It runs `solve` once with reports off. This is the general case of an analysis with a question about the
+  whole body; if a second one appears, `solve` should offer a `finish(states)` call instead.
+
+### What the old lowering got wrong
+
+Each has a test in `strict/tests/own/values.c`.
+
+| Old verdict | Program |
+|---|---|
+| accepted, a double free | `*s = (struct owner){0, q}` with a borrow `q`: the fields behind a pointer were written with the pointer's type |
+| accepted, a dangling pointer | `{ again:; int a; q = &a; ... }`: a block that starts with a label opened no scope |
+| refused | `&s` of a struct parameter, and `__int128` parameters: a parameter that arrives by reference had no origin |
+| refused | `*s = (struct owner){0, q}` with an owner `q`: the owner was never seen to move |
+
+One thing moved that no test suite shows. When two paths disagree about a lock, the error is at the one that arrives
+second. The old worklist took the last arm first, and the graph runs in source order, so the same refusal can be at
+the other arm.
+
+Both versions still accept an owner in an unnamed struct that is thrown away: `(void)(struct owner){0, malloc(4)}`.
+That is a leak, not a use of freed memory.
+
+### What bounds needs next
+
+`strict_bounds.cpp` still walks the tree, with `loop`, `arrive`, `split` and lists for `break` and `continue`.
+
+1. **Widening once for each head and sweep.** `loop` joins everything that comes back (the end of the body and each
+   `continue`) and widens the sum once. `solve` calls `join` for each edge, so a loop with a `continue` would widen
+   twice and lose limits it keeps now. `solve` should collect what arrives at a head and call `widen(old, arrived)`
+   once. Null and ownership can leave it out: their states only have finitely many steps down.
+2. **When it settles.** `loop` settles an inner loop in each round of the outer one; `solve` sweeps the whole body.
+   Widening is not monotone, so the limits found can differ. This is the likely source of changed verdicts: port it
+   behind a comparison of all messages (`strict/diff-base.sh`).
+3. **Giving up without refusing.** After 60 rounds `loop` drops every fact, which is always right. `solve` returns
+   false. `widen` needs the number of the sweep, so that it can do the same.
+4. **The end of a full expression.** `sweep()` forgets the values of finished expressions, and the size of the state
+   depends on it. The graph marks such an end only where a temporary dies.
+5. **Names for values.** `visits` counts how often a round has met an `Expr`, to tell two reads through one node
+   apart. An element's index does that already.
+6. **Annotations with expressions** (`__counted_by(n)`): the count is a tree over fields and parameters, evaluated in
+   the state of the call. It stays the family's own, as in the null rules' use of `Annotations`.
+
+The C++ rules (`strict_cxx_flow.cpp`) have a third solver. Its `loop` stops after 6 rounds whether or not the state
+has settled, and says nothing. It should come before bounds: `solve` reports a loop that does not settle.

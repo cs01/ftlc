@@ -805,6 +805,8 @@ struct CxxFlow {
         CxxLoans out, through;
         const Vec<CxxPlace> from = places(e, &through);
         used_up(e, from);
+        if (strip(e)->xvalue && !CxxTypes::is_const(e->ty))
+            for (const CxxHeld& h : through) frozen(h.loan, e->loc);
         for (const CxxPlace& x : from) {
             read(x, e->loc);
             if (auto it = st.held.find(x.root); it != st.held.end())
@@ -1207,6 +1209,12 @@ struct CxxFlow {
                 }
             }
         if (c.method && n > self && strip(e->args()[self])->kind == ExprKind::Var && !by_capture(strip(e->args()[self])->var)) pointer_read(strip(e->args()[self]), e->loc);
+        // f(*p) with a reference parameter is f(p) in the tree.
+        for (usize i = f->hidden; i < n && i < f->ty->params.size(); ++i)
+            if (f->ty->params[i]->kind == TypeKind::Ref) reference_from(e->args()[i]);
+        // Whoever takes the value out of what a const owner holds changes it.
+        if (c.std && !f->cls && c.member == "move" && n == 1 && !CxxTypes::is_const(CxxTypes::pointee(f->ty->params[0])))
+            for (const CxxHeld& h : direct[0]) frozen(h.loan, e->args()[0]->loc);
         checks_after(f, c, obj);
         moved_on(e, f, c, self, n);
         if (c.std && n > self) inserting(e, f, c, direct, inner, self, n);
@@ -1706,6 +1714,12 @@ struct CxxFlow {
         if (auto it = cxx_unit.names.find(CxxUnit::key(at)); it != cxx_unit.names.end() && it->second == S_dynamic_cast) return;
         if (!reported_off && e->ty->kind == TypeKind::Ptr && pointer_state(e) >= Maybe) report(at, "this pointer may be null here: check it first (if (p))");
     }
+    // A reference made from *p, which the tree gives as p.
+    void reference_from(const Expr* e) {
+        const Expr* p = strip(e);
+        while ((p->kind == ExprKind::Assign || p->kind == ExprKind::Comma) && p->b) p = strip(p->b);
+        if (p->kind == ExprKind::Var && p->ty->kind == TypeKind::Ptr && !by_capture(p->var) && interner().name(p->var->name) != "this") pointer_read(p, e->loc.line ? e->loc : p->loc);
+    }
     void note_pointer(const Var* v, const Expr* from) {
         if (const u8 s = pointer_state(from); s >= Maybe || nullable_param(v)) st.fill[{v, {}}] = s;
         else st.fill.erase({v, {}});
@@ -1863,6 +1877,8 @@ struct CxxFlow {
             }
         } else if (c.std && mine && (c.member == "operator*" || c.member == "operator->")) {
             for (const CxxHeld& h : direct[self])
+                if (const Field* f = smart(obj) ? nullable_member(h.loan.place) : nullptr) checked.push_back({f, e->loc});
+            for (const CxxHeld& h : direct[self])
                 if (String what; (fill(h.loan.place, obj) >= Maybe && !(smart(obj) && (took_element || (!st.fill.contains(h.loan.place) && relied_member(h.loan.place, e->args()[self], &what))))) || element_unknown(h.loan.place, obj, e->args()[self])) {
                     report(e->loc, "dereferencing " + name(h.loan.place.root) + ", which may be empty here: check it first (if (p)), or give it a value");
                     st.fill[h.loan.place] = Full;
@@ -1954,10 +1970,20 @@ struct CxxFlow {
         return true;
     }
     // A reference that could empty what others rely on.
+    // _Nullable members this function makes a writable reference to, and where it reads one after a check. The
+    // reference may empty the member anywhere, so no check of it in the function counts.
+    Vec<const Field*> handed;
+    Vec<Pair<const Field*, SrcLoc>> checked;
+    const Field* nullable_member(const CxxPlace& x) {
+        const CxxClass* in = nullptr;
+        const Field* f = field_of(x, &in);
+        return f && in->facts && in->facts->nullable_fields.contains(f->name) ? f : nullptr;
+    }
     void hand_out(const CxxLoans& l, const Type* t, SrcLoc at) {
         CxxLoans told;
         if (t->kind != TypeKind::Ref || t->rref || !ty.writes(t)) return;
         for (const CxxHeld& h : l) {
+            if (const Field* f = smart(ty.cls(CxxTypes::pointee(t))) ? nullable_member(h.loan.place) : nullptr) handed.push_back(f);
             String what;
             if (smart(ty.cls(CxxTypes::pointee(t))) && relied_on(h.loan.place, &what))
                 report(at, "a non-const reference to " + what + " could empty it, and code that uses it does not check: make the reference const"), told.push_back(h);
@@ -2198,7 +2224,7 @@ struct CxxFlow {
                 if (ty.borrows(v->ty) && !(top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) && !x.loans.empty()
                     && !initialized_by_call(top, v))
                     set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
-                if (ref) hand_out(st.held[v], v->ty, s->loc);
+                if (ref) reference_from(s->expr), hand_out(st.held[v], v->ty, s->loc);
                 if (top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) top = strip(top->b);
                 if (ref && !v->ty->rref && !v->is_temp && !CxxTypes::is_const(v->ty->base) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
                     if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || k->name == "std::optional") && k->borrows)
@@ -2275,6 +2301,7 @@ struct CxxFlow {
                 if (s->expr || ret) picks_own(s);
                 referring = s->expr && refers(fn->ty->base);
                 CxxValue v = value(s->expr);
+                if (s->expr && fn->ty->base->kind == TypeKind::Ref) reference_from(s->expr);
                 if (s->expr) hand_out(v.loans, fn->ty->base, s->loc);
                 returns(v.loans, s->loc);
                 left_behind();
@@ -2587,6 +2614,9 @@ struct CxxFlow {
         proving = asked_to_prove();
         stmt(body);
         if (cxx_gave_up) error(fn->loc, "this function is too complicated to check what it borrows; split it up");
+        for (auto& [f, at] : checked)
+            if (std::ranges::contains(handed, f))
+                report(at, "a reference made in this function could empty member '" + String(interner().name(f->name)) + "', so a check of it does not hold: do not make a non-const reference to it");
         reaches_end(closing);
         if (!st.dead) left_behind();
     }

@@ -74,7 +74,7 @@ static const Pair<const char*, long> cxx_feature_macros[] = {
     {"__cpp_lib_constexpr_iterator", 201811}, {"__cpp_lib_constexpr_memory", 202202},
     {"__cpp_lib_constexpr_string_view", 201811},
     {"__cpp_lib_containers_ranges", 202202}, {"__cpp_lib_enable_shared_from_this", 201603},
-    {"__cpp_lib_flat_map", 202207}, {"__cpp_lib_flat_set", 202207}, {"__cpp_lib_format_uchar", 202311},
+    {"__cpp_lib_format_uchar", 202311},
     {"__cpp_lib_generator", 202207}, {"__cpp_lib_incomplete_container_elements", 201505},
     {"__cpp_lib_is_implicit_lifetime", 202302}, {"__cpp_lib_list_remove_return_type", 201806},
     {"__cpp_lib_make_reverse_iterator", 201402}, {"__cpp_lib_mdspan", 202207},
@@ -135,6 +135,7 @@ bool strict_dump = false;
 bool strict_ownership = true;
 bool strict_bounds_off = false;
 bool strict_redeclared = true;
+bool strict_macros = true;
 bool strict_rules = false;
 i64 c_stdc_version = 202311;
 bool gnu89_inline = false;

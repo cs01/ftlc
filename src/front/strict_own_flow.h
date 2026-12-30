@@ -89,6 +89,7 @@ struct OwnState {
     OrderedMap<OwnV, Shared<const OwnNode>> n;
     OrderedMap<OwnV, OwnFields> f; // by struct variable, or by the pointer variable that reaches the struct
     Vec<const Var*> held;
+    bool ended = false; // an error, or a call that does not come back: no path goes on from here
 };
 struct OwnVal {
     enum Kind : u8 { None, Pointer, Address, Local, Null, Owner, OwnerOf, Static, Function, Raw, View, ViewAt } k = None;
@@ -116,8 +117,6 @@ struct OwnFlow {
     Vec<Vec<u32>> users;
     OrderedMap<String, OwnMaker> makers;
     OwnMaker mixed;
-    OrderedMap<u32, OwnState> in;
-    Vec<u32> work;
     i32 first_borrow = -1;
     OrderedMap<u64, OwnV> view_fields;
     UnorderedSet<OwnV> joined;
@@ -131,17 +130,17 @@ struct OwnFlow {
     bool failed = false;
     SrcLoc fail_at{};
     String message;
+    SrcLoc edge_at{}; // where paths meet: the jump that arrives
+    bool told = false; // the error to report: the first one in the last sweep
+    bool rehearsing = false;
     u32 split_at = 0;
     bool named_views = false;
 
     OwnFlow(Parser& p, OwnRules& r, const OwnBody& b) : p(p), r(r), b(b), f(b.f), unsafe_fn(r.unsafe(b.f)), next_id(u32(b.ins.size())) {
         vals.resize(b.ins.size() + 1);
         users.resize(b.ins.size());
-        for (u32 i = 1; i < b.ins.size(); ++i) {
+        for (u32 i = 1; i < b.ins.size(); ++i)
             for (u32 v : b.ins[i].in) users[v].push_back(i);
-            for (const auto& x : b.ins[i].pass)
-                for (u32 v : x) users[v].push_back(i);
-        }
     }
 
     const OwnIns& ins(OwnV v) const { return b.ins[v < b.ins.size() ? v : 0]; }
@@ -153,7 +152,7 @@ struct OwnFlow {
 
     void fail(String m) {
         if (failed) return;
-        failed = true, message = std::move(m), fail_at = cur ? ins(cur).loc : b.loc;
+        failed = true, message = std::move(m), fail_at = cur ? ins(cur).loc : edge_at;
         if (!fail_at.line) fail_at = b.loc;
     }
     // Safe C tells this at the return when it checks ownership, else at the end of the body.
@@ -186,7 +185,12 @@ struct OwnFlow {
         return it == st.n.end() ? nullptr : it->second.get();
     }
     static void put(OwnState& st, OwnV v, OwnNode n) { st.n[v] = std::make_shared<const OwnNode>(std::move(n)); }
-    void put(OwnV v, OwnNode n) { put(*s, v, std::move(n)); }
+    void put(OwnV v, OwnNode n) {
+        // An owner known null points to nothing, so none of its fields owns anything.
+        if (n.k == OwnNode::Own && n.null)
+            if (auto it = s->f.find(v); it != s->f.end()) it->second = {}, it->second.all_empty = true;
+        put(*s, v, std::move(n));
+    }
     template <class F>
     static void edit(OwnState& st, OwnV v, F&& change) {
         auto it = st.n.find(v);
@@ -440,15 +444,16 @@ struct OwnFlow {
             if (result) return fail("this call's result owns memory that is never freed; keep it in an '_Owned' variable, and free it");
         }
     }
+    const Plugin::Block& block_of(u32 step) const { return b.blocks[ins(step).block]; }
+    u32 block_end(u32 step) const { return block_of(step).first + block_of(step).count; }
     // 'if ((p = f()) == NULL)' tests the value that was stored, not a load of p.
     OwnV just_stored_to(OwnV v, u32 at) const {
         for (int i = 0; v && i < 4; ++i) {
-            const Vec<u32>& ops = b.blocks[ins(at).block].ops;
-            for (usize k = 0; k < ops.size(); ++k) {
-                if (!is(ops[k], OwnOp::Store) || ins(ops[k]).in[0] != v) continue;
-                for (usize q = k + 1; q < ops.size(); ++q) {
-                    if (ops[q] == at) return ins(ops[k]).in[1];
-                    const OwnOp op = ins(ops[q]).op;
+            for (u32 k = block_of(at).first; k < at; ++k) {
+                if (!is(k, OwnOp::Store) || ins(k).in[0] != v) continue;
+                for (u32 q = k + 1; q <= at; ++q) {
+                    if (q == at) return ins(k).in[1];
+                    const OwnOp op = ins(q).op;
                     if (op != OwnOp::Null && op != OwnOp::Num && op != OwnOp::Const && op != OwnOp::Cast && op != OwnOp::Cmp && op != OwnOp::Not) break;
                 }
             }
@@ -604,11 +609,8 @@ struct OwnFlow {
         if (!h)
             return fail("'" + OwnRules::field_name(ins(at).sd, need[0]) + "' points into the pool '" + OwnRules::field_name(ins(at).sd, ins(at).field)
                         + "' owns, and is set to null with it; reach the struct through a variable");
-        const Vec<u32>& ops = b.blocks[ins(op).block].ops;
-        usize i = 0;
-        while (i < ops.size() && ops[i] != op) ++i;
-        for (++i; i < ops.size() && !need.empty(); ++i) {
-            const OwnIns& q = ins(ops[i]);
+        for (u32 i = op + 1; i < block_end(op) && !need.empty(); ++i) {
+            const OwnIns& q = ins(i);
             if (q.op == OwnOp::Store) {
                 if (is(q.in[0], OwnOp::Null) && is(q.in[1], OwnOp::Field)) {
                     const OwnHome sh = field_home(q.in[1], ins(q.in[1]).field);
@@ -617,7 +619,7 @@ struct OwnFlow {
                 continue;
             }
             if (q.op == OwnOp::Load && is(q.in[0], OwnOp::Field) && contains(need, ins(q.in[0]).field)) break;
-            if (q.op == OwnOp::Call || q.op >= OwnOp::Br) break;
+            if (q.op == OwnOp::Call || q.op >= OwnOp::If) break;
         }
         if (need.empty()) return;
         OwnHome d = h;
@@ -898,21 +900,14 @@ struct OwnFlow {
     }
     // The other half of a '_Take'.
     u32 take_store(u32 load) const {
-        const Vec<u32>& ops = b.blocks[ins(load).block].ops;
-        for (usize i = 0; i < ops.size(); ++i)
-            if (ops[i] == load)
-                for (++i; i < ops.size(); ++i)
-                    if (ins(ops[i]).op == OwnOp::Store && ins(ops[i]).take) return ops[i];
+        for (u32 i = load + 1; i < block_end(load); ++i)
+            if (ins(i).op == OwnOp::Store && ins(i).take) return i;
         return load;
     }
     u32 take_load(u32 store) const {
-        const Vec<u32>& ops = b.blocks[ins(store).block].ops;
-        u32 last = 0;
-        for (u32 q : ops) {
-            if (q == store) break;
-            if (ins(q).op == OwnOp::Load && ins(q).take) last = q;
-        }
-        return last;
+        for (u32 i = store; i-- > block_of(store).first;)
+            if (ins(i).op == OwnOp::Load && ins(i).take) return i;
+        return 0;
     }
     const OwnSlot* param_slot(OwnV slot) const {
         auto it = b.slots.find(slot);
@@ -1072,11 +1067,8 @@ struct OwnFlow {
     // The slot a view was just read from.
     OwnV view_slot(OwnV v) const {
         if (!is(v, OwnOp::Load) || !cur || ins(v).block != ins(cur).block) return 0;
-        const Vec<u32>& ops = b.blocks[ins(v).block].ops;
-        usize i = 0;
-        while (i < ops.size() && ops[i] != v) ++i;
-        for (++i; i < ops.size() && ops[i] != cur; ++i) {
-            const OwnOp op = ins(ops[i]).op;
+        for (u32 i = v + 1; i < cur; ++i) {
+            const OwnOp op = ins(i).op;
             if (op != OwnOp::Load && op != OwnOp::Const && op != OwnOp::Null && op != OwnOp::Num && op != OwnOp::Fn && op != OwnOp::Cast
                 && op != OwnOp::Field && op != OwnOp::Global) return 0;
         }
@@ -1252,16 +1244,24 @@ struct OwnFlow {
 
     // Defined in strict_own.cpp.
     void assign_borrow(OwnV a, OwnV from, bool cap);
-    void flow(u32 to, const Vec<u32>& args, OwnState o);
+    // What Plugin::solve runs.
+    using State = OwnState;
+    void step(u32 i, OwnState& st, bool settled);
+    bool branch(const Plugin::Block& at, const Plugin::Edge& to, OwnState& st);
+    bool join(OwnState& into, OwnState&& from, const Plugin::Edge& by, bool settled);
+    void end_path(OwnState& st, bool settled);
+    void solve(OwnState entry);
+    void meet(OwnState& old, const OwnState& o, u32 to, bool& changed);
+    void choose(u32 i);
+    void lock_step(u32 i);
     void slot(u32 i);
     void cast(u32 i);
     void load(u32 i);
     void store(u32 i);
     void call(u32 i);
     void ret(u32 i);
-    void step(u32 i);
+    void rule(u32 i);
     void test_edge(OwnState& e, const NullTest& t, bool null);
-    void block(u32 at);
     void signal_handler(OwnV v);
     bool constant_ok(const OwnIns& c, const Type* t) const;
     bool into_local(OwnV v) const;

@@ -1,8 +1,11 @@
 // MIT License, see LICENSE
-// --strict ownership: turns a checked body into the basic blocks of
-// strict_own.h, which outlive the tree. Every variable starts out as a Slot at
-// the top of its scope, so a loop round leaves the last round's variables and
-// enters new ones.
+// --strict ownership: reads a body's control-flow graph (plugin/analysis.h) as
+// the steps of strict_own.h, which outlive the tree. Blocks, edges and the order
+// of evaluation are the graph's. What is decided here is ownership's own view of
+// one element: which step an operand is, how a struct moves, what a cast keeps.
+//
+// A variable's Slot stands where its scope starts, so a loop round leaves the
+// last round's variables and enters new ones.
 
 #include "front/strict_own.h"
 
@@ -10,91 +13,81 @@ namespace Ftl {
 namespace {
 
 struct OwnLower {
+    using Element = Plugin::Element;
+    using EK = Element::Kind;
+    using Edge = Plugin::Edge;
+    static constexpr u32 none = Plugin::no_step;
+
     Parser& p;
     OwnRules& r;
     OwnBody& b;
-    u32 cur = 0;
-    struct Scope {
-        u32 id, block, at; // where its slots go
-        Vec<u32> slots;
-    };
-    Vec<Scope> scopes;
-    UnorderedMap<const Var*, u32> slot_of, temp_value;
-    UnorderedMap<i64, u32> labels;
-    UnorderedSet<const Var*> sized; // variable length arrays: the tree allocates and frees them
-    Vec<u32> breaks, continues;
-    struct Case {
-        Vec<u32> to;
-        bool has_default = false;
-    };
-    Vec<Case*> switches;
-    int unsafe = 0;
-    u32 result = 0;
-    Vec<u32> gotos; // computed ones
-    Vec<u32>* made_numbers = nullptr; // the pointers that the number being computed was made from
-    const Var* only_returned = nullptr; // a struct that every return returns lives in the caller's place from the start
+    const Plugin::FunctionIn& in;
+    u32 cur = none; // the block being read
+    bool unsafe = false;
 
-    OwnLower(Parser& p, OwnRules& r, OwnBody& b) : p(p), r(r), b(b) {}
+    // By element.
+    Vec<u32> val;    // the step that is its value or its address, 0 for none
+    Vec<u32> user;   // the element that takes it as an operand
+    Vec<bool> quiet; // part of a constant list, which is checked as one value
+    // How a struct value is held: at an address, as the result of a call, or as the braced list 'val' that is not written yet.
+    enum Held : u8 { At, Made, Listed };
+    Vec<Held> held;
+
+    UnorderedMap<const Var*, const Stmt*> decls;
+    UnorderedMap<const Var*, u32> slot_of, temp_value, scope_of;
+    // A struct temporary that is written once and read once stands for what was written.
+    struct Passing {
+        u32 writes = 0, reads = 0, others = 0;
+        bool argument = false; // its address is an argument, after the call that fills it
+        Held held = At;
+        u32 val = 0;
+        bool stands() const { return writes == 1 && reads == 1 && !others && !argument; }
+    };
+    UnorderedMap<const Var*, Passing> passing;
+    UnorderedSet<const Var*> sized;      // variable length arrays: the tree allocates and frees them
+    UnorderedMap<u32, u32> merged_at;    // by Merge of a struct: where its arms put it
+    Vec<Pair<u32, u32>> arms;            // Choose steps and the Merge element each waits for
+    u32 result = 0;
+    const Var* only_returned = nullptr;  // a struct that every return returns lives in the caller's place from the start
+
+    OwnLower(Parser& p, OwnRules& r, OwnBody& b, const Plugin::FunctionIn& in)
+        : p(p), r(r), b(b), in(in), val(in.elements.size()), user(in.elements.size(), none), quiet(in.elements.size()), held(in.elements.size()) {}
 
     // ---- Building
 
-    u32 block() { return b.blocks.push_back({}), u32(b.blocks.size() - 1); }
     OwnIns make(OwnOp op, SrcLoc loc, OwnT ty = {}) const {
         OwnIns i;
-        i.op = op, i.loc = loc, i.ty = ty, i.unsafe = unsafe > 0;
+        i.op = op, i.loc = loc, i.ty = ty, i.unsafe = unsafe;
         return i;
     }
     u32 put(OwnIns i) {
         i.block = cur;
         b.ins.push_back(std::move(i));
-        const u32 id = u32(b.ins.size() - 1);
-        b.blocks[cur].ops.push_back(id);
-        return id;
+        return u32(b.ins.size() - 1);
     }
-    u32 emit(OwnOp op, SrcLoc loc, OwnT ty, std::initializer_list<u32> in = {}) {
+    u32 emit(OwnOp op, SrcLoc loc, OwnT ty, std::initializer_list<u32> on = {}) {
         OwnIns i = make(op, loc, ty);
-        i.in.assign(in.begin(), in.end());
+        i.in.assign(on.begin(), on.end());
         return put(std::move(i));
     }
-    bool ended() const {
-        const auto& ops = b.blocks[cur].ops;
-        return !ops.empty() && b.ins[ops.back()].op >= OwnOp::Br;
-    }
-    void go(u32 to, SrcLoc loc, u32 pass = 0, bool phi = false) {
-        if (ended()) return;
-        OwnIns i = make(OwnOp::Br, loc);
-        i.to.push_back(to), i.pass.push_back({});
-        if (phi) i.pass[0].push_back(pass);
-        put(std::move(i));
-    }
-    void stop(SrcLoc loc) {
-        emit(OwnOp::Stop, loc, {});
-        cur = block();
-    }
-    void start(u32 to, SrcLoc loc) { go(to, loc), cur = to; }
-
-    u32 slot(OwnSlot s, SrcLoc loc) {
-        Scope& at = scopes.back();
+    u32 slot(OwnSlot s, u32 scope, SrcLoc loc) {
         OwnIns i = make(OwnOp::Slot, loc, s.ty);
-        i.addr = true, i.block = at.block, i.unsafe = false;
-        b.ins.push_back(std::move(i));
-        const u32 id = u32(b.ins.size() - 1);
-        auto& ops = b.blocks[at.block].ops;
-        ops.insert(ops.begin() + at.at++, id);
-        // Two scopes may start in one block: the later one has moved along.
-        for (Scope& x : scopes)
-            if (&x != &at && x.block == at.block && x.at >= at.at) ++x.at;
-        if (!s.temp || !s.name.empty()) s.scope = at.id;
+        i.addr = true, i.unsafe = false;
+        const u32 id = put(std::move(i));
+        if (!s.temp || !s.name.empty()) s.scope = scope;
         s.pointer = OwnRules::ptr(s.ty);
         s.owned = s.owned || (s.pointer && OwnRules::owned(s.ty));
         b.slots.emplace(id, std::move(s));
         return id;
     }
-    void open() {
-        b.scope_up.push_back(scopes.empty() ? 0 : scopes.back().id);
-        scopes.push_back({u32(b.scope_up.size() - 1), cur, u32(b.blocks[cur].ops.size()), {}});
+    // Scope 0 is not known. The parameters' scope and the function's own braces end together.
+    u32 own_scope(u32 id) const {
+        if (id == none) return 0;
+        const Stmt* s = in.body.stmt();
+        return id == 1 && s && s->kind == StmtKind::Block && s->is_default ? 1 : id + 1;
     }
-    void close() { scopes.pop_back(); }
+    // The operand's step, 0 for an operand that is no value.
+    u32 of(u32 e) const { return e == none ? 0 : val[e]; }
 
     // ---- Types
 
@@ -207,6 +200,71 @@ struct OwnLower {
         }
     }
 
+    // ---- What the graph's operands are
+
+    const Expr* expr(u32 e) const { return in.elements[e].node.expr(); }
+    u32 operand(u32 e, usize i = 0) const { return in.operands_of(in.elements[e])[i]; }
+    static bool lists_locals(EK k) { return k == EK::ScopeStart || k == EK::ScopeEnd || k == EK::TempEnd; }
+    static bool local_temp(const Var* v) { return v->is_temp && !v->global; }
+    // A scalar the parser keeps between two steps: it stands for its value.
+    bool carries(const Var* v) const { return local_temp(v) && v->ty->is_scalar() && !v->addr_taken && !decls.contains(v); }
+    static const Expr* bare(const Expr* e) {
+        while (e->kind == ExprKind::Cast) e = e->a;
+        return e;
+    }
+    static bool zero_int(const Expr* e) { return bare(e)->kind == ExprKind::Int && !bare(e)->ival; }
+    // The two ways a pointer is compared: as itself, or as the number the parser made of it.
+    static const Expr* compared(const Expr* e) {
+        if (e->ty->is_ptr()) return e;
+        if (e->kind == ExprKind::Cast && e->ty->is_integer() && e->ty->size == 8 && e->a->ty->is_ptr()) return e->a;
+        return nullptr;
+    }
+    static bool compares_pointers(const Expr* e) {
+        const Expr *x = compared(e->a), *y = compared(e->b);
+        return (x || y) && (x || zero_int(e->a)) && (y || zero_int(e->b));
+    }
+    // A pointer made a number only so that the element which takes it can compare, subtract or call it.
+    bool still_pointer(u32 e) const {
+        if (!compared(expr(e)) || user[e] == none) return false;
+        for (u32 at = e, u = user[e]; u != none; at = u, u = user[u]) {
+            const Expr* x = expr(u);
+            const EK k = in.elements[u].kind;
+            if (k == EK::Call && x->fn && x->fn->dispatcher) return at == operand(u, x->fn->fp_id);
+            if (k != EK::Value || !x) return false;
+            if (at == e) {
+                if (x->kind >= ExprKind::Eq && x->kind <= ExprKind::Ge) return compares_pointers(x);
+                if (x->kind == ExprKind::Sub) return !x->ty->is_ptr() && compared(x->a) && compared(x->b);
+                if (x->kind == ExprKind::Syscall) return true;
+                if (x->kind == ExprKind::Cast && x->ty->is_ptr()) return !zero_int(x->a);
+            }
+            if (x->kind != ExprKind::Cast || x->ty->is_ptr()) return false;
+        }
+        return false;
+    }
+    u32 number(SrcLoc loc, i64 k = 0) {
+        OwnIns i = make(OwnOp::Num, loc, {Types::int_type, nullptr, 0});
+        i.k = k;
+        return put(std::move(i));
+    }
+    u32 unknown(const Expr* e) { return emit(OwnOp::None, e->loc, {e->ty, nullptr, 0}); }
+    u32 pointer(u32 v, const Expr* e) { return v ? v : unknown(e); }
+    u32 scalar(u32 v, const Expr* e, SrcLoc loc) { return v ? v : e->ty->is_ptr() ? unknown(e) : number(loc); }
+    u32 load(u32 at, OwnT ty, SrcLoc loc) { return emit(OwnOp::Load, loc, ty, {at}); }
+    u32 store(u32 v, u32 at, SrcLoc loc) { return emit(OwnOp::Store, loc, b.ins[v].ty, {v, at}); }
+    u32 function(const Func* f, const Expr* e) {
+        OwnIns i = make(OwnOp::Fn, e->loc, {e->ty, nullptr, 0});
+        i.fn = f;
+        return put(std::move(i));
+    }
+    // A pointer or number as a truth value. 0: nothing is known of it.
+    u32 truth(u32 v, const Expr* e) {
+        if (!e->ty->is_ptr()) return v;
+        OwnIns i = make(OwnOp::Cast, e->loc, {Types::int_type, nullptr, 0});
+        i.eq = true;
+        i.in.push_back(pointer(v, e));
+        return put(std::move(i));
+    }
+
     // ---- Addresses
 
     u32 var_addr(const Var* v, SrcLoc loc) {
@@ -215,168 +273,154 @@ struct OwnLower {
             i.addr = true, i.var = v;
             return put(std::move(i));
         }
-        auto it = slot_of.find(v);
-        if (it != slot_of.end()) return it->second;
+        if (auto it = slot_of.find(v); it != slot_of.end()) return it->second;
+        // No path in order entered its scope: a jump did. A step no rule knows, so its use is refused.
+        if (!v->is_temp) {
+            OwnIns i = make(OwnOp::None, loc, {v->ty, nullptr, 0});
+            i.addr = true;
+            return put(std::move(i));
+        }
         OwnSlot s;
-        s.var = v, s.ty = OwnRules::of_var(p.strict_ann(v), v->ty->kind == TypeKind::Ref ? v->ty->base : v->ty);
-        s.temp = v->is_temp;
-        if (!s.temp) s.name = String(OwnRules::name(v));
-        const u32 at = slot(std::move(s), loc);
+        s.var = v, s.ty = OwnRules::of_var(p.strict_ann(v), v->ty), s.temp = true;
+        const u32 at = slot(std::move(s), 0, loc);
         slot_of.emplace(v, at);
         return at;
     }
-    u32 addr(const Expr* e) {
-        const Quiet q(*this, e);
+    u32 member(u32 at, OwnT ty, const StructDef* sd, i32 field, SrcLoc loc) {
+        OwnIns i = make(OwnOp::Field, loc, ty);
+        i.addr = true, i.sd = sd, i.field = field;
+        i.in.push_back(at);
+        return put(std::move(i));
+    }
+    // Where an element's object is. A struct value that is nowhere yet gets a place.
+    u32 address(u32 e) {
+        const Expr* x = expr(e);
+        const EK k = in.elements[e].kind;
+        if (k == EK::Place || (x->ty->is_struct() ? (k == EK::Load || k == EK::Merge) && held[e] == At && val[e] : x->ty->kind == TypeKind::Array)) return val[e];
+        // The value of 'a = b' is not a, but a copy that ends with the statement.
+        OwnSlot s;
+        s.ty = {x->ty, nullptr, 0}, s.temp = true;
+        const u32 at = slot(std::move(s), 0, x->loc);
+        if (x->ty->is_struct()) write(e, at);
+        else if (val[e]) store(val[e], at, x->loc);
+        return at;
+    }
+    u32 place(u32 i, const Expr* e) {
+        const u32 u = user[i];
+        const EK by = u == none ? EK::Value : in.elements[u].kind;
         switch (e->kind) {
-            case ExprKind::Var: return var_addr(e->var, e->loc);
-            case ExprKind::Member: {
-                const u32 base = addr(e->a);
-                OwnIns i = make(OwnOp::Field, e->loc, ann(e));
-                i.addr = true, i.sd = OwnRules::rec(e->a->ty), i.field = field_of(e);
-                i.in.push_back(base);
-                return put(std::move(i));
+            case ExprKind::Var: {
+                const Var* v = e->var;
+                if (temp_value.contains(v) || (carries(v) && (by == EK::Load || by == EK::Store))) return 0;
+                if (const Passing* t = passes(v); t && (t->stands() || fills(i))) return 0;
+                // '(void)global;' touches nothing.
+                if (v->global && by == EK::Load && e->ty->is_struct() && user[u] == none) return 0;
+                return var_addr(v, e->loc);
             }
-            case ExprKind::Deref:
-                if (e->a->kind == ExprKind::Var && e->a->var->ty->kind == TypeKind::Ref) return var_addr(e->a->var, e->loc);
-                return rv(e->a);
-            case ExprKind::Comma: return eval(e->a), addr(e->b);
-            case ExprKind::Cast: return addr(e->a);
             case ExprKind::Str: {
-                OwnIns i = make(OwnOp::Const, e->loc, {e->ty, nullptr, 0});
-                i.addr = true, i.all_null = false;
-                return put(std::move(i));
+                if (by == EK::Init) return 0;
+                OwnIns s = make(OwnOp::Const, e->loc, {e->ty, nullptr, 0});
+                s.addr = true, s.all_null = false;
+                return put(std::move(s));
             }
-            default: {
-                // A struct value: give it a place.
-                OwnSlot s;
-                s.ty = {e->ty, nullptr, 0}, s.temp = true;
-                const u32 at = slot(std::move(s), e->loc);
-                if (e->ty->is_struct()) aggregate(e, at);
-                else if (const u32 v = rv(e)) store(v, at, e->loc);
-                return at;
-            }
+            case ExprKind::FuncRef: return by == EK::Value && u != none && expr(u)->kind == ExprKind::AddrOf ? 0 : function(e->fn, e);
+            case ExprKind::Member: return member(address(operand(i)), ann(e), OwnRules::rec(e->a->ty), field_of(e), e->loc);
+            default: return of(operand(i)); // '*p' is where p points, and a struct parameter is the reference it arrives as
         }
     }
-    struct Quiet {
-        OwnLower& l;
-        bool on;
-        template <class T>
-        Quiet(OwnLower& l, const T* x) : l(l), on(l.p.strict_in_unsafe(x)) { l.unsafe += on; }
-        ~Quiet() { l.unsafe -= on; }
-    };
 
-    u32 load(u32 at, OwnT ty, SrcLoc loc) { return emit(OwnOp::Load, loc, ty, {at}); }
-    u32 store(u32 v, u32 at, SrcLoc loc) { return emit(OwnOp::Store, loc, b.ins[v].ty, {v, at}); }
+    // ---- Structs
 
-    // ---- Values
-
-    void eval(const Expr* e) {
-        if (!e) return;
-        if (e->ty && e->ty->is_struct()) return discard(e);
-        rv(e);
+    Passing* passes(const Var* v) {
+        auto it = passing.find(v);
+        return it == passing.end() ? nullptr : &it->second;
     }
-    void discard(const Expr* e) {
-        const Quiet q(*this, e);
-        switch (e->kind) {
-            case ExprKind::Assign:
-                if (e->a->kind == ExprKind::Deref && result && e->a->a->kind == ExprKind::Var && OwnRules::name(e->a->a->var) == "__ret") {
-                    if (only_returned && e->b->kind == ExprKind::Var && e->b->var == only_returned) return;
-                    return aggregate(e->b, result);
-                }
-                {
-                    const u32 at = addr(e->a);
-                    return aggregate(e->b, at);
-                }
-            case ExprKind::Comma:
-                if (hidden_call(e)) return void(call(e->a, true));
-                eval(e->a);
-                return eval(e->b);
-            case ExprKind::Var: return;
-            default: addr(e);
+    // Is this '&tmp' (or the place in it) what a call that returns a struct is told to fill?
+    bool fills(u32 e) const {
+        u32 u = user[e];
+        if (in.elements[e].kind == EK::Place) {
+            if (u == none || in.elements[u].kind != EK::Value) return false;
+            e = u, u = user[e];
+        }
+        return u != none && in.elements[u].kind == EK::Call && expr(u)->fn && expr(u)->fn->hidden && operand(u) == e;
+    }
+    // Writes the struct value of element e to an address.
+    void write(u32 e, u32 at) {
+        const Expr* x = expr(e);
+        const SrcLoc loc = x->loc;
+        if (in.elements[e].kind == EK::Place && x->kind == ExprKind::Str) return void(store(emit(OwnOp::Const, loc, {x->ty, nullptr, 0}), at, loc));
+        switch (held[e]) {
+            case Made: return void(store(val[e], at, loc));
+            case Listed: {
+                usize next = 0;
+                const Span<const u32> on = in.operands_of(in.elements[val[e]]).subspan(1);
+                return list(expr(val[e]), b.ins[at].addr ? b.ins[at].ty : OwnRules::to(b.ins[at].ty), at, on, next);
+            }
+            case At:
+                if (val[e] != at) emit(OwnOp::Copy, loc, {x->ty, nullptr, 0}, {at, val[e] ? val[e] : unknown(x)});
+                return;
         }
     }
-    // A call that returns a struct is 'f(&tmp, ...), tmp'.
-    static bool hidden_call(const Expr* e) {
-        return e->kind == ExprKind::Comma && e->a->kind == ExprKind::Call && e->a->fn && e->a->fn->hidden;
+    // Where the arms of a '?:' put a struct: straight into the variable that gets it, if there is one.
+    u32 merge_place(u32 merge) {
+        if (auto it = merged_at.find(merge); it != merged_at.end()) return it->second;
+        const Expr* to = goes_to(merge);
+        return to->kind == ExprKind::Var ? var_addr(to->var, to->loc) : result;
     }
-    void aggregate(const Expr* e, u32 at) {
-        const Quiet q(*this, e);
-        const SrcLoc loc = e->loc;
-        switch (e->kind) {
-            case ExprKind::Comma:
-                if (hidden_call(e)) {
-                    const u32 v = call(e->a, true);
-                    store(v, at, loc);
-                    return;
-                }
-                if (e->a->kind == ExprKind::Assign && e->a->a->kind == ExprKind::Var && e->b->kind == ExprKind::Var
-                    && e->a->a->var == e->b->var && e->b->var->is_temp)
-                    return aggregate(e->a->b, at);
-                eval(e->a);
-                return aggregate(e->b, at);
-            case ExprKind::InitList: return list(e, b.ins[at].ty, at);
-            case ExprKind::Cond: {
-                const u32 yes = block(), no = block(), end = block();
-                cond(e->a, yes, no);
-                cur = yes, aggregate(e->b, at), go(end, loc);
-                cur = no, aggregate(e->third(), at), go(end, loc);
-                cur = end;
-                return;
-            }
-            case ExprKind::StmtExpr:
-                stmt(e->body_stmt());
-                if (e->a) aggregate(e->a, at);
-                return;
-            case ExprKind::Str: {
-                OwnIns i = make(OwnOp::Const, loc, {e->ty, nullptr, 0});
-                const u32 v = put(std::move(i));
-                store(v, at, loc);
-                return;
-            }
-            case ExprKind::Cast:
-                if (e->a->ty->is_struct()) return aggregate(e->a, at);
-                break;
-            case ExprKind::Assign: {
-                const u32 to = addr(e->a);
-                aggregate(e->b, to);
-                emit(OwnOp::Copy, loc, {e->ty, nullptr, 0}, {at, to});
-                return;
-            }
-            default: break;
-        }
-        const u32 from = addr(e);
-        emit(OwnOp::Copy, loc, {e->ty, nullptr, 0}, {at, from});
+    // The variable a struct '?:' is assigned to, or '*__ret'.
+    const Expr* goes_to(u32 merge) const {
+        const u32 u = user[merge];
+        if (u == none || in.elements[u].kind != EK::Store) return nullptr;
+        const Expr* to = expr(operand(u));
+        return (to->kind == ExprKind::Var && decls.contains(to->var)) || (to->kind == ExprKind::Deref && returns_through(to)) ? to : nullptr;
     }
+    static bool returns_through(const Expr* deref) {
+        return deref->a->kind == ExprKind::Var && OwnRules::name(deref->a->var) == "__ret";
+    }
+
     static bool skipped(const Expr* e) {
         return e->kind == ExprKind::InitList && e->ty && e->ty->kind == TypeKind::Void && e->args().empty();
     }
-    u32 zero(OwnT ty, u32 at, SrcLoc loc) {
-        OwnIns i = make(ty.t->is_ptr() ? OwnOp::Null : OwnOp::Const, loc, ty);
-        const u32 v = put(std::move(i));
-        return store(v, at, loc);
+    static usize leaves(const Expr* e) {
+        if (e->kind != ExprKind::InitList) return 1;
+        usize n = 0;
+        for (const Expr* x : e->args()) n += leaves(x);
+        return n;
     }
-    u32 member(u32 at, const StructDef* sd, usize i, SrcLoc loc) {
-        OwnIns x = make(OwnOp::Field, loc, r.field(sd, i));
-        x.addr = true, x.sd = sd, x.field = i32(i);
-        x.in.push_back(at);
-        return put(std::move(x));
+    // A list of constants is one step, so the elements its leaves became are none.
+    void quiet_constants(const Expr* e, Span<const u32> on, usize& next) {
+        bool all_null = true, known = true;
+        if (e->kind != ExprKind::InitList) return void(++next);
+        if (!constant(e, all_null, known)) {
+            for (const Expr* x : e->args()) quiet_constants(x, on, next);
+            return;
+        }
+        Vec<u32> work;
+        for (const usize end = next + leaves(e); next < end; ++next) work.push_back(on[next]);
+        while (!work.empty()) {
+            const u32 x = work.back();
+            work.pop_back();
+            if (x == none || quiet[x] || lists_locals(in.elements[x].kind)) continue;
+            quiet[x] = true;
+            for (u32 o : in.operands_of(in.elements[x])) work.push_back(o);
+        }
     }
-    void list(const Expr* e, OwnT ty, u32 at) {
+    u32 zero(OwnT ty, u32 at, SrcLoc loc) { return store(put(make(ty.t->is_ptr() ? OwnOp::Null : OwnOp::Const, loc, ty)), at, loc); }
+    // Writes a braced list. 'on' are the elements of its leaves, from 'next' on.
+    void list(const Expr* e, OwnT ty, u32 at, Span<const u32> on, usize& next) {
         const SrcLoc loc = e->loc;
         if (OwnIns c = make(OwnOp::Const, loc, ty); constant(e, c.all_null, c.known)) {
-            const u32 v = put(std::move(c));
-            store(v, at, loc);
-            return;
+            next += leaves(e);
+            return void(store(put(std::move(c)), at, loc));
         }
         const auto& xs = e->args();
         auto one = [&](const Expr* x, OwnT el, u32 to) {
             const SrcLoc l = x->loc.line ? x->loc : loc;
             if (skipped(x)) return void(zero(el, to, loc));
-            if (x->kind == ExprKind::InitList) return list(x, el, to);
-            if (!el.t->is_scalar()) return aggregate(x, to);
-            const u32 v = rv(x);
-            if (v || el.t->is_ptr()) store(v ? v : unknown(x), to, l);
-            else store(number(l), to, l);
+            if (x->kind == ExprKind::InitList) return list(x, el, to, on, next);
+            const u32 v = on[next++];
+            if (!el.t->is_scalar()) return write(v, to);
+            store(val[v] ? val[v] : el.t->is_ptr() ? unknown(x) : number(l), to, l);
         };
         if (ty.t->kind == TypeKind::Array) {
             OwnT el = ty;
@@ -396,135 +440,59 @@ struct OwnLower {
         if (sd->is_union) {
             if (xs.empty()) return void(zero(ty, at, loc));
             for (usize i = 0; i < xs.size() && i < sd->fields.size(); ++i)
-                if (!skipped(xs[i])) one(xs[i], r.field(sd, i), member(at, sd, i, xs[i]->loc));
+                if (!skipped(xs[i])) one(xs[i], r.field(sd, i), member(at, r.field(sd, i), sd, i32(i), xs[i]->loc));
             return;
         }
         for (usize i = 0; i < sd->fields.size(); ++i) {
             const bool given = i < xs.size() && !skipped(xs[i]);
             if (!given && sd->fields[i].in_union) continue;
-            const u32 to = member(at, sd, i, given && xs[i]->loc.line ? xs[i]->loc : loc);
-            if (given) one(xs[i], r.field(sd, i), to);
-            else zero(r.field(sd, i), to, loc);
+            const OwnT f = r.field(sd, i);
+            const u32 to = member(at, f, sd, i32(i), given && xs[i]->loc.line ? xs[i]->loc : loc);
+            if (given) one(xs[i], f, to);
+            else zero(f, to, loc);
         }
     }
 
-    u32 number(SrcLoc loc) { return emit(OwnOp::Num, loc, {Types::int_type, nullptr, 0}); }
-    u32 number(SrcLoc loc, i64 k) {
-        OwnIns i = make(OwnOp::Num, loc, {Types::int_type, nullptr, 0});
-        i.k = k, i.known = true;
-        return put(std::move(i));
-    }
-    u32 unknown(const Expr* e) { return emit(OwnOp::None, e->loc, {e->ty, nullptr, 0}); }
-    u32 phi(OwnT ty, SrcLoc loc) {
-        OwnIns i = make(OwnOp::Phi, loc, ty);
-        i.block = cur;
-        b.ins.push_back(std::move(i));
-        const u32 id = u32(b.ins.size() - 1);
-        b.blocks[cur].phis.push_back(id);
-        return id;
-    }
-    u32 convert(u32 v, const Expr* from, const Expr* e, OwnT ty) {
-        if (!v) return v;
-        const bool annotated = p.strict_cast_ann(e);
-        if (!annotated && OwnRules::same(from->ty, ty.t)) return v;
-        OwnIns i = make(OwnOp::Cast, e->loc, ty);
-        i.cast_from = from->ty;
-        i.in.push_back(v);
-        return put(std::move(i));
-    }
+    // ---- Values
 
-    // The two ways a pointer is compared: as itself, or as the number the parser made of it.
-    static const Expr* compared(const Expr* e) {
-        if (e->ty->is_ptr()) return e;
-        if (e->kind == ExprKind::Cast && e->ty->is_integer() && e->ty->size == 8 && e->a->ty->is_ptr()) return e->a;
-        return nullptr;
+    u32 number_of(const Expr* e) {
+        i64 k = 0;
+        return p.constant_int(const_cast<Expr*>(e), &k) ? number(e->loc, k) : 0;
     }
-    static bool zero_int(const Expr* e) {
-        while (e->kind == ExprKind::Cast) e = e->a;
-        return e->kind == ExprKind::Int && !e->ival;
-    }
-    u32 pointer(const Expr* e) {
-        const u32 v = rv(e);
-        return v ? v : unknown(e);
-    }
-
-    u32 rv(const Expr* e) {
-        const Quiet q(*this, e);
+    u32 value(u32 i, const Expr* e) {
         const SrcLoc loc = e->loc;
         const bool ptr = e->ty->is_ptr();
+        const Span<const u32> on = in.operands_of(in.elements[i]);
         switch (e->kind) {
             case ExprKind::Int:
                 if (!ptr) return number(loc, e->ival);
-                if (const Func* f = p.strict_named(e)) {
-                    OwnIns i = make(OwnOp::Fn, loc, {e->ty, nullptr, 0});
-                    i.fn = f;
-                    return put(std::move(i));
-                }
+                if (const Func* f = p.strict_named(e)) return function(f, e);
                 if (!e->ival) return emit(OwnOp::Null, loc, {e->ty, nullptr, 0});
                 {
-                    OwnIns i = make(OwnOp::Cast, loc, {e->ty, nullptr, 0});
-                    i.number = true;
-                    return put(std::move(i));
+                    OwnIns c = make(OwnOp::Cast, loc, {e->ty, nullptr, 0});
+                    c.number = true;
+                    return put(std::move(c));
                 }
-            case ExprKind::FuncRef: {
-                OwnIns i = make(OwnOp::Fn, loc, {e->ty, nullptr, 0});
-                i.fn = e->fn;
-                return put(std::move(i));
-            }
             case ExprKind::Float: return 0;
-            case ExprKind::Str: return addr(e);
-            case ExprKind::Var:
-                if (auto it = temp_value.find(e->var); it != temp_value.end()) return it->second;
-                [[fallthrough]];
-            case ExprKind::Member:
-            case ExprKind::Deref: {
-                if (e->ty->kind == TypeKind::Array || e->ty->is_struct()) return addr(e);
-                const u32 at = addr(e);
-                return at ? load(at, ann(e), loc) : 0;
-            }
-            case ExprKind::AddrOf: {
-                if (e->a->kind == ExprKind::Deref) return rv(e->a->a);
-                if (const Func* f = e->a->kind == ExprKind::FuncRef ? e->a->fn : nullptr) {
-                    OwnIns i = make(OwnOp::Fn, loc, {e->ty, nullptr, 0});
-                    i.fn = f;
-                    return put(std::move(i));
-                }
-                return addr(e->a);
-            }
+            case ExprKind::AddrOf: return address_of(i, e);
             case ExprKind::Add:
             case ExprKind::Sub: {
                 if (!ptr) {
-                    const Expr *l = compared(e->a), *s = compared(e->b);
-                    if (e->kind == ExprKind::Sub && l && s) {
-                        const u32 x = pointer(l), y = pointer(s);
+                    if (const Expr *l = compared(e->a), *s = compared(e->b); e->kind == ExprKind::Sub && l && s) {
+                        const u32 x = pointer(of(on[0]), l), y = pointer(of(on[1]), s);
                         return emit(OwnOp::Diff, loc, {e->ty, nullptr, 0}, {x, y});
                     }
-                    eval(e->a), eval(e->b);
                     return number_of(e);
                 }
                 const bool left = e->a->ty->is_ptr();
-                const u32 v = pointer(left ? e->a : e->b);
                 const Expr* by = left ? e->b : e->a;
-                eval(by);
+                const u32 v = pointer(of(on[!left]), left ? e->a : e->b);
                 const OwnIns& from = b.ins[v];
-                OwnT ty = from.addr ? OwnT{e->ty->base, from.ty.s, from.ty.l} : OwnT{e->ty, from.ty.s, from.ty.l};
-                OwnIns i = make(OwnOp::Elem, loc, ty);
-                i.addr = from.addr;
-                i.k = by->kind == ExprKind::Int ? by->ival : -1;
-                i.in.push_back(v);
-                return put(std::move(i));
-            }
-            case ExprKind::PreInc:
-            case ExprKind::PostInc: {
-                const u32 at = addr(e->a);
-                const u32 v = load(at, ann(e->a), loc);
-                if (!ptr) return store(number(loc), at, loc), 0;
-                OwnIns i = make(OwnOp::Elem, loc, b.ins[v].ty);
-                i.k = 1;
-                i.in.push_back(v);
-                const u32 n = put(std::move(i));
-                store(n, at, loc);
-                return e->kind == ExprKind::PreInc ? n : v;
+                OwnIns x = make(OwnOp::Elem, loc, {from.addr ? e->ty->base : e->ty, from.ty.s, from.ty.l});
+                x.addr = from.addr;
+                x.k = by->kind == ExprKind::Int ? by->ival : -1;
+                x.in.push_back(v);
+                return put(std::move(x));
             }
             case ExprKind::Neg:
             case ExprKind::BitNot:
@@ -535,167 +503,162 @@ struct OwnLower {
             case ExprKind::BitAnd:
             case ExprKind::BitOr:
             case ExprKind::BitXor:
-            case ExprKind::Div: return eval(e->a), eval(e->b), number_of(e);
+            case ExprKind::Div: return number_of(e);
             case ExprKind::Eq:
             case ExprKind::Ne:
             case ExprKind::Lt:
             case ExprKind::Le:
             case ExprKind::Gt:
             case ExprKind::Ge: {
+                if (!compares_pointers(e)) return number(loc);
                 const Expr *x = compared(e->a), *y = compared(e->b);
-                if (!x && !y) return eval(e->a), eval(e->b), number(loc);
-                const bool xz = !x && zero_int(e->a), yz = !y && zero_int(e->b);
-                if ((!x && !xz) || (!y && !yz)) return eval(e->a), eval(e->b), number(loc);
-                const u32 l = xz ? emit(OwnOp::Null, loc, {y->ty, nullptr, 0}) : pointer(x);
-                const u32 s = yz ? emit(OwnOp::Null, loc, {x->ty, nullptr, 0}) : pointer(y);
-                OwnIns i = make(OwnOp::Cmp, loc, {e->ty, nullptr, 0});
-                i.eq = e->kind == ExprKind::Eq, i.ord = e->kind != ExprKind::Eq && e->kind != ExprKind::Ne;
-                i.in = {l, s};
-                return put(std::move(i));
+                OwnIns c = make(OwnOp::Cmp, loc, {e->ty, nullptr, 0});
+                c.eq = e->kind == ExprKind::Eq, c.ord = e->kind != ExprKind::Eq && e->kind != ExprKind::Ne;
+                c.in = {x ? pointer(of(on[0]), x) : emit(OwnOp::Null, loc, {y->ty, nullptr, 0}), 0};
+                c.in[1] = y ? pointer(of(on[1]), y) : emit(OwnOp::Null, loc, {x->ty, nullptr, 0});
+                return put(std::move(c));
             }
             case ExprKind::LogNot: {
-                const u32 v = truth(e->a);
+                const u32 v = truth(of(on[0]), e->a);
                 return v ? emit(OwnOp::Not, loc, {e->ty, nullptr, 0}, {v}) : 0;
             }
-            case ExprKind::LogAnd:
-            case ExprKind::LogOr: {
-                const u32 rest = block(), end = block();
-                const bool both = e->kind == ExprKind::LogAnd;
-                cond(e->a, both ? rest : end, both ? end : rest);
-                cur = rest;
-                truth(e->b);
-                go(end, loc);
-                cur = end;
-                return number(loc);
-            }
-            case ExprKind::Cond: {
-                bool n1 = true, k1 = true, n2 = true, k2 = true;
-                if (ptr && constant(e->b, n1, k1) && constant(e->third(), n2, k2)) {
-                    truth(e->a);
-                    const u32 x = pointer(e->b), y = pointer(e->third());
-                    return n1 ? y : x;
-                }
-                const u32 yes = block(), no = block(), end = block();
-                cond(e->a, yes, no);
-                cur = yes;
-                const u32 x = ptr ? pointer(e->b) : (eval(e->b), 0u);
-                go(end, loc, x, ptr);
-                cur = no;
-                const u32 y = ptr ? pointer(e->third()) : (eval(e->third()), 0u);
-                go(end, loc, y, ptr);
-                cur = end;
-                return ptr ? phi(ann(e), loc) : 0;
-            }
-            case ExprKind::Assign: return assign(e);
-            case ExprKind::Comma:
-                eval(e->a);
-                return rv(e->b);
-            case ExprKind::StmtExpr: {
-                // Its value outlives the block, so it is read before the block's variables end.
-                if (!e->a) return stmt(e->body_stmt()), 0;
-                return statement_value(e);
-            }
-            case ExprKind::Cast: return cast(e);
-            case ExprKind::Call: return call(e, false);
+            case ExprKind::StmtExpr: return leaves_scope(i, e);
+            case ExprKind::Cast: return cast(i, e);
             case ExprKind::Syscall: {
-                OwnIns i = make(OwnOp::Atomic, loc, {e->ty, nullptr, 0});
+                OwnIns c = make(OwnOp::Atomic, loc, {e->ty, nullptr, 0});
                 const AsmOp op = AsmOp(e->ival & 0xff);
-                i.assembly = op == AsmOp::AsmStmt || op == AsmOp::Blob || op == AsmOp::Barrier;
-                for (usize k = 0; k < e->args().size(); ++k) {
-                    const Expr* a = e->args()[k];
-                    const Expr* as = compared(a);
-                    const u32 v = as ? pointer(as) : rv(a);
-                    if (as) i.in.push_back(v);
-                }
-                const u32 v = put(std::move(i));
+                c.assembly = op == AsmOp::AsmStmt || op == AsmOp::Blob || op == AsmOp::Barrier;
+                const usize first = on.size() - e->args().size();
+                for (usize k = 0; k < e->args().size(); ++k)
+                    if (const Expr* as = compared(e->args()[k])) c.in.push_back(pointer(of(on[first + k]), as));
+                const u32 v = put(std::move(c));
                 return ptr ? v : 0;
             }
-            case ExprKind::InitList: {
-                for (const Expr* a : e->args()) eval(a);
-                return 0;
-            }
-            default: break;
+            default: return ptr ? unknown(e) : 0;
         }
-        eval(e->a), eval(e->b), eval(e->third());
-        for (const Expr* a : e->args()) eval(a);
-        return ptr ? unknown(e) : 0;
     }
-    u32 number_of(const Expr* e) {
-        i64 k = 0;
-        if (p.constant_int(const_cast<Expr*>(e), &k)) return number(e->loc, k);
-        return 0;
+    // The value of '({ ... })' outlives its scope, so it is kept in a variable of the scope around it.
+    u32 leaves_scope(u32 i, const Expr* e) {
+        const u32 v = of(operand(i));
+        if (!e->ty->is_ptr()) return v;
+        OwnSlot t;
+        t.ty = {e->ty, nullptr, 0}, t.name = "({...})", t.temp = true;
+        const u32 at = slot(std::move(t), own_scope(std::ranges::find(in.scopes, i, &Plugin::Scope::value)->up), e->loc);
+        if (v) store(v, at, e->loc);
+        return load(at, {e->ty, nullptr, 0}, e->loc);
     }
-    u32 statement_value(const Expr* e) {
-        const Stmt* s = e->body_stmt();
-        const bool ptr = e->ty->is_ptr();
-        u32 at = 0;
-        if (ptr) {
-            OwnSlot t;
-            t.ty = {e->ty, nullptr, 0}, t.name = "({...})", t.temp = true;
-            at = slot(std::move(t), e->loc);
+    u32 address_of(u32 i, const Expr* e) {
+        const Expr* x = e->a;
+        if (x->kind == ExprKind::FuncRef) return function(x->fn, e);
+        const u32 on = operand(i);
+        const Expr* a = argument(i);
+        // A struct argument is the address of a copy. What the callee is given is what the copy holds.
+        if (a && a->kind == ExprKind::Comma && x->kind == ExprKind::Var && x->var->is_temp && x->ty->is_struct() && !fills(i)) {
+            const Passing* t = passes(x->var);
+            if (t && t->held == Made && t->val) store(t->val, val[on], a->loc);
+            if ((t && t->held == Made && t->val) || x->var->is_temp == Var::call_copy) return load(val[on], {x->ty, nullptr, 0}, a->loc);
         }
-        open();
-        body(s);
-        const u32 v = rv(e->a);
-        if (ptr && v) store(v, at, e->loc);
-        close();
-        return ptr ? load(at, {e->ty, nullptr, 0}, e->loc) : v;
+        return address(on);
+    }
+    // The argument that element i is, as written.
+    const Expr* argument(u32 i) const {
+        const u32 u = user[i];
+        if (u == none || in.elements[u].kind != EK::Call) return nullptr;
+        const Span<const u32> on = in.operands_of(in.elements[u]);
+        for (usize k = 0; k < on.size(); ++k)
+            if (on[k] == i) return expr(u)->args()[k];
+        return nullptr;
     }
 
-    // A pointer or number as a truth value. 0: nothing is known of it.
-    u32 truth(const Expr* e) {
-        const Quiet q(*this, e);
-        const u32 v = rv(e);
-        if (!e->ty->is_ptr()) return v;
-        OwnIns i = make(OwnOp::Cast, e->loc, {Types::int_type, nullptr, 0});
-        i.eq = true;
-        i.in.push_back(v ? v : unknown(e));
+    // The pointers the number of element e was made from.
+    void made_from(u32 e, Vec<u32>& out) const {
+        if (e == none) return;
+        const Element& x = in.elements[e];
+        if (x.kind == EK::Merge) {
+            for (u32 k = 0; k < e; ++k)
+                if (in.elements[k].kind == EK::Choose && operand(k, 1) == e) made_from(operand(k), out);
+            return;
+        }
+        if (x.kind == EK::Choose || lists_locals(x.kind)) return;
+        const Expr* c = x.kind == EK::Value ? x.node.expr() : nullptr;
+        if (c && c->kind == ExprKind::Cast && c->a->ty->is_ptr() != c->ty->is_ptr()) {
+            if (const u32 v = of(operand(e)); v && !c->ty->is_ptr() && !contains(out, v)) out.push_back(v);
+            return;
+        }
+        for (u32 o : in.operands_of(x)) made_from(o, out);
+    }
+    u32 convert(u32 v, const Expr* from, const Expr* e) {
+        const OwnT ty = ann(e);
+        if (!p.strict_cast_ann(e) && OwnRules::same(from->ty, ty.t)) return v;
+        OwnIns i = make(OwnOp::Cast, e->loc, ty);
+        i.cast_from = from->ty;
+        i.in.push_back(v);
         return put(std::move(i));
     }
-    void cond(const Expr* e, u32 yes, u32 no) {
-        const Quiet q(*this, e);
-        i64 k = 0;
-        if (!e->ty->is_ptr() && p.constant_int(const_cast<Expr*>(e), &k)) return go(k ? yes : no, e->loc);
-        const u32 v = truth(e);
-        if (ended()) return;
-        OwnIns i = make(OwnOp::If, e->loc);
-        i.in.push_back(v);
-        i.to = {yes, no}, i.pass.resize(2);
-        put(std::move(i));
-    }
-
-    u32 assign(const Expr* e) {
-        const Expr* lv = e->a;
-        if (lv->kind == ExprKind::Var && lv->var->is_temp && lv->ty->is_scalar() && !lv->var->addr_taken && !lv->var->global) {
-            const u32 v = rv(e->b);
-            temp_value[lv->var] = v ? v : lv->ty->is_ptr() ? unknown(e->b) : number(e->loc);
-            return temp_value[lv->var];
+    u32 cast(u32 i, const Expr* e) {
+        const u32 v = of(operand(i));
+        const Expr* from = e->a;
+        if (e->ty->kind == TypeKind::Void) {
+            if (from->ty->is_struct() && operand(i) != none) dropped(operand(i));
+            return 0;
         }
-        // The value first, as C's own order leaves open and a compiler does.
-        u32 v = rv(e->b);
-        if (!v) v = lv->ty->is_ptr() ? unknown(e->b) : number(e->loc);
-        const u32 at = addr(lv);
-        if (at) store(v, at, e->loc);
-        return v;
+        if (e->ty->kind == TypeKind::Bool && from->ty->is_ptr()) return truth(v, from);
+        if (e->ty->is_struct()) return held[i] = held[operand(i)], v;
+        if (!e->ty->is_ptr()) {
+            if (!from->ty->is_ptr() || !v || still_pointer(i)) return v;
+            OwnIns c = make(OwnOp::Cast, e->loc, {Types::int_type, nullptr, 0});
+            c.eq = true;
+            c.in.push_back(v);
+            return put(std::move(c)), 0;
+        }
+        if (from->ty->is_ptr()) return convert(pointer(v, from), from, e);
+        if (zero_int(from)) return emit(OwnOp::Null, e->loc, {e->ty, nullptr, 0});
+        // A pointer that went through a number the parser made is the same pointer.
+        if (const Expr* as = compared(from)) return convert(pointer(v, as), as, e);
+        OwnIns c = make(OwnOp::Cast, e->loc, {e->ty, nullptr, 0});
+        c.number = true;
+        made_from(operand(i), c.in);
+        return put(std::move(c));
     }
 
-    // '_Take(lv)' arrives as a cast around a statement expression that keeps the address of lv.
-    const Expr* taken(const Expr* e) const {
-        while (e->kind == ExprKind::Cast) e = e->a;
-        if (e->kind != ExprKind::StmtExpr) return nullptr;
-        const Expr* out = nullptr;
-        auto look = [&](auto& self, const Stmt* s) -> void {
-            if (!s || out) return;
-            if (s->kind == StmtKind::Decl && s->expr && s->expr->kind == ExprKind::Assign && s->expr->b->ty->is_ptr()) out = s->expr->b;
-            else
-                for (const Stmt* x : s->list()) self(self, x);
-        };
-        look(look, e->body_stmt());
-        return out;
+    // ---- Stores, calls, the arms of '?:'
+
+    void assign(u32 i, const Expr* e) {
+        const u32 to = operand(i), from = operand(i, 1);
+        const Expr* lv = expr(to);
+        if (lv->kind == ExprKind::Var) {
+            const Var* v = lv->var;
+            if (sized.contains(v)) return;
+            if (lv->ty->is_struct())
+                if (Passing* t = passes(v); t && t->stands()) {
+                    t->held = held[from], t->val = val[from];
+                    held[i] = t->held, val[i] = t->val;
+                    return;
+                }
+            if (carries(v)) {
+                val[i] = temp_value[v] = scalar(val[from], lv, e->loc);
+                return;
+            }
+        }
+        if (lv->ty->is_struct()) return write(from, val[to]), void(val[i] = val[to]);
+        val[i] = scalar(val[from], lv, e->loc);
+        if (val[to]) store(val[i], val[to], e->loc);
     }
-    u32 take(const Expr* place, const Expr* e) {
-        const u32 at = rv(place);
-        const OwnT ty = place->kind == ExprKind::AddrOf ? ann(place->a) : b.ins[at].addr ? b.ins[at].ty : OwnRules::to(ann(place));
+    void update(u32 i, const Expr* e) {
+        const u32 at = of(operand(i));
+        const u32 v = load(at, ann(e->a), e->loc);
+        if (!e->ty->is_ptr()) return void(store(number(e->loc), at, e->loc));
+        OwnIns x = make(OwnOp::Elem, e->loc, b.ins[v].ty);
+        x.k = 1;
+        x.in.push_back(v);
+        const u32 n = put(std::move(x));
+        store(n, at, e->loc);
+        val[i] = e->kind == ExprKind::PreInc ? n : v;
+    }
+    u32 take(u32 i, const Expr* e) {
+        const u32 at = of(operand(i));
+        const Expr* lv = expr(operand(i));
+        const OwnT ty = lv->kind != ExprKind::Deref ? ann(lv) : b.ins[at].addr ? b.ins[at].ty : OwnRules::to(ann(lv->a));
         OwnIns l = make(OwnOp::Load, e->loc, ty.t ? ty : OwnT{e->ty, nullptr, 0});
         l.take = true, l.in.push_back(at);
         const u32 v = put(std::move(l));
@@ -705,81 +668,71 @@ struct OwnLower {
         put(std::move(s));
         return v;
     }
-    u32 cast(const Expr* e) {
-        if (const StrictNote* n = p.strict_forge(e); n && n->kind == Ann::Take)
-            if (const Expr* at = taken(e)) return take(at, e);
-        const bool ptr = e->ty->is_ptr();
-        if (e->ty->kind == TypeKind::Void) {
-            if (e->a->ty->is_ptr() || e->a->ty->is_scalar()) return void(rv(e->a)), 0;
-            return eval(e->a), 0;
+    // Is a '?:' of two constant pointers just the one that is not null?
+    bool constant_arms(const Expr* e, bool& first_null) const {
+        bool k = true, second_null = true;
+        first_null = true;
+        return e->kind == ExprKind::Cond && e->ty->is_ptr() && constant(e->b, first_null, k) && constant(e->third(), second_null, k);
+    }
+    void choose(u32 i, const Expr* e) {
+        const u32 v = operand(i), merge = operand(i, 1);
+        if (v == none) return;
+        if (e->ty->is_struct()) return write(v, merge_place(merge));
+        if (!e->ty->is_ptr()) return;
+        if (bool first_null; constant_arms(e, first_null)) {
+            if (in.elements[i].arm == u8(first_null)) val[merge] = pointer(val[v], e);
+            return;
         }
-        if (e->ty->kind == TypeKind::Bool && e->a->ty->is_ptr()) return truth(e->a);
-        if (!ptr) {
-            const u32 v = rv(e->a);
-            if (!e->a->ty->is_ptr() || !v) return v;
-            if (made_numbers) made_numbers->push_back(v);
-            OwnIns i = make(OwnOp::Cast, e->loc, {Types::int_type, nullptr, 0});
-            i.eq = true;
-            i.in.push_back(v);
-            return put(std::move(i)), 0;
-        }
-        if (!e->a->ty->is_ptr()) {
-            if (zero_int(e->a)) return emit(OwnOp::Null, e->loc, {e->ty, nullptr, 0});
-            // A pointer that went through a number the parser made is the same pointer.
-            if (const Expr* as = compared(e->a); as && !as->ty->is_struct()) return convert(pointer(as), as, e, ann(e));
-            Vec<u32> from;
-            Vec<u32>* outer = exchange(made_numbers, &from);
-            rv(e->a);
-            made_numbers = outer;
-            OwnIns i = make(OwnOp::Cast, e->loc, {e->ty, nullptr, 0});
-            i.number = true;
-            for (u32 v : from)
-                if (!contains(i.in, v)) i.in.push_back(v);
-            return put(std::move(i));
-        }
-        return convert(pointer(e->a), e->a, e, ann(e));
+        const u32 at = pointer(val[v], in.elements[i].arm ? e->third() : e->b);
+        arms.push_back({emit(OwnOp::Choose, e->loc, {}, {at}), merge});
+    }
+    void merge(u32 i, const Expr* e) {
+        if (e->ty->is_struct()) return void(val[i] = merge_place(i));
+        if (e->kind != ExprKind::Cond) return void(val[i] = number(e->loc));
+        if (!e->ty->is_ptr() || val[i]) return;
+        val[i] = put(make(OwnOp::Phi, e->loc, ann(e)));
+        for (const auto& [step, at] : arms)
+            if (at == i) b.ins[step].k = val[i];
     }
 
-    u32 call(const Expr* e, bool into) {
+    void call(u32 i, const Expr* e) {
         const Func* fn = e->fn;
         const SrcLoc loc = e->loc;
-        if (!fn) {
-            const u32 fp = rv(e->a);
-            (void)fp;
-            for (const Expr* a : e->args()) eval(a);
-            return e->ty->is_ptr() ? unknown(e) : 0;
-        }
         const auto& args = e->args();
+        const Span<const u32> on = in.operands_of(in.elements[i]);
+        if (!fn) return void(val[i] = e->ty->is_ptr() ? unknown(e) : 0);
         const StringView n = OwnRules::name(fn);
-        if (n.starts_with("__builtin_expect") && !args.empty()) {
-            const u32 v = rv(args[0]);
-            for (usize i = 1; i < args.size(); ++i) eval(args[i]);
-            return v;
-        }
-        if (n == "__ftl_alloc") return number(loc);
+        if (n.starts_with("__builtin_expect") && !args.empty()) return void(val[i] = of(on[0]));
+        if (n == "__ftl_alloc") return void(val[i] = number(loc));
+        // Releases a variable length array: the tree's own call, not the program's.
+        if (n == "free" && args.size() == 1 && bare(args[0])->kind == ExprKind::Var && sized.contains(bare(args[0])->var)) return;
         OwnIns c = make(OwnOp::Call, loc);
         if (fn->dispatcher) {
+            u32 at = on[fn->fp_id];
             const Expr* fp = args[fn->fp_id];
-            while (fp->kind == ExprKind::Cast && !fp->ty->is_ptr()) fp = fp->a;
-            c.in.push_back(pointer(fp));
+            while (fp->kind == ExprKind::Cast && !fp->ty->is_ptr()) fp = fp->a, at = operand(at);
+            c.in.push_back(pointer(val[at], fp));
             c.cast_from = fp->ty;
         } else {
             c.fn = fn;
         }
-        const usize first = into ? 1 : fn->hidden;
+        // The first one is where a struct result goes.
+        const usize first = fn->hidden;
         for (usize k = first; k < args.size(); ++k) {
             if (fn->dispatcher && k == fn->fp_id) continue;
             const Expr* a = args[k];
-            c.in.push_back(argument(a, k < fn->ty->params.size() ? fn->ty->params[k] : nullptr));
+            c.in.push_back(wide_copy(a, k < fn->ty->params.size() ? fn->ty->params[k] : nullptr) ? number(a->loc) : scalar(of(on[k]), a, a->loc));
         }
         // C does not say when a struct argument is copied: a lock given back by a later argument may come first.
         if (args.size() > first + 1)
             for (usize k = first; k < args.size(); ++k)
-                if (const Expr* g = copied_global(args[k])) load(addr(g), ann(g), args[k]->loc);
-        c.ty = into ? OwnT{struct_result(fn, args), nullptr, 0} : ann(e);
-        const u32 v = put(std::move(c));
-        if (never_returns(fn) || n == "__builtin_trap" || n == "__builtin_unreachable") stop(loc);
-        return v;
+                if (const Expr* g = copied_global(args[k])) load(global_part(g), ann(g), args[k]->loc);
+        c.ty = ann(e);
+        Passing* into = fn->hidden && args[0]->kind == ExprKind::AddrOf && args[0]->a->kind == ExprKind::Var ? passes(args[0]->a->var) : nullptr;
+        if (into && (into->stands() || into->argument)) c.ty = {args[0]->ty->base, nullptr, 0};
+        else into = nullptr;
+        val[i] = put(std::move(c));
+        if (into) into->held = Made, into->val = val[i];
     }
     static const Expr* copied_global(const Expr* a) {
         if (a->kind == ExprKind::Comma && a->a->kind == ExprKind::Assign && a->a->a->kind == ExprKind::Var
@@ -790,245 +743,68 @@ struct OwnLower {
         while (root->kind == ExprKind::Member) root = root->a;
         return root->kind == ExprKind::Var && root->var->global ? a : nullptr;
     }
-    static const Type* struct_result(const Func* fn, const Vec<Expr*>& args) {
-        (void)fn;
-        return args[0]->ty->base;
+    u32 global_part(const Expr* e) {
+        if (e->kind == ExprKind::Var) return var_addr(e->var, e->loc);
+        return member(global_part(e->a), ann(e), OwnRules::rec(e->a->ty), field_of(e), e->loc);
     }
-    u32 argument(const Expr* a, const Type* want) {
-        // A struct is passed as the address of a copy.
-        if (want && want->kind == TypeKind::Ref) want = want->base;
-        // A wide integer goes by address of a copy.
-        if (const Type* t = want && want->is_ptr() ? want->base : want; t && p.is_i128(const_cast<Type*>(t))) {
-            const Expr* x = a;
-            while (x->kind == ExprKind::Cast) x = x->a;
-            const Expr* at = x->kind == ExprKind::Comma ? x->b : x;
-            if (want == t || (at->kind == ExprKind::AddrOf && at->a->kind == ExprKind::Var && at->a->var->is_temp)) return eval(x), number(a->loc);
-        }
-        if (a->kind == ExprKind::Comma && a->ty->is_ptr() && a->b->kind == ExprKind::AddrOf && a->b->a->kind == ExprKind::Var
-            && a->b->a->var->is_temp && a->b->a->ty->is_struct()
-            && (hidden_call(a) || (a->a->kind == ExprKind::Assign && a->b->a->var->is_temp == Var::call_copy))) {
-            const Expr* var = a->b->a;
-            const u32 at = var_addr(var->var, a->loc);
-            if (hidden_call(a)) {
-                const u32 v = call(a->a, true);
-                store(v, at, a->loc);
-            } else {
-                aggregate(a->a->b, at);
-            }
-            return load(at, {var->ty, nullptr, 0}, a->loc);
-        }
-        const u32 v = rv(a);
-        if (!v) return a->ty->is_ptr() ? unknown(a) : number(a->loc);
-        return v;
+    // A wide integer goes by the address of a copy.
+    bool wide_copy(const Expr* a, const Type* want) const {
+        const Type* t = want && want->is_ptr() ? want->base : want;
+        if (!t || !p.is_i128(const_cast<Type*>(t))) return false;
+        const Expr* x = bare(a);
+        const Expr* at = x->kind == ExprKind::Comma ? x->b : x;
+        return want == t || (at->kind == ExprKind::AddrOf && at->a->kind == ExprKind::Var && at->a->var->is_temp);
     }
 
-    // ---- Statements
-
-    void body(const Stmt* s) {
-        if (s->kind != StmtKind::Block) return stmt(s);
-        const Quiet q(*this, s);
-        for (const Stmt* x : s->list()) stmt(x);
+    // The parser returns a temporary nothing was put in where the source returns no value.
+    bool returns_nothing(u32 i) const {
+        const Expr* e = expr(i);
+        return e->kind == ExprKind::Var && e->var->is_temp && !e->ty->is_struct() && !temp_value.contains(e->var) && user[i] != none
+            && in.elements[user[i]].kind == EK::Return;
     }
-    static bool jumped_into(const Stmt* s) {
-        const auto& l = s->list();
-        return !l.empty() && l[0] && (l[0]->kind == StmtKind::Case || l[0]->kind == StmtKind::Label);
+    // A list nobody takes is written all the same: what it holds is lost there.
+    void dropped(u32 e) {
+        if (held[e] == Listed) address(e);
     }
-    static bool only_decls(const Stmt* s) {
-        for (const Stmt* x : s->list())
-            if (x && x->kind != StmtKind::Decl) return false;
-        return true;
-    }
-    void scoped(const Stmt* s) {
-        if (!s) return;
-        open(), stmt(s), close();
-    }
-    // Where the block being built got to.
-    SrcLoc last(SrcLoc otherwise) const {
-        const auto& ops = b.blocks[cur].ops;
-        for (usize i = ops.size(); i-- > 0;)
-            if (b.ins[ops[i]].op != OwnOp::Slot && b.ins[ops[i]].loc.line) return b.ins[ops[i]].loc;
-        return otherwise;
-    }
-    void loop(const Stmt* s, const Expr* c, const Stmt* inside, const Expr* step, bool test_first) {
-        const u32 head = block(), in = block(), again = block(), out = block();
-        go(test_first ? head : in, s->loc);
-        cur = head;
-        if (c) cond(c, in, out);
-        else go(in, s->loc);
-        cur = in;
-        breaks.push_back(out), continues.push_back(again);
-        scoped(inside);
-        breaks.pop_back(), continues.pop_back();
-        go(again, s->loc);
-        cur = again;
-        if (step) eval(step);
-        go(head, s->loc);
-        cur = out;
-    }
-    void stmt(const Stmt* s) {
-        if (!s) return;
-        const Quiet q(*this, s);
-        switch (s->kind) {
-            case StmtKind::Block: {
-                const bool plain = only_decls(s) || jumped_into(s);
-                if (!plain) open();
-                for (const Stmt* x : s->list()) stmt(x);
-                if (!plain) close();
+    void read(u32 i, const Expr* e) {
+        const u32 at = of(operand(i));
+        if (e->kind == ExprKind::Var) {
+            if (e->var->ty->kind == TypeKind::Ref) return void(val[i] = at);
+            if (auto it = temp_value.find(e->var); it != temp_value.end()) return void(val[i] = it->second);
+            if (const Passing* t = passes(e->var); t && t->stands()) {
+                val[i] = t->val, held[i] = t->held;
+                if (user[i] == none) dropped(i);
                 return;
             }
-            case StmtKind::Expr:
-                // Releases a variable length array: the tree's own call, not the program's.
-                if (const Expr* e = s->expr; e->kind == ExprKind::Call && e->fn && OwnRules::name(e->fn) == "free" && e->args().size() == 1) {
-                    const Expr* a = e->args()[0];
-                    while (a->kind == ExprKind::Cast) a = a->a;
-                    if (a->kind == ExprKind::Var && sized.contains(a->var)) return;
-                }
-                return eval(s->expr);
-            case StmtKind::Decl: return declare(s);
-            case StmtKind::If: {
-                open();
-                stmt(s->init);
-                const u32 yes = block(), no = block(), end = s->else_stmt() ? block() : no;
-                cond(s->expr, yes, no);
-                cur = yes, scoped(s->body), go(end, last(s->body->loc));
-                if (s->else_stmt()) cur = no, scoped(s->else_stmt()), go(end, last(s->else_stmt()->loc));
-                cur = end;
-                close();
-                return;
-            }
-            case StmtKind::While:
-                open(), stmt(s->init), loop(s, s->expr, s->body, nullptr, true), close();
-                return;
-            case StmtKind::DoWhile: return loop(s, s->expr, s->body, nullptr, false);
-            case StmtKind::For:
-                open(), stmt(s->init), loop(s, s->expr, s->body, s->step_expr(), true), close();
-                return;
-            case StmtKind::Return: {
-                if (s->expr) {
-                    if (s->expr->ty->kind == TypeKind::Void) {
-                        eval(s->expr);
-                    } else if (s->expr->ty->is_struct()) {
-                        aggregate(s->expr, result);
-                    } else if (s->expr->kind == ExprKind::Var && s->expr->var->is_temp && !temp_value.contains(s->expr->var)) {
-                    } else {
-                        u32 v = rv(s->expr);
-                        if (!v) v = s->expr->ty->is_ptr() ? unknown(s->expr) : number(s->loc);
-                        if (result) store(v, result, s->loc);
-                    }
-                }
-                ret(s->loc);
-                return;
-            }
-            case StmtKind::Break:
-                if (!breaks.empty()) go(breaks.back(), s->loc);
-                cur = block();
-                return;
-            case StmtKind::Continue:
-                if (!continues.empty()) go(continues.back(), s->loc);
-                cur = block();
-                return;
-            case StmtKind::Switch: {
-                open();
-                stmt(s->init);
-                const u32 v = rv(s->expr);
-                const u32 out = block(), head = cur, at = u32(b.ins.size());
-                OwnIns i = make(OwnOp::Switch, s->loc);
-                i.in.push_back(v);
-                put(std::move(i));
-                cur = block();
-                Case c;
-                switches.push_back(&c), breaks.push_back(out);
-                (void)head;
-                body(s->body);
-                go(out, s->loc);
-                switches.pop_back(), breaks.pop_back();
-                if (!c.has_default) c.to.push_back(out);
-                b.ins[at].pass.resize(c.to.size());
-                b.ins[at].to = std::move(c.to);
-                cur = out;
-                close();
-                return;
-            }
-            case StmtKind::Case: {
-                const u32 at = block();
-                if (!switches.empty()) {
-                    switches.back()->to.push_back(at);
-                    switches.back()->has_default |= s->is_default;
-                }
-                return start(at, s->loc);
-            }
-            case StmtKind::Goto:
-                if (s->expr) {
-                    rv(s->expr);
-                    b.labels_taken = true;
-                    gotos.push_back(emit(OwnOp::Switch, s->loc, {}, {0}));
-                } else {
-                    go(label(s->label), s->loc);
-                }
-                cur = block();
-                return;
-            case StmtKind::Label: return start(label(s->label), s->loc);
-            case StmtKind::Try:
-                for (const Stmt* x : s->list()) stmt(x);
-                return stmt(s->body);
-            case StmtKind::Empty: return;
+            if (returns_nothing(i)) return;
+            if (carries(e->var)) return void(val[i] = load(var_addr(e->var, e->loc), ann(e), e->loc));
         }
-    }
-    u32 label(i64 l) {
-        auto it = labels.find(l);
-        if (it != labels.end()) return it->second;
-        const u32 at = block();
-        labels.emplace(l, at);
-        return at;
-    }
-    void ret(SrcLoc loc) {
-        if (ended()) return void(cur = block());
-        OwnIns i = make(OwnOp::Ret, loc);
-        if (result) {
-            const u32 v = load(result, b.ins[result].ty, loc);
-            i.in.push_back(v);
-        }
-        i.unsafe = unsafe > 0;
-        put(std::move(i));
-        cur = block();
+        if (e->ty->kind == TypeKind::Array || e->ty->is_struct()) return void(val[i] = at);
+        val[i] = at ? load(at, ann(e), e->loc) : 0;
     }
 
-    void declare(const Stmt* s) {
-        const Var* v = s->var;
-        if (!v) return eval(s->expr);
-        if (v->global) return;
-        if (s->expr && s->expr->kind == ExprKind::Comma && s->expr->b->kind == ExprKind::Assign && s->expr->b->b->kind == ExprKind::Call
-            && s->expr->b->b->fn && OwnRules::name(s->expr->b->b->fn) == "__ftl_alloc") {
+    // ---- Variables
+
+    void start(const Var* v, u32 scope) {
+        auto it = decls.find(v);
+        if (it == decls.end()) return; // a parameter, or a compound literal, which gets its place when it is written
+        const Stmt* s = it->second;
+        const Expr* e = s->expr;
+        if (e && e->kind == ExprKind::Comma && e->b->kind == ExprKind::Assign && e->b->b->kind == ExprKind::Call && e->b->b->fn
+            && OwnRules::name(e->b->b->fn) == "__ftl_alloc") {
             sized.insert(v);
-            eval(s->expr->a);
             // An array of its element: the variable itself holds no pointer the program set.
             OwnSlot a;
             a.var = v, a.name = String(OwnRules::name(v)), a.ty = {v->ty->base, nullptr, 0};
-            temp_value[v] = slot(std::move(a), s->loc);
+            temp_value[v] = slot(std::move(a), scope, s->loc);
             return;
         }
         OwnSlot n;
         n.var = v, n.ty = OwnRules::of_var(p.strict_ann(v), v->ty), n.temp = v->is_temp;
         n.name = String(OwnRules::name(v));
-        const Expr* init = s->expr && s->expr->kind == ExprKind::Assign && s->expr->a->kind == ExprKind::Var && s->expr->a->var == v
-            ? s->expr->b : nullptr;
+        const Expr* init = e && e->kind == ExprKind::Assign && e->a->kind == ExprKind::Var && e->a->var == v ? e->b : nullptr;
         if (init && OwnRules::ptr(n.ty) && OwnRules::kind(n.ty) == OwnKind::None && fresh_owner(init)) n.owned = n.inferred = true;
-        const u32 at = v == only_returned && result ? result : slot(std::move(n), s->loc);
-        slot_of[v] = at;
-        if (!s->expr) return;
-        if (init) {
-            if (init->ty->is_struct()) return aggregate(init, at);
-            u32 x = rv(init);
-            if (!x) x = v->ty->is_ptr() ? unknown(init) : number(s->loc);
-            store(x, at, s->expr->loc);
-        } else if (s->expr->kind == ExprKind::InitList) {
-            list(s->expr, b.ins[at].ty, at);
-        } else if (s->expr->kind == ExprKind::Str) {
-            const u32 x = put(make(OwnOp::Const, s->loc, b.ins[at].ty));
-            store(x, at, s->loc);
-        } else {
-            eval(s->expr);
-        }
+        slot_of[v] = v == only_returned && result ? result : slot(std::move(n), scope, s->loc);
     }
     // A pointer with no annotation that starts out as an owner is one.
     bool fresh_owner(const Expr* e) const {
@@ -1042,50 +818,161 @@ struct OwnLower {
         return OwnRules::owned(r.ret(e->fn)) || r.returns_owner(e->fn);
     }
 
-    // The local struct that every return returns, if there is one.
-    void find_returned(const Expr* e, bool& mixed) {
-        if (!e) return;
-        if (e->kind == ExprKind::Assign && e->a->kind == ExprKind::Deref && e->a->a->kind == ExprKind::Var && OwnRules::name(e->a->a->var) == "__ret") {
-            const Var* v = e->b->kind == ExprKind::Var && !e->b->var->is_temp && !e->b->var->global && !contains(b.f->params, e->b->var) ? e->b->var : nullptr;
-            mixed |= !v || (only_returned && only_returned != v);
-            only_returned = v;
+    // ---- The walk
+
+    void element(u32 i) {
+        const Element& s = in.elements[i];
+        const Expr* e = s.node.expr();
+        if (quiet[i]) return;
+        unsafe = e ? p.strict_in_unsafe(e) : s.node.stmt() && p.strict_in_unsafe(s.node.stmt());
+        switch (s.kind) {
+            case EK::Place: return void(val[i] = place(i, e));
+            case EK::Load: return read(i, e);
+            case EK::Value: return void(val[i] = value(i, e));
+            case EK::Store: return assign(i, e);
+            case EK::Update: return update(i, e);
+            case EK::Take: return void(val[i] = take(i, e));
+            case EK::Call: return call(i, e);
+            case EK::Choose: return choose(i, e);
+            case EK::Merge: return merge(i, e);
+            case EK::Init: {
+                const u32 at = operand(i);
+                held[i] = Listed, val[i] = i;
+                if (at == none) return;
+                const Expr* lv = expr(at);
+                const Var* v = lv ? (lv->kind == ExprKind::Var ? lv->var : nullptr) : in.elements[at].node.var();
+                if (Passing* t = lv && v ? passes(v) : nullptr; t && t->stands()) return void((t->held = Listed, t->val = i));
+                const u32 to = lv ? val[at] : slot_of[v];
+                // Nothing could free what an array with no name owns, so its elements are not looked at one by one.
+                if (e->kind == ExprKind::InitList && lv && lv->ty->kind == TypeKind::Array && v && v->is_temp) store(unknown(e), to, lv->loc);
+                else if (e->kind == ExprKind::InitList) write(i, to);
+                else store(put(make(OwnOp::Const, in.elements[at].node.loc(), b.ins[to].ty)), to, in.elements[at].node.loc());
+                held[i] = At, val[i] = to;
+                return;
+            }
+            case EK::ScopeStart:
+                for (const Var* v : in.locals_of(s)) start(v, scope_of[v]);
+                return;
+            case EK::Return: return returns(i, s.node.stmt());
+            case EK::Decl:
+            case EK::ScopeEnd:
+            case EK::TempEnd: return;
         }
-        find_returned(e->a, mixed), find_returned(e->b, mixed);
     }
-    void find_returned(const Stmt* s, bool& mixed) {
-        if (!s) return;
-        find_returned(s->expr, mixed);
-        find_returned(s->init, mixed), find_returned(s->body, mixed), find_returned(s->else_stmt(), mixed);
-        for (const Stmt* x : s->list()) find_returned(x, mixed);
+    void returns(u32 i, const Stmt* s) {
+        const SrcLoc loc = s ? s->loc : b.end;
+        const u32 v = operand(i);
+        if (v != none) {
+            const Expr* e = s->expr;
+            if (e->ty->is_struct()) write(v, result);
+            else if (result && !returns_nothing(v)) store(scalar(val[v], e, loc), result, loc);
+        } else if (!s && result && !OwnRules::ptr(b.ins[result].ty)) {
+            store(number(loc), result, loc);
+        }
+        OwnIns x = make(OwnOp::Ret, loc);
+        if (result) x.in.push_back(load(result, b.ins[result].ty, loc));
+        put(std::move(x));
+    }
+    // Do both ways out of a block only settle one value? Then nothing is decided by what it tested.
+    bool settles_value(const Plugin::Block& x) const {
+        const Expr* merged = nullptr;
+        for (const Edge& e : in.next(x)) {
+            const Plugin::Block& to = in.blocks[e.to];
+            const Element* last = to.count ? &in.elements[to.first + to.count - 1] : nullptr;
+            if (!last || last->kind != EK::Choose || (merged && merged != last->node.expr())) return false;
+            merged = last->node.expr();
+        }
+        bool first_null;
+        return merged && (merged->kind == ExprKind::LogAnd || merged->kind == ExprKind::LogOr || constant_arms(merged, first_null));
+    }
+    void block(u32 at) {
+        const Plugin::Block& x = in.blocks[at];
+        cur = x.reachable ? at : none;
+        Plugin::Block out = x;
+        out.first = u32(b.ins.size());
+        for (u32 i = x.first; i < x.first + x.count; ++i) element(i);
+        if (x.condition != none && x.nexts) {
+            // Two ways out: what the value says of a pointer holds on each.
+            const Expr* e = expr(x.condition);
+            unsafe = p.strict_in_unsafe(e);
+            const bool two = in.edges[x.next].kind == Edge::Kind::True;
+            const u32 v = two ? truth(val[x.condition], e) : val[x.condition];
+            OwnIns t = make(two ? OwnOp::If : OwnOp::Switch, e->loc);
+            t.in.push_back(v);
+            t.settles = two && settles_value(x);
+            if (i64 k = 0; two && !e->ty->is_ptr() && p.constant_int(const_cast<Expr*>(e), &k)) t.k = k ? 1 : -1;
+            put(std::move(t));
+        }
+        out.count = u32(b.ins.size()) - out.first;
+        if (x.reachable) b.blocks.push_back(out);
     }
 
-    void function(const Stmt* s, SrcLoc end) {
+    // What has to be known of an element before it is reached.
+    void look_ahead() {
+        for (const Plugin::Scope& s : in.scopes)
+            for (const Var* v : in.locals.subspan(s.first, s.count)) scope_of[v] = own_scope(u32(&s - in.scopes.data()));
+        for (u32 i = 0; i < in.elements.size(); ++i) {
+            const Element& e = in.elements[i];
+            if (e.kind == EK::Decl) decls.emplace(e.node.var(), e.node.stmt());
+            if (lists_locals(e.kind)) continue;
+            const Span<const u32> on = in.operands_of(e);
+            for (usize k = 0; k < on.size(); ++k)
+                if (on[k] != none && !(e.kind == EK::Choose && k)) user[on[k]] = i;
+            if (usize next = 0; e.kind == EK::Init && e.node.expr()->kind == ExprKind::InitList) quiet_constants(e.node.expr(), on.subspan(1), next);
+        }
+        bool mixed = false;
+        for (u32 i = 0; i < in.elements.size(); ++i) {
+            const Element& e = in.elements[i];
+            const Expr* x = e.node.expr();
+            if (e.kind == EK::Store && b.f->hidden && expr(operand(i))->kind == ExprKind::Deref && returns_through(expr(operand(i)))) {
+                const Var* v = x->b->kind == ExprKind::Var && !x->b->var->is_temp && !x->b->var->global && !contains(b.f->params, x->b->var) ? x->b->var : nullptr;
+                mixed |= !v || (only_returned && only_returned != v);
+                only_returned = v;
+            }
+            if (e.kind != EK::Place || x->kind != ExprKind::Var || !local_temp(x->var) || !x->ty->is_struct() || decls.contains(x->var)) continue;
+            Passing& t = passing[x->var];
+            const u32 u = user[i];
+            const EK by = u == none ? EK::Value : in.elements[u].kind;
+            if (by == EK::Load) ++t.reads;
+            else if (((by == EK::Store || by == EK::Init) && operand(u) == i) || fills(i)) ++t.writes;
+            else if (const Expr* a = u == none ? nullptr : argument(u); a && a->kind == ExprKind::Comma && a->a->kind == ExprKind::Call && a->a->fn && a->a->fn->hidden) t.argument = true;
+            else ++t.others;
+        }
+        if (mixed) only_returned = nullptr;
+    }
+
+    void run(SrcLoc end) {
         const Func* f = b.f;
+        look_ahead();
         b.end = end;
         b.ins.push_back({}); // 0 is no step
-        b.scope_up.push_back(0);
-        cur = block();
-        open();
+        b.scope_up.assign(in.scopes.size() + 1, 0);
+        for (u32 i = 0; i < in.scopes.size(); ++i)
+            if (const u32 to = own_scope(i), up = own_scope(in.scopes[i].up); to != up) b.scope_up[to] = up;
         const Type* rt = f->ty->base;
         if (f->hidden && !f->ty->params.empty()) rt = f->ty->params[0]->base;
         b.ret = {rt, p.strict_return(f), 0};
         if (rt && rt->kind != TypeKind::Void) {
             OwnSlot x;
-            x.ty = {rt, p.strict_return(f), 0}, x.temp = true, x.result = true;
-            result = slot(std::move(x), f->loc);
+            x.ty = b.ret, x.temp = true, x.result = true;
+            result = slot(std::move(x), 0, f->loc);
         }
-        if (f->hidden) {
-            bool mixed = false;
-            find_returned(s, mixed);
-            if (mixed) only_returned = nullptr;
-        }
+        // These steps come before the graph: a loop may start at its first block.
         i32 n = 0;
         for (const Var* v : f->params) {
-            if (OwnRules::name(v) == "__ret" && f->hidden) continue;
-            if (usize(n) + f->hidden >= f->ty->params.size()) break; // where '...' is kept has no declared type
+            if (OwnRules::name(v) == "__ret" && f->hidden) {
+                temp_value[v] = result;
+                continue;
+            }
             OwnSlot x;
-            x.var = v, x.name = String(OwnRules::name(v)), x.param = n, x.ty = r.param(f, usize(n));
-            const u32 at = slot(std::move(x), v->loc.line ? v->loc : f->loc);
+            x.var = v, x.name = String(OwnRules::name(v));
+            if (usize(n) + f->hidden >= f->ty->params.size()) { // where '...' is kept: no argument a rule could name
+                x.ty = OwnRules::of_var(p.strict_ann(v), v->ty);
+                slot_of[v] = slot(std::move(x), 1, f->loc);
+                continue;
+            }
+            x.param = n, x.ty = r.param(f, usize(n));
+            const u32 at = slot(std::move(x), 1, v->loc.line ? v->loc : f->loc);
             slot_of[v] = at;
             OwnIns a = make(OwnOp::Arg, f->loc, b.ins[at].ty);
             a.k = n++;
@@ -1093,21 +980,17 @@ struct OwnLower {
             b.args.push_back(arg);
             store(arg, at, f->loc);
         }
-        body(s);
-        if (!ended()) {
-            if (result && !OwnRules::ptr(b.ins[result].ty)) {
-                store(number(end), result, end);
+        // A place for each struct '?:' that goes to no variable: both arms write it, so neither can start it.
+        for (u32 i = 0; i < in.elements.size(); ++i)
+            if (in.elements[i].kind == EK::Merge && expr(i)->ty->is_struct() && !goes_to(i)) {
+                OwnSlot s;
+                s.ty = {expr(i)->ty, nullptr, 0}, s.temp = true;
+                merged_at[i] = slot(std::move(s), 0, expr(i)->loc);
             }
-            ret(end);
-        }
-        for (u32 g : gotos)
-            for (const auto& [l, at] : labels) b.ins[g].to.push_back(at), b.ins[g].pass.push_back({});
-        close();
-        for (OwnBlock& x : b.blocks)
-            if (x.ops.empty() || b.ins[x.ops.back()].op < OwnOp::Br) {
-                cur = u32(&x - b.blocks.data());
-                emit(OwnOp::Stop, end, {});
-            }
+        b.entry = u32(b.ins.size());
+        for (u32 i = 0; i < in.blocks.size(); ++i) block(i);
+        b.edges.assign(in.edges.begin(), in.edges.end());
+        for (Edge& e : b.edges) b.edge_locs.push_back(e.by.loc()), e.label = e.by = {};
     }
 };
 

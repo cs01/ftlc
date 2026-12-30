@@ -451,6 +451,8 @@ extern bool strict_ownership;
 extern bool strict_bounds_off;
 // Off with --strict-redeclared=off: memcpy and the like may be declared by hand, for tests that include no C library.
 extern bool strict_redeclared;
+// Off with --strict-macros=off: the annotations' macros may be defined by hand, for tests that do not include safec.h.
+extern bool strict_macros;
 // Whether the rules of front/strict_ban.cpp run: not under --strict-dump, which shows the annotations of code that breaks them.
 extern bool strict_rules;
 // --strict -fsyntax-only: inline assembly this target can't compile is not an error of its own.
@@ -467,6 +469,7 @@ void strict_cxx_library(LexResult& lx, usize from);
 void strict_cxx_facts(LexResult& lx, usize from);
 void strict_cxx_tokens(LexResult& lx, usize from);
 void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body);
+void strict_macro_changed(u32 name, SrcLoc loc, bool undef);
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
 extern bool fcommon;

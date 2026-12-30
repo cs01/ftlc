@@ -3446,6 +3446,27 @@ struct Preprocessor {
         diag_report_line(line.c_str());
     }
     UnorderedSet<u32> user_macros;
+    // --strict: the macros a program may not change, by who defined them last. A name in none of these
+    // sets came from the compiler or its built-in library, or from the command line (user_macros).
+    UnorderedSet<u32> strict_program, strict_header, strict_ours;
+    String strict_ours_dir; // where safec.h is, which may set its own names up
+    static StringView dir_of(StringView f) { return f.substr(0, f.rfind('/') == StringView::npos ? 0 : f.rfind('/')); }
+    void strict_macro_change(u32 name, SrcLoc loc, bool undef) {
+        const StringView file = map_file(loc.line), n = interner().name(name);
+        if (!undef && n == "__SAFE_C__" && file.ends_with("safec.h") && !macros.find(name)) strict_ours_dir = String(dir_of(file)) + "/";
+        const bool header = diag_line_in_system_header(loc.line);
+        const bool ours = !header && !strict_ours_dir.empty() && String(dir_of(file)) + "/" == strict_ours_dir;
+        // EOF, INT_MAX and the like are kept outside the table and count as defined without their header,
+        // so they are the program's to define until it includes some header.
+        const bool known = macros.find(name) || (is_defined(name) && (dynamic_macro(name) || !lx.includes.empty()));
+        if (!header && !ours && known && !strict_program.contains(name)) {
+            const bool reserved = n.size() > 1 && n[0] == '_' && (n[1] == '_' || (n[1] >= 'A' && n[1] <= 'Z'));
+            const bool given = user_macros.contains(name) && !strict_header.contains(name);
+            if (reserved || !(given || strict_ours.contains(name))) strict_macro_changed(name, loc, undef);
+        }
+        strict_program.erase(name), strict_header.erase(name), strict_ours.erase(name);
+        if (!undef) (header ? strict_header : ours ? strict_ours : strict_program).insert(name);
+    }
     [[gnu::noinline]] void redefinition_check(SrcLoc loc, u32 name, const Macro& m) {
         if (!user_macros.insert(name).second) {
             const Macro* old = macros.find(name);
@@ -3618,6 +3639,8 @@ struct Preprocessor {
                             exc_coro_body |= t.sym == w;
                     if (lex_options.cxx && exc_library_word(t.sym)) exc_coro_body = exc_lib_body = true;
                 }
+            if (strict_rules && !lex_options.cxx) [[unlikely]]
+                strict_macro_change(name, name_loc, false);
             if (strict_directives) [[unlikely]]
                 redefinition_check(name_loc, name, m);
             unit_change(name);
@@ -3634,7 +3657,8 @@ struct Preprocessor {
         } else if (d == "undef") {
             u32 name = directive_name(d, loc);
             Macro* m = macros.find(name);
-            if (strict_rules && m) strict_undef(name, loc, m->body);
+            if (strict_rules && m && lex_options.cxx) strict_undef(name, loc, m->body);
+            if (strict_rules && !lex_options.cxx) strict_macro_change(name, loc, true);
             Tok k = !m || m->body.size() != 1 ? Tok::Ident : m->body[0].kind;
             if ((k != Tok::KwInline && k != Tok::KwConst && k != Tok::KwSigned && k != Tok::KwVolatile)
                 || !interner().name(name).starts_with("__")) {
@@ -5793,8 +5817,8 @@ struct Preprocessor {
         Vec<u8> braces;
         usize inside = 0, parens = 0;
         bool is_static = false, is_const = false, call = false, ns = false, in_static = false, first = true, init = false;
-        bool shared = false;
-        auto fresh = [&] { is_static = is_const = shared = call = ns = init = false, parens = 0, first = true; };
+        bool shared = false, tmpl = false;
+        auto fresh = [&] { is_static = is_const = shared = tmpl = call = ns = init = false, parens = 0, first = true; };
         for (usize k = 0; k < s.size(); ++k) {
             Tok t = s[k].kind;
             if (t == Tok::Hash && s[k].line_start) {
@@ -5822,7 +5846,7 @@ struct Preprocessor {
             if (t == Tok::KwNamespace && k + 1 < s.size() && s[k + 1].kind == Tok::LBrace) unnamed = true;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
-            else if (t == Tok::KwInline || t == Tok::KwTemplate) shared = true;
+            else if (t == Tok::KwInline || t == Tok::KwTemplate) shared = true, tmpl |= t == Tok::KwTemplate;
             else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
@@ -5835,6 +5859,11 @@ struct Preprocessor {
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
             if (internal && ends && is_static && call && t == Tok::LBrace && !inside) *internal = true;
             if (ends && is_static && !is_const && !(call && t == Tok::LBrace) && (!inside || in_static)) return 2;
+            if (ends && is_static && tmpl && !call && !inside) return 2;
+            if (inside && in_static && lex_options.cxx
+                && (t == Tok::KwStruct || t == Tok::KwClass || t == Tok::KwEnum || (t == Tok::Ident && s[k].sym == S_union)
+                    || (t == Tok::LBrack && s[k - 1].kind != Tok::Ident && s[k - 1].kind != Tok::RBrack && s[k - 1].kind != Tok::RParen)))
+                return 2;
             if (t == Tok::LBrace) {
                 bool open = !inside && ns && !call;
                 if (!inside && !open) in_static = is_static && call;

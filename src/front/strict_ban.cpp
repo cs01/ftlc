@@ -251,6 +251,13 @@ void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body) {
               String(interner().name(name)));
 }
 
+// The rules believe what a system header's macros and safec.h's expand to.
+void strict_macro_changed(u32 name, SrcLoc loc, bool undef) {
+    if (!strict_macros) return;
+    error(loc, "{} '{}' changes what a system header, the compiler or safec.h defined, and nothing checks the new meaning: "
+               "use a name of your own", undef ? "undefining" : "redefining", String(interner().name(name)));
+}
+
 // ---- Inline assembly
 
 bool Parser::strict_register(const Var* v) const {
