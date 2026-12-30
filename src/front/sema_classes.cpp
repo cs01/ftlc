@@ -3692,7 +3692,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     sd->body_begin = u32(body_begin), sd->body_end = u32(pos_);
     if (strict_cxx && sd->user_class && !in_pattern_ && soft_depth == 0) [[unlikely]] {
         if (!sd->def_pos) sd->def_pos = sd->body_begin - 1; // an instance of a template, whose rules report in the template
-        strict_cxx_made_.push_back(sd);
+        strict_cxx_made_.push_back(sd), strict_cxx_made_types_.push_back(st);
     }
     if (sd->is_union) off = union_size;
     if (implicit_nx_dtor && sd->dtor && dtor_may_throw(st, false))

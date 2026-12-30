@@ -6009,14 +6009,14 @@ void Parser::top_level() {
                         if (m->cls != c || m->body || m->tmpl_inst || m->implicit || m->defaulted || m->req_unsat
                             || !deferred_constraint_holds(m))
                             continue;
-                        if (m->lazy) continue;
+                        if (m->lazy && !strict_cxx) continue;
                         if (m->queued) lazy_queue_.push_back(m);
                         else use(m);
                     }
                     for (auto& [sym, n] : c->sd->nested)
                         if (n->is_struct() && n->sd && n->sd->outer == c) self(self, n);
                 };
-                if ((unit_base_files.size() > 1 || parse_setup.main_optional) && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
+                if ((unit_base_files.size() > 1 || parse_setup.main_optional || strict_cxx) && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
             }
         } else if (k == 1 && !in_runtime()) {
             auto define = [&](Func* f) {
@@ -6034,7 +6034,7 @@ void Parser::top_level() {
             usize ov_end = 0;
             for (usize j = pos_ + 1; toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
                 if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
-                    && toks_[j - 2].kind == Tok::Ident && (unit_base_files.size() > 1 || parse_setup.main_optional))
+                    && toks_[j - 2].kind == Tok::Ident && (unit_base_files.size() > 1 || parse_setup.main_optional || strict_cxx))
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
                         TemplateDef* mt = nullptr;
                         lazy_named(c->sd, toks_[j].sym);
@@ -6066,7 +6066,7 @@ void Parser::top_level() {
                     break;
                 }
                 if (usize e = td->is_class ? angle_end(j + 1) : 0; e && toks_[e].kind == Tok::ColonColon && !made
-                    && (unit_base_files.size() > 1 || parse_setup.main_optional)) {
+                    && (unit_base_files.size() > 1 || parse_setup.main_optional || strict_cxx)) {
                     bool dtor = toks_[e + 1].kind == Tok::Tilde;
                     if (toks_[e + 1 + dtor].sym != toks_[j].sym || toks_[e + 2 + dtor].kind != Tok::LParen) continue;
                     pos_ = j + 1;
@@ -6087,7 +6087,7 @@ void Parser::top_level() {
                 for (TemplateDef* t = td; t; t = t->next) n += !t->fwd_decl || t->def;
                 for (TemplateDef* t = td; t && n == 1; t = t->next)
                     if (!t->fwd_decl || t->def) td = t;
-                if (n > 1 && (unit_base_files.size() > 1 || parse_setup.main_optional))
+                if (n > 1 && (unit_base_files.size() > 1 || parse_setup.main_optional || strict_cxx))
                     softly([&] {
                         pos_ = j + 1;
                         overloaded_args = template_args(td, parse_template_arg_list(td));
@@ -6147,7 +6147,7 @@ void Parser::top_level() {
                         define(f), made = true;
                 }
             }
-            if (!made && (unit_base_files.size() > 1 || parse_setup.main_optional)) {
+            if (!made && (unit_base_files.size() > 1 || parse_setup.main_optional || strict_cxx)) {
                 pos_ = at + 1;
                 Vec<Pair<TemplateDef*, Vec<TArg>>> picks;
                 Type* ty = nullptr;
@@ -7260,6 +7260,7 @@ Stmt* Parser::function_block(u32 fn_depth) {
         pos_ = after;
     } else if (fn_try_pending_ || (cxx() && is_ident(S_try) && peek(1).kind == Tok::LBrace)) {
         SrcLoc tl = peek().loc();
+        if (strict_cxx) [[unlikely]] strict_cxx_function_try(fn_try_pending_ && fn_ ? fn_->loc : tl);
         if (!fn_try_pending_) next();
         Vec<Stmt*> prefix = std::move(fn_try_prefix_);
         bool rethrow = fn_try_rethrow_

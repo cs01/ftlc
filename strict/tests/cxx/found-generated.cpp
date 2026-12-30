@@ -1,0 +1,98 @@
+// Reduced from programs that strict/gen-cxx.ts made: one per line, each with its correct twin.
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+template <class T> void sink(const T &) {}
+template <class T> void eat(T) {}
+bool flip();
+using Str = std::string;
+using View = std::string_view;
+using Ints = std::vector<int>;
+
+// Members of a class template nothing calls, in an explicit instantiation, and lambdas in member initializers.
+namespace g1 { template <class T> struct C { T z{}; const Str &f() { Str s = "a"; return s; } }; template struct C<int>; } // refused
+namespace g2 { template <class T> struct C { T z{}; Str f() { Str s = "a"; return s; } }; template struct C<int>; } // accepted
+namespace g3 { struct C { int n = [] { Ints v{1}; int &r = v[0]; v.push_back(2); return r; }(); }; } // refused
+namespace g4 { struct C { int n = [] { Ints v{1}; v.push_back(2); return v[0]; }(); }; } // accepted
+
+// A function-try-block, in each way it can be written.
+namespace g5 { struct C { int z = 0; ~C() try { } catch (...) { } }; } // refused
+namespace g6 { struct C { int z = 0; C() try : z(1) { } catch (...) { } }; } // refused
+namespace g7 { struct C { int z = 0; C(); }; C::C() try { } catch (...) { } } // refused
+namespace g8 { struct C { int z = 0; C() { try { z = 1; } catch (...) { } } }; } // accepted
+
+// A lock whose scope ends before the method does, and one handed on.
+namespace g9 { class C { std::mutex m_; int x_{}; public: void f() { { std::lock_guard<std::mutex> g(m_); } ++x_; } }; } // refused
+namespace g10 { class C { std::mutex m_; int x_{}; public: void f(); }; void C::f() { { std::lock_guard<std::mutex> g(m_); } ++x_; } } // refused
+namespace g11 { class C { std::mutex m_; int x_{}; public: void f(); }; void C::f() { std::lock_guard<std::mutex> g(m_); ++x_; } } // accepted
+namespace g12 { class C { std::mutex m_; int x_{}; public: void f() { std::unique_lock<std::mutex> g(m_); { auto g2 = std::move(g); } ++x_; } }; } // refused
+namespace g13 { class C { std::mutex m_; int x_{}; public: void f() { std::unique_lock<std::mutex> g(m_); { int g2 = x_; sink(g2); } ++x_; } }; } // accepted
+
+// std::move and std::forward of a raw pointer.
+namespace g14 { void f(int *p) { int *q = std::move(p); sink(*q); } } // refused
+namespace g15 { void f(int *p) { eat(std::forward<int *>(p)); } } // refused
+namespace g16 { void f(int *p) { int *q = p; sink(*q); } } // accepted
+namespace g17 { template <class T> T id(T &&t) { return std::forward<T>(t); } int g() { return id(3); } } // accepted
+
+// Library classes that are not on the list.
+namespace g18 { void f() { int x = 1; std::reference_wrapper<int> r = x; sink(r.get()); } } // refused
+namespace g19 { void f(std::reference_wrapper<int> r) { sink(r.get()); } } // refused
+namespace g20 { void f(int &r) { sink(r); } } // accepted
+
+// A class template made for a borrowing type, whose fields hold none.
+namespace g21 { template <class T> struct C { int z = 0; }; void f(const C<int *> &c) { sink(c.z); } } // refused
+namespace g22 { template <class T> struct C { int z = 0; }; void f() { C<View> c; sink(c.z); } } // refused
+namespace g23 { template <class T> struct C { int z = 0; }; void f(const C<int> &c) { sink(c.z); } } // accepted
+namespace g24 { template <class T> struct C { int z = 0; }; void f(const C<int (*)(int)> &c) { sink(c.z); } } // accepted
+
+// A default argument that is a temporary.
+namespace g25 { int f(const Str &s = "a") { return (int)s.size(); } } // refused
+namespace g26 { int f(const Str &s = {}) { return (int)s.size(); } } // refused
+namespace g27 { int f(const int &s = 3) { return s; } } // refused
+namespace g28 { template <class T> int f(const T &s = T{}) { return (int)s.size(); } int g() { return f<Str>(); } } // refused
+namespace g29 { const Str kd = "a"; int f(const Str &s = kd) { return (int)s.size(); } } // accepted
+namespace g30 { int f(View s = "a") { return (int)s.size(); } } // accepted
+namespace g31 { int f(std::span<const int> s = {}) { return (int)s.size(); } } // accepted
+
+// A view of a temporary, given back by reference, and what a lambda called where it is written returns.
+namespace g32 { void f() { Str o{"abc"}; auto p = std::make_pair(1, View(o)); sink(p.second.size()); } } // refused
+namespace g33 { View mk(const View &x) { return x; } void f() { Str o{"abc"}; auto p = mk(View(o)); sink(p.size()); } } // refused
+namespace g34 { void f() { Str o{"abc"}; View v = o; auto p = std::make_pair(1, v); sink(p.second.size()); } } // accepted
+namespace g35 { void f() { const Str o{"abc"}; auto b = [&] { return View(o); }(); sink(b.size()); } } // refused
+namespace g36 { void f() { const Str o{"abc"}; auto g = [&] { return View(o); }; auto b = g(); sink(b.size()); } } // accepted
+namespace g37 { void f() { const Str o{"abc"}; sink([&] { return View(o); }().size()); } } // accepted
+
+// What a named lambda may capture by reference, and one called where it is written.
+namespace g38 { void f() { Str b; const Str &o = b; auto h = [&] { sink(o); }; h(); } } // refused
+namespace g39 { void f() { std::pair<int, int> b{1, 2}; auto [o, z] = b; auto h = [&] { sink(o); }; h(); } } // refused
+namespace g40 { void f() { Str b; auto h = [&b, n = 3] { sink(b); sink(n); }; h(); } } // refused
+namespace g41 { void f() { Str b; auto h = [b, n = 3] { sink(b); sink(n); }; h(); } } // accepted
+namespace g42 { void f(const Str &b) { auto h = [&b] { sink(b); }; h(); } } // accepted
+namespace g43 { void f() { Str b; [&b] { sink(b); }(); } } // refused
+namespace g44 { void f() { const Str b; [&b] { sink(b); }(); } } // accepted
+namespace g45 { void f() { int b = 0; [&b] { ++b; }(); } } // accepted
+namespace g46 { void f() { Str b; auto h = [&b] { sink(b); }; std::pair p(h, 1); sink(p.second); } } // refused
+namespace g47 { void f() { Ints l{1}; int b = 0; std::erase_if(l, [&b](int x) { return x == b; }); std::ranges::for_each(l, [&](int x) { b += x; }); } } // accepted
+
+// A capture that is moved from and used again.
+namespace g48 { void f() { Str o{"abc"}; auto run = [&o] { eat(std::move(o)); sink(o); }; run(); } } // refused
+namespace g49 { void f() { Str o{"abc"}; auto run = [&o] { eat(std::move(o)); o = "k"; sink(o); }; run(); } } // accepted
+namespace g50 { void f() { auto run = [o = Str{"some"}]() mutable { auto g = [x = std::move(o)] { sink(x); }; g(); sink(o); }; run(); } } // refused
+namespace g51 { void f() { auto r = [o = std::make_unique<int>(3)]() mutable { auto m = std::move(o); sink(o == nullptr); sink(m == nullptr); }; r(); } } // refused
+namespace g52 { void f() { auto r = [o = std::make_unique<int>(3)]() mutable { auto m = std::move(o); sink(m == nullptr); }; r(); } } // accepted
+
+// A thread built inside a container.
+namespace g53 { void f() { std::vector<std::jthread> ts; int x = 0; ts.emplace_back([&x] { sink(x); }); } } // refused
+namespace g54 { void f() { std::vector<std::jthread> ts; int x = 0; ts.emplace_back([x] { sink(x); }); } } // accepted

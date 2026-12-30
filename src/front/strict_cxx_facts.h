@@ -63,6 +63,7 @@ struct CxxUnit {
         u64 moved = 0; // which arguments were std::move(x), which the tree forgets
     };
     UnorderedMap<u64, Named> named; // by the place of the call
+    UnorderedSet<u64> taken; // where something is named in std::move() inside a lambda
     UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
     // Verdicts of the rules run at each member access and braced list, once a class is complete. Working them out each time doubled the check's time on a large unit.

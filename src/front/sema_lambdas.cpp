@@ -147,6 +147,7 @@ Expr* Parser::captured_ref(Var* v, usize level, SrcLoc loc) {
         closure_field(L, v->name, ft, fc, vol && !by_ref);
         L->caps.push_back({v, u32(L->cls->sd->fields.size() - 1), by_ref, init, {}});
         cap = &L->caps.back();
+        if (strict_cxx) strict_cxx_captures_[L->cls->sd].push_back({v, by_ref, init_cap});
         if (in_contract() && contract_->fn == L->fn && !init_cap) cap->contract = loc;
     } else if (cap->contract.line && !(in_contract() && contract_->fn == L->fn)) {
         cap->contract = {};
@@ -853,6 +854,7 @@ Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcL
         if (live_.size() > cap_mark) add_elem_cleanup(src, cap_mark);
         init = comma(init, capture_init(m, src, by_ref, loc));
         prev = by_ref ? nullptr : m;
+        if (strict_cxx) strict_cxx_captures_[st->sd].push_back({v, by_ref, any_of(L->init_exprs, [v](const auto& x) { return x.first == v; })});
         g->caps.push_back({name, u32(st->sd->fields.size() - 1), by_ref, v});
     }
     live_.resize(cap_mark);

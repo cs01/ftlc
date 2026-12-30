@@ -63,18 +63,6 @@ struct CxxClassRules {
         if (k.std || k.unsafe || ty.built_in(sd) || (sd->def_pos && diag_line_in_system_header(ty.p.toks_[sd->def_pos].line))) return false;
         return std::ranges::any_of(sd->fields, [&](const Field& f) { return mutex(ty, f.ty); });
     }
-    // The first library class in t that is not on the list.
-    String unlisted(const Type* t, int depth = 0) {
-        t = CxxTypes::pointee(t);
-        while (t->kind == TypeKind::Array || t->kind == TypeKind::Ptr) t = CxxTypes::bare(t->base);
-        const CxxClass* k = ty.cls(t);
-        if (!k || !k->std || depth > 12) return {};
-        const String last = k->name.substr(k->name.rfind(':') + 1);
-        if (last == "reference_wrapper" || (!k->view && !k->closure && !cxx_reserved(last) && !cxx_lib_type_listed(last))) return k->name;
-        String r;
-        CxxTypes::each_bound(t->sd, [&](const Type* a) { if (r.empty()) r = unlisted(a, depth + 1); });
-        return r;
-    }
     void fields(const StructDef* sd, const CxxClass& k, bool viewing) {
         const String cls = "'" + String(interner().name(sd->name)) + "'";
         if (k.facts && k.facts->owner && !k.unsafe && !sd->polymorphic && sd->nonpub.empty() && std::ranges::none_of(sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit; }))
@@ -86,12 +74,12 @@ struct CxxClassRules {
             const Type* t = CxxTypes::bare(x.ty);
             const bool borrows = ty.borrows(t);
             // An __unsafe class may have fields a checked one may not.
-            if (k.unsafe && (borrows || !unlisted(t).empty())) continue;
+            if (k.unsafe && (borrows || !ty.unlisted(t).empty())) continue;
             if (!x.init && !x.init_pos && ty.starts_unset(t))
                 say(at, 16, "field " + n + " has no value until something sets it: give it one here, as in 'int n = 0;'");
             if (k.unsafe) continue;
             if (ty.holds_pmr(t)) say(at, 214, "nothing says which memory resource the containers inside " + n + " are on: use a std::pmr container for it too");
-            if (const String bad = unlisted(t); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+            if (const String bad = ty.unlisted(t); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
             if (viewing) {
                 if (t->kind == TypeKind::Ref && ty.borrows(t->base)) say(at, 189, "this refers to a view, which may be a temporary: hold the view itself");
                 else if (t->kind == TypeKind::Array) say(at, 19, "a class that holds a view holds views and plain values only: move this array into a class of its own");
@@ -248,7 +236,7 @@ struct CxxClassRules {
         for (const BaseSpec& b : sd->bases) {
             if (b.ty && b.ty->sd && monitor(ty, b.ty->sd)) say(at, 182, "a class derived from one with a mutex could reach what the mutex guards without the lock: hold it as a member");
             if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->std && q->name.ends_with("_resource")) say(at, 211, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
-            if (const String bad = b.ty && !k.unsafe ? unlisted(b.ty) : String(); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+            if (const String bad = b.ty && !k.unsafe ? ty.unlisted(b.ty) : String(); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
         }
     }
 
@@ -263,6 +251,10 @@ struct CxxClassRules {
         if (!k || !cxx_one_of(k->name, {"std::scoped_lock", "std::lock_guard", "std::unique_lock"})) return false;
         const auto& t = p.toks_;
         usize i = cxx_token(t, p.user_start_, s->var->loc);
+        // The front end puts a body in blocks of its own; a block written in it lets the lock go before the rest runs.
+        usize open = i;
+        while (open && t[open].kind != Tok::LBrace && t[open].kind != Tok::Semi && t[open].kind != Tok::RBrace) --open;
+        if (!open || t[open].kind != Tok::LBrace || t[open - 1].kind == Tok::LBrace || t[open - 1].kind == Tok::RBrace || t[open - 1].kind == Tok::Semi || t[open - 1].kind == Tok::Colon || (t[open - 1].kind == Tok::Ident && t[open - 1].sym == S_try)) return false;
         if (!i || i + 4 >= t.size()) return false;
         if (t[i].kind == Tok::Ident && t[i].sym != s->var->name) ++i;
         if (t[++i].kind != Tok::LParen && t[i].kind != Tok::LBrace) return false;
