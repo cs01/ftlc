@@ -1,0 +1,205 @@
+function in_a_loop
+b0:
+  %0 start scope n
+  -> b1
+b1: from b0, b2 (loop)
+  %1 place n  ; line 4
+  %2 decrement %1
+  if %2
+  true -> b2
+  false -> b3
+b2: from b1
+  %3 start scope a
+  %4 decl a  ; line 4
+  %5 place n
+  %6 load %5
+  %7 place a
+  %8 store %7 %6
+  %9 place a
+  %10 load %9
+  %11 call f %10
+  %12 end scope a
+  -> b1
+b3: from b1
+  %13 int 0  ; line 4
+  %14 end scope n
+  %15 return %13
+function only_uninitialized
+b0:
+  %0 start scope a b
+  %1 decl a  ; line 5
+  %2 decl b
+  %3 end scope b a
+  %4 int 0
+  %5 return %4
+function before_any_case
+b0:
+  %0 start scope n
+  %1 start scope a
+  %2 place n  ; line 6
+  %3 load %2
+  switch %3
+  case 1 -> b1
+  default -> b2
+b1: from b0
+  %4 int 1  ; line 6
+  %5 place a
+  %6 store %5 %4
+  %7 place a
+  %8 load %7
+  %9 end scope a
+  %10 end scope n
+  %11 return %8
+b2: from b0
+  %12 int 0  ; line 6
+  %13 end scope n
+  %14 return %12
+b3: (unreachable)
+  %15 decl a  ; line 6
+  -> b1
+function after_a_case
+b0:
+  %0 start scope n
+  %1 start scope a
+  %2 place n  ; line 7
+  %3 load %2
+  switch %3
+  case 1 -> b1
+  default -> b2
+b1: from b0
+  %4 place n  ; line 7
+  %5 load %4
+  %6 call f %5
+  %7 decl a
+  %8 int 1
+  %9 place a
+  %10 store %9 %8
+  %11 end scope a
+  %12 int 0
+  %13 end scope n
+  %14 return %12
+b2: from b0
+  %15 int 2  ; line 7
+  %16 place a
+  %17 store %16 %15
+  %18 place a
+  %19 load %18
+  %20 call f %19
+  %21 end scope a
+  %22 end scope n
+  %23 return %20
+function braces_in_a_case
+b0:
+  %0 start scope n
+  %1 place n  ; line 8
+  %2 load %1
+  switch %2
+  case 1 -> b1
+  default -> b2
+b1: from b0
+  %3 start scope a
+  %4 decl a  ; line 8
+  %5 int 1
+  %6 place a
+  %7 store %6 %5
+  %8 place a
+  %9 load %8
+  %10 call f %9
+  %11 end scope a
+  -> b2
+b2: from b0, b1
+  %12 int 0  ; line 8
+  %13 end scope n
+  %14 return %12
+function braces_with_a_label
+b0:
+  %0 start scope n
+  %1 start scope a
+  -> b1
+b1: from b0, b1 (loop)
+  %2 decl a  ; line 9
+  %3 place n
+  %4 load %3
+  %5 call f %4
+  %6 place a
+  %7 store %6 %5
+  %8 place a
+  %9 load %8
+  if %9
+  true -> b1
+  false -> b2
+b2: from b1
+  %10 end scope a
+  %11 int 0  ; line 9
+  %12 end scope n
+  %13 return %11
+function jumps_past_a_start
+b0:
+  %0 start scope n
+  %1 place n  ; line 10
+  %2 load %1
+  if %2
+  true -> b2
+  false -> b1
+b1: from b0
+  %3 start scope a
+  %4 decl a  ; line 10
+  %5 int 1
+  %6 place a
+  %7 store %6 %5
+  -> b2
+b2: from b0, b1
+  %8 int 2  ; line 10
+  %9 place a
+  %10 store %9 %8
+  %11 place a
+  %12 load %11
+  %13 call f %12
+  %14 end scope a
+  %15 int 0
+  %16 end scope n
+  %17 return %15
+function for_scope
+b0:
+  %0 start scope n
+  %1 start scope i
+  %2 decl i  ; line 11
+  %3 int 0
+  %4 place i
+  %5 store %4 %3
+  -> b1
+b1: from b0, b4 (loop)
+  %6 place i  ; line 11
+  %7 load %6
+  %8 place n
+  %9 load %8
+  %10 lt %7 %9
+  if %10
+  true -> b2
+  false -> b5
+b2: from b1
+  %11 start scope a
+  %12 decl a  ; line 11
+  %13 place i
+  %14 load %13
+  %15 place a
+  %16 store %15 %14
+  %17 place a
+  %18 load %17
+  if %18
+  true -> b3
+  false -> b4
+b3: from b2
+  %19 end scope a
+  break -> b5
+b4: from b2
+  %20 end scope a
+  %21 place i  ; line 11
+  %22 increment %21
+  -> b1
+b5: from b1, b3
+  %23 end scope i
+  %24 int 0  ; line 11
+  %25 end scope n
+  %26 return %24
+exit 0

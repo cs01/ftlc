@@ -77,7 +77,8 @@ struct Element {
     // The operands of each kind are in the brackets, always in this order; the
     // order they ran in is the order of the elements.
     enum class Kind : u8 {
-        Value,    // [operands] a constant, arithmetic, a comparison, a cast, '&place', ...
+        Value,    // [operands] a constant, arithmetic, a comparison, a cast, '&place', ... A StmtExpr is its last value on
+                  // the way out of its scope, which ends right after
         Place,    // names an object and reads nothing: a variable [], a member [place], '*p' [value]
         Load,     // [place] reads it. An array or a struct is read as a whole
         Store,    // [place, value]; its own value is what was stored
@@ -89,7 +90,10 @@ struct Element {
         Choose,   // [value or no_step, merge] this path settles the value of the Merge step 'merge', to the operand's
                   // value or, for '&&' and '||', to 'arm'
         Merge,    // [] where the paths of '&&', '||' or '?:' meet: the value they settled
-        Decl,     // [] a local's life starts; its initializer follows as a Store or Init
+        ScopeStart, // [] a scope is entered: 'locals' are the variables declared in it, in order. In C they live from here,
+                  // even where a jump passes their Decl. The variables of braces that begin with a label or a case start
+                  // with the scope around them, since a jump passes this too. A path that jumps further in shows no start
+        Decl,     // [] the declaration of a local is reached; its initializer follows as a Store or Init
         ScopeEnd, // [] 'locals' end here, in this order
         TempEnd,  // [] 'locals' are temporaries of the full expression that ends here
         Return,   // [value or no_step] every scope has ended
@@ -98,7 +102,7 @@ struct Element {
     u8 arm = 0;               // Choose: '&&' and '||': the value; '?:': 0 for the first arm, 1 for the second
     bool used : 1 = false;    // it is the operand of exactly one later step, or a block's condition
     bool written : 1 = false; // see Node::written; false too for a Return at the closing brace
-    u32 first = 0, count = 0; // in FunctionIn::operands, or in locals for ScopeEnd and TempEnd
+    u32 first = 0, count = 0; // in FunctionIn::operands, or in locals for ScopeStart, ScopeEnd and TempEnd
     u32 stmt = no_step;       // in FunctionIn::stmts: the innermost statement this is part of
     Node node;
 };
@@ -112,7 +116,15 @@ struct Edge {
     };
     u32 from, to;
     Kind kind = Kind::Jump;
-    Node label; // Case, Default: the label
+    // Case, Default: the label. Jump: the statement that jumps ('break', 'goto', the loop that goes round, the label
+    // fallen into), for an analysis that reports where paths meet; none at the end of an arm. Unwind: none.
+    Node label;
+};
+
+// The scopes of the source, outermost first. A variable may point to one of a scope around its own.
+struct Scope {
+    u32 up = no_step;         // in FunctionIn::scopes
+    u32 first = 0, count = 0; // in locals: the variables declared in it
 };
 
 struct Block {
@@ -138,6 +150,8 @@ struct FunctionIn {
     Span<const u32> into;
     Span<const Ftl::Var* const> locals;
     Span<const Ftl::Stmt* const> stmts;
+    Span<const Scope> scopes;
+    Span<const u32> stmt_scopes; // the scope each of 'stmts' is directly in
     // Interim: --strict's annotations as the front end recorded them. Goes away once
     // attributes on pointer levels and statements reach a plugin.
     Annotations* annotations = nullptr;
@@ -182,9 +196,12 @@ struct Pending {
 //   using State                                          copied where a block has several ways out
 //   void step(u32 element, State&, bool settled)         settled: the last visit, the one to report from
 //   bool branch(const Block&, const Edge&, State&)       before an edge that tests a condition; false: never taken
-//   bool join(State& into, State&& from, bool head)      true if 'into' changed; asked only at a loop head
+//   bool join(State& into, State&& from, const Edge&, bool settled)
+//                                                        'from' arrives where 'into' is already: true if 'into' changed;
+//                                                        what it says counts only at a loop head
 // What a loop head holds only ever loses facts, so this ends if join does its part;
-// the result is false if it did not within the limit.
+// the result is false if it did not within the limit, or if a loop that had settled
+// changes in the last sweep: then what was reported rests on the wrong facts.
 //
 // Every sweep runs the blocks in order, so all forward edges have arrived before a
 // block runs and only loop heads keep a state between sweeps. A body with no loop
@@ -198,23 +215,23 @@ bool solve(const FunctionIn& f, typename A::State entry, A& a, int limit = 1000)
     Vec<State> in(n);
     Vec<u8> live(n);
     for (int sweep = 0; sweep < limit; ++sweep) {
-        bool changed = false;
+        bool changed = false, late = false;
         // The first sweep settles everything if nothing goes back.
         const bool settled = !loops;
         auto run = [&](bool last) {
             for (usize i = 0; i < n; ++i)
                 if (!f.blocks[i].loop_head) live[i] = 0;
-            auto arrive = [&](u32 to, State&& s) {
+            auto arrive = [&](const Edge& e, State&& s) {
+                const u32 to = e.to;
                 const bool head = f.blocks[to].loop_head;
                 if (!live[to]) {
                     live[to] = 1, in[to] = std::move(s), changed |= head;
                     return;
                 }
-                // The last sweep runs over what the heads settled on.
-                if (head && last) return;
-                changed |= a.join(in[to], std::move(s), head) && head;
+                const bool differs = a.join(in[to], std::move(s), e, last) && head;
+                changed |= differs, late |= differs && last;
             };
-            arrive(0, State(entry));
+            arrive(Edge{0, 0}, State(entry));
             for (u32 i = 0; i < n; ++i) {
                 const Block& b = f.blocks[i];
                 if (!b.reachable) break;
@@ -225,13 +242,13 @@ bool solve(const FunctionIn& f, typename A::State entry, A& a, int limit = 1000)
                     const Edge& e = f.edges[b.next + k];
                     State out = k + 1 < b.nexts ? State(s) : std::move(s);
                     if (b.condition != no_step && e.kind != Edge::Kind::Jump && e.kind != Edge::Kind::Unwind && !a.branch(b, e, out)) continue;
-                    arrive(e.to, std::move(out));
+                    arrive(e, std::move(out));
                 }
             }
         };
         run(settled);
         if (settled) return true;
-        if (!changed) return run(true), true;
+        if (!changed) return run(true), !late;
     }
     return false;
 }

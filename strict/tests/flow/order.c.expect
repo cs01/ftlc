@@ -4,175 +4,187 @@ b0:
   %1 return %0
 function arithmetic
 b0:
-  %0 place a  ; line 11
-  %1 load %0
-  %2 place b
-  %3 load %2
-  %4 mul %1 %3
-  %5 int 2
-  %6 add %4 %5
-  %7 end scope b a
-  %8 return %6
-function assign
-b0:
-  %0 place p  ; line 13
-  %1 load %0
-  %2 place %1->
-  %3 load %2
-  %4 call g
-  %5 place %4->
-  %6 store %5 %3
-  %7 end scope p
-  %8 ~return
-function assign_chain
-b0:
-  %0 int 3  ; line 14
-  %1 place b
-  %2 store %1 %0
-  %3 place a
-  %4 store %3 %2
-  %5 end scope b a
-  %6 ~return
-function compound
-b0:
-  %0 place p  ; line 15
-  %1 load %0
-  %2 place i
-  %3 increment %2
-  %4 ~cast long %3
-  %5 ~int 4
-  %6 mul %4 %5
-  %7 add %1 %6
-  %8 ~place tmp0
-  %9 store %8 %7
-  %10 ~place tmp0
-  %11 ~load %10
-  %12 place %11->
-  %13 load %12
-  %14 int 2
-  %15 add %13 %14
-  %16 ~place tmp0
-  %17 ~load %16
-  %18 place %17->
-  %19 store %18 %15
-  %20 end temporaries tmp0
-  %21 end scope i p
-  %22 ~return
-function members
-b0:
-  %0 place s  ; line 16
-  %1 load %0
-  %2 place %1->
-  %3 place %2.next
+  %0 start scope a b
+  %1 place a  ; line 11
+  %2 load %1
+  %3 place b
   %4 load %3
-  %5 place %4->
-  %6 place %5.x
-  %7 load %6
-  %8 place s
-  %9 load %8
-  %10 place %9->
-  %11 place %10.a
-  %12 ~addr %11
-  %13 int 4
-  %14 add %12 %13
-  %15 place %14[]
-  %16 load %15
-  %17 add %7 %16
-  %18 end scope s
-  %19 return %17
-function written
-b0:
-  %0 place p  ; line 17
-  %1 load %0
-  %2 place i
-  %3 load %2
-  %4 ~cast long %3
-  %5 ~int 4
-  %6 mul %4 %5
-  %7 add %1 %6
-  %8 place %7[]
-  %9 load %8
-  %10 place p
-  %11 load %10
-  %12 place i
-  %13 load %12
-  %14 ~cast long %13
-  %15 ~int 4
-  %16 mul %14 %15
-  %17 add %11 %16
-  %18 place %17->
-  %19 load %18
-  %20 add %9 %19
-  %21 end scope i p
-  %22 return %20
-function casts
-b0:
-  %0 place i  ; line 18
-  %1 load %0
-  %2 cast long %1
-  %3 place c
-  %4 load %3
-  %5 ~cast long %4
-  %6 add %2 %5
-  %7 end scope c i
-  %8 return %6
-function step
-b0:
-  %0 place i  ; line 19
-  %1 increment %0
-  %2 place i
-  %3 decrement %2
-  %4 add %1 %3
-  %5 end scope i
-  %6 return %4
-function arguments
-b0:
-  %0 place a  ; line 20
-  %1 increment %0
-  %2 place b
-  %3 load %2
-  %4 place a
-  %5 load %4
-  %6 call f %3 %5
-  %7 call f %1 %6
+  %5 mul %2 %4
+  %6 int 2
+  %7 add %5 %6
   %8 end scope b a
   %9 return %7
+function assign
+b0:
+  %0 start scope p
+  %1 place p  ; line 13
+  %2 load %1
+  %3 place %2->
+  %4 load %3
+  %5 call g
+  %6 place %5->
+  %7 store %6 %4
+  %8 end scope p
+  %9 ~return
+function assign_chain
+b0:
+  %0 start scope a b
+  %1 int 3  ; line 14
+  %2 place b
+  %3 store %2 %1
+  %4 place a
+  %5 store %4 %3
+  %6 end scope b a
+  %7 ~return
+function compound
+b0:
+  %0 start scope p i
+  %1 place p  ; line 15
+  %2 load %1
+  %3 place i
+  %4 increment %3
+  %5 ~cast long %4
+  %6 ~int 4
+  %7 mul %5 %6
+  %8 add %2 %7
+  %9 ~place tmp0
+  %10 store %9 %8
+  %11 ~place tmp0
+  %12 ~load %11
+  %13 place %12->
+  %14 load %13
+  %15 int 2
+  %16 add %14 %15
+  %17 ~place tmp0
+  %18 ~load %17
+  %19 place %18->
+  %20 store %19 %16
+  %21 end temporaries tmp0
+  %22 end scope i p
+  %23 ~return
+function members
+b0:
+  %0 start scope s
+  %1 place s  ; line 16
+  %2 load %1
+  %3 place %2->
+  %4 place %3.next
+  %5 load %4
+  %6 place %5->
+  %7 place %6.x
+  %8 load %7
+  %9 place s
+  %10 load %9
+  %11 place %10->
+  %12 place %11.a
+  %13 ~addr %12
+  %14 int 4
+  %15 add %13 %14
+  %16 place %15[]
+  %17 load %16
+  %18 add %8 %17
+  %19 end scope s
+  %20 return %18
+function written
+b0:
+  %0 start scope p i
+  %1 place p  ; line 17
+  %2 load %1
+  %3 place i
+  %4 load %3
+  %5 ~cast long %4
+  %6 ~int 4
+  %7 mul %5 %6
+  %8 add %2 %7
+  %9 place %8[]
+  %10 load %9
+  %11 place p
+  %12 load %11
+  %13 place i
+  %14 load %13
+  %15 ~cast long %14
+  %16 ~int 4
+  %17 mul %15 %16
+  %18 add %12 %17
+  %19 place %18->
+  %20 load %19
+  %21 add %10 %20
+  %22 end scope i p
+  %23 return %21
+function casts
+b0:
+  %0 start scope i c
+  %1 place i  ; line 18
+  %2 load %1
+  %3 cast long %2
+  %4 place c
+  %5 load %4
+  %6 ~cast long %5
+  %7 add %3 %6
+  %8 end scope c i
+  %9 return %7
+function step
+b0:
+  %0 start scope i
+  %1 place i  ; line 19
+  %2 increment %1
+  %3 place i
+  %4 decrement %3
+  %5 add %2 %4
+  %6 end scope i
+  %7 return %5
+function arguments
+b0:
+  %0 start scope a b
+  %1 place a  ; line 20
+  %2 increment %1
+  %3 place b
+  %4 load %3
+  %5 place a
+  %6 load %5
+  %7 call f %4 %6
+  %8 call f %2 %7
+  %9 end scope b a
+  %10 return %8
 function comma
 b0:
-  %0 place a  ; line 21
-  %1 increment %0
-  %2 place b
-  %3 addr %2
-  %4 call bump %3
-  %5 place b
-  %6 load %5
-  %7 end scope b a
-  %8 return %6
+  %0 start scope a b
+  %1 place a  ; line 21
+  %2 increment %1
+  %3 place b
+  %4 addr %3
+  %5 call bump %4
+  %6 place b
+  %7 load %6
+  %8 end scope b a
+  %9 return %7
 function address
 b0:
-  %0 decl x  ; line 22
-  %1 int 1
-  %2 place x
-  %3 store %2 %1
-  %4 place x
-  %5 addr %4
-  %6 call bump %5
-  %7 place x
-  %8 load %7
-  %9 end scope x
-  %10 return %8
+  %0 start scope x
+  %1 decl x  ; line 22
+  %2 int 1
+  %3 place x
+  %4 store %3 %2
+  %5 place x
+  %6 addr %5
+  %7 call bump %6
+  %8 place x
+  %9 load %8
+  %10 end scope x
+  %11 return %9
 function decays
 b0:
-  %0 decl a  ; line 23
-  %1 place a
-  %2 ~addr %1
-  %3 call bump %2
-  %4 place a
-  %5 ~addr %4
-  %6 place %5->
-  %7 load %6
-  %8 end scope a
-  %9 return %7
+  %0 start scope a
+  %1 decl a  ; line 23
+  %2 place a
+  %3 ~addr %2
+  %4 call bump %3
+  %5 place a
+  %6 ~addr %5
+  %7 place %6->
+  %8 load %7
+  %9 end scope a
+  %10 return %8
 function text
 b0:
   %0 place string  ; line 24
@@ -185,31 +197,33 @@ b0:
   %7 return %6
 function copies
 b0:
-  %0 decl b  ; line 25
-  %1 place a
-  %2 load %1
-  %3 place %2->
+  %0 start scope a
+  %1 start scope b
+  %2 decl b  ; line 25
+  %3 place a
   %4 load %3
-  %5 place b
-  %6 store %5 %4
+  %5 place %4->
+  %6 load %5
   %7 place b
-  %8 load %7
-  %9 ~place tmp0
-  %10 store %9 %8
+  %8 store %7 %6
+  %9 place b
+  %10 load %9
   %11 ~place tmp0
-  %12 addr %11
-  %13 call take_struct %12
-  %14 end temporaries tmp0
-  %15 place b
-  %16 load %15
-  %17 ~place __ret
-  %18 ~load %17
-  %19 place %18->
-  %20 store %19 %16
-  %21 ~cast void %20
-  %22 end scope b
-  %23 end scope a
-  %24 return
+  %12 store %11 %10
+  %13 ~place tmp0
+  %14 addr %13
+  %15 call take_struct %14
+  %16 end temporaries tmp0
+  %17 place b
+  %18 load %17
+  %19 ~place __ret
+  %20 ~load %19
+  %21 place %20->
+  %22 store %21 %18
+  %23 ~cast void %22
+  %24 end scope b
+  %25 end scope a
+  %26 return
 function from_call
 b0:
   %0 ~place tmp0  ; line 26
@@ -223,23 +237,25 @@ b0:
   %8 return %6
 function through_pointer
 b0:
-  %0 place a  ; line 27
-  %1 load %0
-  %2 int 1
-  %3 place fp
-  %4 load %3
-  %5 ~cast long %4
-  %6 call __ftl_fnptr_call<int(int,int)> %1 %2 %5
-  %7 end scope a fp
-  %8 return %6
+  %0 start scope fp a
+  %1 place a  ; line 27
+  %2 load %1
+  %3 int 1
+  %4 place fp
+  %5 load %4
+  %6 ~cast long %5
+  %7 call __ftl_fnptr_call<int(int,int)> %2 %3 %6
+  %8 end scope a fp
+  %9 return %7
 function dereferenced_twice
 b0:
-  %0 place pp  ; line 28
-  %1 load %0
-  %2 place %1->
-  %3 load %2
-  %4 place %3->
-  %5 load %4
-  %6 end scope pp
-  %7 return %5
+  %0 start scope pp
+  %1 place pp  ; line 28
+  %2 load %1
+  %3 place %2->
+  %4 load %3
+  %5 place %4->
+  %6 load %5
+  %7 end scope pp
+  %8 return %6
 exit 0

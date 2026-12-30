@@ -363,7 +363,8 @@ struct NullFlow {
         if (x.place != y.place) x.place = 0;
         if (x.obj != y.obj) x.obj = 0;
     }
-    bool join(NullState& a, NullState&& b, bool head) {
+    bool join(NullState& a, NullState&& b, const Edge& to, bool) {
+        const bool head = in.blocks[to.to].loop_head;
         NullState was;
         if (head) was = a;
         for (usize i = a.vals.all.size(); i-- > 0;) {
@@ -902,6 +903,7 @@ struct NullFlow {
             case ExprKind::AddrOf: return address(e, place_of(on[0]));
             case ExprKind::Cast: return cast(e, take(on[0]));
             case ExprKind::LogNot: return negated(take(on[0]));
+            case ExprKind::StmtExpr: return take(on[0]);
             case ExprKind::Eq:
             case ExprKind::Ne: {
                 const NullValue a = take(on[0]), b = take(on[1]);
@@ -1021,7 +1023,8 @@ struct NullFlow {
 
     void step(u32 i, NullState& state, bool last) {
         const Element& s = in.elements[i];
-        const Span<const u32> on = s.kind == EK::ScopeEnd || s.kind == EK::TempEnd ? Span<const u32>() : in.operands_of(s);
+        const bool scope = s.kind == EK::ScopeStart || s.kind == EK::ScopeEnd || s.kind == EK::TempEnd;
+        const Span<const u32> on = scope ? Span<const u32>() : in.operands_of(s);
         const Expr* e = s.node.expr();
         st = &state, settled = last;
         quiet = s.stmt != none && notes.trusted(in.stmts[s.stmt]);
@@ -1058,6 +1061,7 @@ struct NullFlow {
                 if (on[0] != none) returns(global ? global->init : s.node.stmt()->expr, s.node.loc(), take(on[0]));
                 return;
             case EK::Merge: // its arms left the value here
+            case EK::ScopeStart:
             case EK::ScopeEnd:
             case EK::TempEnd: return;
         }

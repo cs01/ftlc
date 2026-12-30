@@ -1,425 +1,466 @@
 function while_loop
-b0: from b1 (loop)
-  %0 place n  ; line 4
-  %1 load %0
-  if %1
-  true -> b1
-  false -> b2
-b1: from b0
-  %2 place n  ; line 4
-  %3 decrement %2
-  -> b0
-b2: from b0
-  %4 place n  ; line 4
-  %5 load %4
-  %6 end scope n
-  %7 return %5
-function do_loop
-b0: from b0 (loop)
-  %0 place n  ; line 5
-  %1 decrement %0
-  %2 place n
-  %3 load %2
-  if %3
-  true -> b0
-  false -> b1
-b1: from b0
-  %4 place n  ; line 5
-  %5 load %4
-  %6 end scope n
-  %7 return %5
-function for_loop
 b0:
-  %0 decl s  ; line 6
-  %1 int 0
-  %2 place s
-  %3 store %2 %1
-  %4 decl i
-  %5 int 0
-  %6 place i
-  %7 store %6 %5
+  %0 start scope n
   -> b1
 b1: from b0, b2 (loop)
-  %8 place i  ; line 6
-  %9 load %8
-  %10 place n
-  %11 load %10
-  %12 lt %9 %11
-  if %12
+  %1 place n  ; line 4
+  %2 load %1
+  if %2
   true -> b2
   false -> b3
 b2: from b1
-  %13 place s  ; line 6
-  %14 load %13
-  %15 place i
-  %16 load %15
-  %17 add %14 %16
-  %18 place s
-  %19 store %18 %17
-  %20 place i
-  %21 increment %20
+  %3 place n  ; line 4
+  %4 decrement %3
   -> b1
 b3: from b1
-  %22 end scope i
-  %23 place s  ; line 6
-  %24 load %23
-  %25 end scope s
-  %26 end scope n
-  %27 return %24
-function while_break
-b0: from b2 (loop)
-  %0 place n  ; line 7
-  %1 load %0
-  %2 int 3
-  %3 eq %1 %2
-  if %3
+  %5 place n  ; line 4
+  %6 load %5
+  %7 end scope n
+  %8 return %6
+function do_loop
+b0:
+  %0 start scope n
+  -> b1
+b1: from b0, b1 (loop)
+  %1 place n  ; line 5
+  %2 decrement %1
+  %3 place n
+  %4 load %3
+  if %4
   true -> b1
   false -> b2
-b1: from b0
-  %4 place n  ; line 7
-  %5 load %4
-  %6 end scope n
-  %7 return %5
-b2: from b0
-  %8 place n  ; line 7
-  %9 decrement %8
-  -> b0
+b2: from b1
+  %5 place n  ; line 5
+  %6 load %5
+  %7 end scope n
+  %8 return %6
+function for_loop
+b0:
+  %0 start scope n
+  %1 start scope s
+  %2 decl s  ; line 6
+  %3 int 0
+  %4 place s
+  %5 store %4 %3
+  %6 start scope i
+  %7 decl i
+  %8 int 0
+  %9 place i
+  %10 store %9 %8
+  -> b1
+b1: from b0, b2 (loop)
+  %11 place i  ; line 6
+  %12 load %11
+  %13 place n
+  %14 load %13
+  %15 lt %12 %14
+  if %15
+  true -> b2
+  false -> b3
+b2: from b1
+  %16 place s  ; line 6
+  %17 load %16
+  %18 place i
+  %19 load %18
+  %20 add %17 %19
+  %21 place s
+  %22 store %21 %20
+  %23 place i
+  %24 increment %23
+  -> b1
+b3: from b1
+  %25 end scope i
+  %26 place s  ; line 6
+  %27 load %26
+  %28 end scope s
+  %29 end scope n
+  %30 return %27
+function while_break
+b0:
+  %0 start scope n
+  -> b1
+b1: from b0, b3 (loop)
+  %1 place n  ; line 7
+  %2 load %1
+  %3 int 3
+  %4 eq %2 %3
+  if %4
+  true -> b2
+  false -> b3
+b2: from b1
+  %5 place n  ; line 7
+  %6 load %5
+  %7 end scope n
+  %8 return %6
+b3: from b1
+  %9 place n  ; line 7
+  %10 decrement %9
+  -> b1
 function for_continue
 b0:
-  %0 decl i  ; line 8
-  %1 int 0
-  %2 place i
-  %3 store %2 %1
+  %0 start scope n
+  %1 start scope i
+  %2 decl i  ; line 8
+  %3 int 0
+  %4 place i
+  %5 store %4 %3
   -> b1
 b1: from b0, b5 (loop)
-  %4 place i  ; line 8
-  %5 load %4
-  %6 place n
+  %6 place i  ; line 8
   %7 load %6
-  %8 lt %5 %7
-  if %8
+  %8 place n
+  %9 load %8
+  %10 lt %7 %9
+  if %10
   true -> b2
   false -> b6
 b2: from b1
-  %9 decl k  ; line 8
-  %10 place i
-  %11 load %10
-  %12 call f %11
-  %13 place k
-  %14 store %13 %12
-  %15 place k
-  %16 load %15
-  if %16
+  %11 start scope k
+  %12 decl k  ; line 8
+  %13 place i
+  %14 load %13
+  %15 call f %14
+  %16 place k
+  %17 store %16 %15
+  %18 place k
+  %19 load %18
+  if %19
   true -> b3
   false -> b4
 b3: from b2
-  %17 end scope k
-  -> b5
+  %20 end scope k
+  continue -> b5
 b4: from b2
-  %18 place k  ; line 8
-  %19 load %18
-  %20 call f %19
-  %21 end scope k
+  %21 place k  ; line 8
+  %22 load %21
+  %23 call f %22
+  %24 end scope k
   -> b5
 b5: from b3, b4
-  %22 place i  ; line 8
-  %23 increment %22
+  %25 place i  ; line 8
+  %26 increment %25
   -> b1
 b6: from b1
-  %24 end scope i
-  %25 place n  ; line 8
-  %26 load %25
-  %27 end scope n
-  %28 return %26
+  %27 end scope i
+  %28 place n  ; line 8
+  %29 load %28
+  %30 end scope n
+  %31 return %29
 function do_continue
-b0: from b2 (loop)
-  %0 place n  ; line 10
-  %1 load %0
-  %2 int 2
-  %3 eq %1 %2
-  if %3
-  true -> b2
-  false -> b1
-b1: from b0
-  %4 place n  ; line 10
-  %5 load %4
-  %6 call f %5
-  -> b2
-b2: from b0, b1
-  %7 place n  ; line 10
-  %8 decrement %7
-  if %8
-  true -> b0
-  false -> b3
-b3: from b2
-  %9 place n  ; line 10
-  %10 load %9
-  %11 end scope n
-  %12 return %10
+b0:
+  %0 start scope n
+  -> b1
+b1: from b0, b3 (loop)
+  %1 place n  ; line 10
+  %2 load %1
+  %3 int 2
+  %4 eq %2 %3
+  if %4
+  true -> b3
+  false -> b2
+b2: from b1
+  %5 place n  ; line 10
+  %6 load %5
+  %7 call f %6
+  -> b3
+b3: from b1, b2
+  %8 place n  ; line 10
+  %9 decrement %8
+  if %9
+  true -> b1
+  false -> b4
+b4: from b3
+  %10 place n  ; line 10
+  %11 load %10
+  %12 end scope n
+  %13 return %11
 function nested_break
 b0:
-  %0 decl i  ; line 12
-  %1 int 0
-  %2 place i
-  %3 store %2 %1
+  %0 start scope n
+  %1 start scope i
+  %2 decl i  ; line 12
+  %3 int 0
+  %4 place i
+  %5 store %4 %3
   -> b1
 b1: from b0, b4 (loop)
-  %4 place i  ; line 12
-  %5 load %4
-  %6 place n
+  %6 place i  ; line 12
   %7 load %6
-  %8 lt %5 %7
-  if %8
+  %8 place n
+  %9 load %8
+  %10 lt %7 %9
+  if %10
   true -> b2
   false -> b6
 b2: from b1
-  %9 decl a  ; line 13
-  %10 place i
-  %11 load %10
-  %12 place a
-  %13 store %12 %11
+  %11 start scope a
+  %12 decl a  ; line 13
+  %13 place i
+  %14 load %13
+  %15 place a
+  %16 store %15 %14
   -> b3
 b3: from b2, b5 (loop)
-  %14 decl b  ; line 14
-  %15 place a
-  %16 load %15
-  %17 place b
-  %18 store %17 %16
-  %19 place b
+  %17 start scope b
+  %18 decl b  ; line 14
+  %19 place a
   %20 load %19
-  if %20
+  %21 place b
+  %22 store %21 %20
+  %23 place b
+  %24 load %23
+  if %24
   true -> b4
   false -> b5
 b4: from b3
-  %21 end scope b
-  %22 end scope a
-  %23 place i  ; line 12
-  %24 increment %23
+  %25 end scope b
+  %26 end scope a
+  %27 place i  ; line 12
+  %28 increment %27
   -> b1
 b5: from b3
-  %25 place a  ; line 14
-  %26 increment %25
-  %27 end scope b
+  %29 place a  ; line 14
+  %30 increment %29
+  %31 end scope b
   -> b3
 b6: from b1
-  %28 end scope i
-  %29 place n  ; line 16
-  %30 load %29
-  %31 end scope n
-  %32 return %30
+  %32 end scope i
+  %33 place n  ; line 16
+  %34 load %33
+  %35 end scope n
+  %36 return %34
 function forever
 b0: from b0 (loop)
   -> b0
 function and_loop
-b0: from b2 (loop)
-  %0 place a  ; line 19
-  %1 load %0
-  if %1
-  true -> b1
-  false -> b3
-b1: from b0
-  %2 place b  ; line 19
-  %3 load %2
-  if %3
-  true -> b2
-  false -> b3
-b2: from b1
-  %4 place a  ; line 19
-  %5 decrement %4
-  -> b0
-b3: from b0, b1
-  %6 place a  ; line 19
-  %7 load %6
-  %8 end scope b a
-  %9 return %7
-function goto_out
 b0:
-  %0 decl i  ; line 22
-  %1 int 0
-  %2 place i
-  %3 store %2 %1
+  %0 start scope a b
   -> b1
-b1: from b0, b7 (loop)
-  %4 place i  ; line 22
-  %5 load %4
-  %6 place n
-  %7 load %6
-  %8 lt %5 %7
-  if %8
+b1: from b0, b3 (loop)
+  %1 place a  ; line 19
+  %2 load %1
+  if %2
   true -> b2
-  false -> b8
+  false -> b4
 b2: from b1
-  %9 decl k  ; line 23
-  %10 place i
-  %11 load %10
-  %12 call f %11
-  %13 place k
-  %14 store %13 %12
-  -> b3
-b3: from b2, b6 (loop)
-  %15 place k  ; line 24
-  %16 load %15
-  if %16
-  true -> b4
-  false -> b7
-b4: from b3
-  %17 decl j  ; line 24
-  %18 place k
-  %19 load %18
-  %20 place j
-  %21 store %20 %19
-  %22 place j
-  %23 load %22
-  %24 int 5
-  %25 eq %23 %24
-  if %25
-  true -> b5
-  false -> b6
-b5: from b4
-  %26 end scope j
-  %27 end scope k
-  %28 end scope i
-  %29 int 1  ; line 28
-  %30 end scope n
-  %31 return %29
-b6: from b4
-  %32 place k  ; line 24
-  %33 decrement %32
-  %34 end scope j
-  -> b3
-b7: from b3
-  %35 end scope k
-  %36 place i  ; line 22
-  %37 increment %36
-  -> b1
-b8: from b1
-  %38 end scope i
-  %39 int 0  ; line 26
-  %40 end scope n
-  %41 return %39
-function goto_in
-b0:
-  %0 place c  ; line 31
-  %1 load %0
-  if %1
-  true -> b2
-  false -> b1
-b1: from b0, b4 (loop)
-  %2 decl k  ; line 33
-  %3 int 1
-  %4 place k
-  %5 store %4 %3
-  -> b2
-b2: from b0, b1
-  %6 place c  ; line 35
-  %7 load %6
-  %8 call f %7
-  %9 place k
-  %10 store %9 %8
-  %11 place k  ; line 36
-  %12 load %11
-  if %12
+  %3 place b  ; line 19
+  %4 load %3
+  if %4
   true -> b3
   false -> b4
 b3: from b2
+  %5 place a  ; line 19
+  %6 decrement %5
+  -> b1
+b4: from b1, b2
+  %7 place a  ; line 19
+  %8 load %7
+  %9 end scope b a
+  %10 return %8
+function goto_out
+b0:
+  %0 start scope n
+  %1 start scope i
+  %2 decl i  ; line 22
+  %3 int 0
+  %4 place i
+  %5 store %4 %3
+  -> b1
+b1: from b0, b7 (loop)
+  %6 place i  ; line 22
+  %7 load %6
+  %8 place n
+  %9 load %8
+  %10 lt %7 %9
+  if %10
+  true -> b2
+  false -> b8
+b2: from b1
+  %11 start scope k
+  %12 decl k  ; line 23
+  %13 place i
+  %14 load %13
+  %15 call f %14
+  %16 place k
+  %17 store %16 %15
+  -> b3
+b3: from b2, b6 (loop)
+  %18 place k  ; line 24
+  %19 load %18
+  if %19
+  true -> b4
+  false -> b7
+b4: from b3
+  %20 start scope j
+  %21 decl j  ; line 24
+  %22 place k
+  %23 load %22
+  %24 place j
+  %25 store %24 %23
+  %26 place j
+  %27 load %26
+  %28 int 5
+  %29 eq %27 %28
+  if %29
+  true -> b5
+  false -> b6
+b5: from b4
+  %30 end scope j
+  %31 end scope k
+  %32 end scope i
+  %33 int 1  ; line 28
+  %34 end scope n
+  %35 return %33
+b6: from b4
+  %36 place k  ; line 24
+  %37 decrement %36
+  %38 end scope j
+  -> b3
+b7: from b3
+  %39 end scope k
+  %40 place i  ; line 22
+  %41 increment %40
+  -> b1
+b8: from b1
+  %42 end scope i
+  %43 int 0  ; line 26
+  %44 end scope n
+  %45 return %43
+function goto_in
+b0:
+  %0 start scope c
+  %1 place c  ; line 31
+  %2 load %1
+  if %2
+  true -> b2
+  false -> b1
+b1: from b0, b4 (loop)
+  %3 start scope k
+  %4 decl k  ; line 33
+  %5 int 1
+  %6 place k
+  %7 store %6 %5
+  -> b2
+b2: from b0, b1
+  %8 place c  ; line 35
+  %9 load %8
+  %10 call f %9
+  %11 place k
+  %12 store %11 %10
   %13 place k  ; line 36
   %14 load %13
-  %15 end scope k
-  %16 end scope c
-  %17 return %14
+  if %14
+  true -> b3
+  false -> b4
+b3: from b2
+  %15 place k  ; line 36
+  %16 load %15
+  %17 end scope k
+  %18 end scope c
+  %19 return %16
 b4: from b2
-  %18 end scope k
+  %20 end scope k
   -> b1
 function goto_back
-b0: from b1 (loop)
-  %0 decl k  ; line 41
-  %1 place n
-  %2 load %1
-  %3 call f %2
-  %4 place k
-  %5 store %4 %3
-  %6 place k  ; line 42
-  %7 load %6
-  if %7
-  true -> b1
-  false -> b2
-b1: from b0
-  %8 decl j  ; line 42
-  %9 place k
-  %10 load %9
-  %11 place j
-  %12 store %11 %10
-  %13 place j
-  %14 load %13
-  %15 place n
-  %16 store %15 %14
-  %17 end scope j
-  -> b0
-b2: from b0
-  %18 place n  ; line 43
-  %19 load %18
-  %20 end scope k
-  %21 end scope n
-  %22 return %19
-function goto_first
-b0: from b0 (loop)
-  %0 place n  ; line 45
-  %1 decrement %0
+b0:
+  %0 start scope n k
+  -> b1
+b1: from b0, b2 (loop)
+  %1 decl k  ; line 41
   %2 place n
   %3 load %2
-  if %3
-  true -> b0
-  false -> b1
-b1: from b0
-  %4 place n  ; line 45
-  %5 load %4
-  %6 end scope n
-  %7 return %5
+  %4 call f %3
+  %5 place k
+  %6 store %5 %4
+  %7 place k  ; line 42
+  %8 load %7
+  if %8
+  true -> b2
+  false -> b3
+b2: from b1
+  %9 start scope j
+  %10 decl j  ; line 42
+  %11 place k
+  %12 load %11
+  %13 place j
+  %14 store %13 %12
+  %15 place j
+  %16 load %15
+  %17 place n
+  %18 store %17 %16
+  %19 end scope j
+  goto -> b1
+b3: from b1
+  %20 place n  ; line 43
+  %21 load %20
+  %22 end scope k
+  %23 end scope n
+  %24 return %21
+function goto_first
+b0:
+  %0 start scope n
+  -> b1
+b1: from b0, b1 (loop)
+  %1 place n  ; line 45
+  %2 decrement %1
+  %3 place n
+  %4 load %3
+  if %4
+  true -> b1
+  false -> b2
+b2: from b1
+  %5 place n  ; line 45
+  %6 load %5
+  %7 end scope n
+  %8 return %6
 function computed_goto
 b0:
-  %0 decl k  ; line 48
-  %1 place n
-  %2 load %1
-  %3 place k
-  %4 store %3 %2
-  %5 place to.0
-  %6 ~addr %5
-  %7 place k
-  %8 load %7
-  %9 int 1
-  %10 and %8 %9
-  %11 ~cast long %10
-  %12 ~int 8
-  %13 mul %11 %12
-  %14 add %6 %13
-  %15 place %14[]
-  %16 load %15
+  %0 start scope n
+  %1 start scope k
+  %2 decl k  ; line 48
+  %3 place n
+  %4 load %3
+  %5 place k
+  %6 store %5 %4
+  %7 place to.0
+  %8 ~addr %7
+  %9 place k
+  %10 load %9
+  %11 int 1
+  %12 and %10 %11
+  %13 ~cast long %12
+  %14 ~int 8
+  %15 mul %13 %14
+  %16 add %8 %15
+  %17 place %16[]
+  %18 load %17
   -> b1
   -> b2
 b1: from b0
-  %17 end scope k
-  %18 int 1  ; line 49
-  %19 end scope n
-  %20 return %18
+  %19 end scope k
+  %20 int 1  ; line 49
+  %21 end scope n
+  %22 return %20
 b2: from b0
-  %21 end scope k
-  %22 int 2  ; line 50
-  %23 end scope n
-  %24 return %22
+  %23 end scope k
+  %24 int 2  ; line 50
+  %25 end scope n
+  %26 return %24
 function statement_label_only
 b0:
-  %0 place n  ; line 52
-  %1 load %0
-  if %1
+  %0 start scope n
+  %1 place n  ; line 52
+  %2 load %1
+  if %2
   true -> b2
   false -> b1
 b1: from b0
-  %2 place n  ; line 52
-  %3 load %2
-  %4 call f %3
+  %3 place n  ; line 52
+  %4 load %3
+  %5 call f %4
   -> b2
 b2: from b0, b1
-  %5 int 0  ; line 52
-  %6 end scope n
-  %7 return %5
+  %6 int 0  ; line 52
+  %7 end scope n
+  %8 return %6
 exit 0
