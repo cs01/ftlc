@@ -594,6 +594,7 @@ struct NullFlow {
     // ---- Stores
 
     void store_forgets(const Expr* lv, u32 at) {
+        if (!by_name(lv)) unseen_write();
         if (at) forget(at);
         if (lv->kind == ExprKind::Member) forget_elements(lv->a->ty->sd, u64(lv->ival));
         else if (lv->ty->is_struct() && lv->kind != ExprKind::Var) forget_elements(nullptr, 0);
@@ -668,6 +669,24 @@ struct NullFlow {
             Implied& x = flag(v.when);
             add(v.when_not ? x.no : x.yes, at);
         }
+    }
+
+    // Someone else's code ran, or something was written that no name here says: any flag it could reach may hold
+    // another value now, and says nothing of other places.
+    void unseen_write() {
+        auto reached = [&](u32 q) {
+            for (; places[q].kind == Place::Field; q = places[q].up) {}
+            return q && (places[q].kind != Place::Root || places[q].var->global || places[q].var->tls || places[q].var->addr_taken);
+        };
+        erase_if(st->flags, [&](const Implied& x) { return reached(x.flag); });
+        for (auto& [step, v] : st->vals.all) {
+            if (reached(v.when)) v.when = 0;
+            if (reached(v.chosen_by)) v.chosen_by = 0;
+        }
+    }
+    static bool by_name(const Expr* lv) {
+        while (lv->kind == ExprKind::Member) lv = lv->a;
+        return lv->kind == ExprKind::Var;
     }
 
     // Null went through a pointer we can't follow: it may point to any pointer
@@ -815,13 +834,14 @@ struct NullFlow {
         const Func* fn = e->fn;
         Vec<NullValue> vals;
         for (u32 s : steps) vals.push_back(take(s));
-        if (!fn) return {};
+        if (!fn) return unseen_write(), NullValue{};
         Callee c{fn};
         c.name = interner().name(fn->name);
         const auto& args = e->args();
         if (Builtin::first(c.name) && !args.empty()) return vals[0];
         c.pointer = fn->dispatcher;
         c.system = !c.pointer && (fn->runtime || !fn->loc.line || diag_line_in_system_header(fn->loc.line));
+        if (!(c.system && Libc::has(c.name, Libc::WritesNothing))) unseen_write();
         if (c.pointer) {
             const Expr* fp = args[fn->fp_id];
             if (vals[fn->fp_id].null == MayBeNull)
@@ -977,7 +997,7 @@ struct NullFlow {
                 const bool atomic = (asm_kind(e) >= AsmOp::AtomicLoad && asm_kind(e) <= AsmOp::AtomicXor) || asm_kind(e) == AsmOp::AtomicNand;
                 for (usize i = 0; i < on.size(); ++i)
                     if (const NullValue v = take(on[i]); i == 1 && atomic) deref(e->args()[i], v, e->loc);
-                return {};
+                return unseen_write(), NullValue{};
             }
             default: break;
         }
@@ -1045,9 +1065,12 @@ struct NullFlow {
         if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !null_volatile(flag) && !reaches(e, flag->var)) v.chosen_by = root(flag->var);
         return v;
     }
-    // Does e change v, or take its address?
+    // Does e change v, or take its address? What else e writes counts where v has one.
     static bool reaches(const Expr* e, const Var* v) {
         if (!e) return false;
+        const bool writes = e->kind == ExprKind::Call || e->kind == ExprKind::Syscall
+            || ((e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc) && !by_name(e->a));
+        if (writes && (v->addr_taken || v->global)) return true;
         if (e->kind == ExprKind::AddrOf || e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc)
             if (e->a->kind == ExprKind::Var && e->a->var == v) return true;
         if (e->kind == ExprKind::StmtExpr) return true;
