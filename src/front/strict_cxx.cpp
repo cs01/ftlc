@@ -111,6 +111,9 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     CxxTypes types{*this, {}, {}};
     const CxxCallee& me = types.callee(f);
     if (me.system || me.unsafe || in_runtime() || f->implicit || f->defaulted) return;
+    CxxRules rules{*this, f, types, {}};
+    rules.signature(pos_ ? toks_[pos_ - 1].loc() : f->loc, falls_through(body));
+    rules.stmt(body);
     CxxFlow{*this, f, types}.run(body);
 }
 

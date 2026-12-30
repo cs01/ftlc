@@ -1579,8 +1579,11 @@ Expr* Parser::unary_full() {
             usize sv_amp = amp_pos_;
             amp_pos_ = pos_;
             Expr* a = unary();
+            const usize amp = amp_pos_ - 1;
             amp_pos_ = sv_amp;
-            return finish_unary(Tok::Amp, a, {loc});
+            a = finish_unary(Tok::Amp, a, {loc});
+            if (strict_cxx) strict_cxx_address(a, amp);
+            return a;
         }
         case Tok::KwNoexcept:
             if (cxx() && peek(1).kind == Tok::LParen) {
@@ -2562,6 +2565,7 @@ Expr* Parser::finish_subscript(Vec<Expr*>& ops, SrcLoc loc) {
 }
 
 Expr* Parser::finish_subscript(Expr* e, Expr* i, SrcLoc loc) {
+    if (strict_cxx) strict_cxx_index(e, i, loc);
     if (view_on_) [[unlikely]]
         if (Type* t = unref(e->ty);
             t->is_owning())

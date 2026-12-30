@@ -464,8 +464,71 @@ struct CxxTokens {
     }
 };
 
+static bool cxx_sign(Tok k) {
+    return k == Tok::Plus || k == Tok::Minus || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::PlusPlus || k == Tok::MinusMinus;
+}
+
+// The part of an API notes file that says what classes and functions are. It
+// is YAML: one key to a line, nested by indentation.
+static void cxx_read_notes(const String& path) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return;
+    String text;
+    char buf[4096];
+    for (usize n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+    std::fclose(f);
+    struct Level { usize indent; String key, name; };
+    Vec<Level> in;
+    for (usize at = 0; at < text.size();) {
+        usize end = min(text.find('\n', at), text.size()), i = at;
+        while (i < end && (text[i] == ' ' || text[i] == '-')) ++i;
+        String line = text.substr(i, end - i);
+        const usize indent = i - at, colon = line.find(':');
+        at = end + 1;
+        if (line.empty() || line[0] == '#' || colon == String::npos) continue;
+        String key = line.substr(0, colon), value = colon + 2 < line.size() ? line.substr(colon + 2) : String();
+        while (!in.empty() && in.back().indent + (key == "Name") > indent) in.pop_back();
+        if (value.empty()) {
+            if (!in.empty() && in.back().indent == indent) in.back().key = key;
+            else in.push_back({indent, key, {}});
+            continue;
+        }
+        if (key == "Name") {
+            if (indent) in.push_back({indent, {}, value});
+            continue;
+        }
+        String full;
+        bool cls = false;
+        for (usize k = 0; k < in.size(); ++k)
+            if (!in[k].name.empty()) full += (full.empty() ? "" : "::") + in[k].name, cls = k && in[k - 1].key == "Tags";
+        if (full.starts_with("std::") || full.empty()) continue;
+        if (key == "SafeCXXEffect") cxx_unit.noted[full].effect = value == "invalidates" ? CxxEffect::Invalidates : value == "reads" ? CxxEffect::Reads : CxxEffect::Unknown;
+        else if (cls && key == "SafeCXXKind") cxx_unit.classes[full].owner |= value == "owner", cxx_unit.classes[full].view |= value == "view";
+        else if (key == "TrustedInterface" && value == "true") (cls ? cxx_unit.classes[full].trusted : cxx_unit.noted[full].trusted) = true;
+        else if (cls && key == "ThreadAccess") cxx_unit.classes[full].shareable |= value == "shareable";
+    }
+}
+
 void strict_cxx_facts(LexResult& lx, usize from) {
     cxx_unit = {};
+    for (usize i = from; i < lx.tokens.size(); ++i) {
+        const u64 k = CxxUnit::key(lx.tokens[i].loc());
+        cxx_unit.sites.insert(k);
+        if (cxx_sign(lx.tokens[i].kind)) cxx_unit.signs.insert(k);
+    }
+    if (strict_apinotes) {
+        UnorderedSet<String> dirs;
+        const char* last = nullptr;
+        for (usize i = from; i < lx.tokens.size(); ++i) {
+            const char* f;
+            u32 l;
+            map_line(lx.tokens[i].line, &f, &l, false);
+            if (f == last) continue;
+            last = f;
+            const String dir = String(f).substr(0, String(f).rfind('/') + 1);
+            if (dirs.insert(dir).second) cxx_read_notes(dir + "APINotes.apinotes");
+        }
+    }
     CxxTokens{lx, lx.tokens, from, {}}.facts();
 }
 

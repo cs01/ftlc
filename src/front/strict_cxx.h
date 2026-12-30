@@ -8,3 +8,7 @@
     void strict_cxx_dump(const Func* f, const Stmt* body) const;
     friend struct CxxTypes;
     friend struct CxxFlow;
+    friend struct CxxRules;
+    void strict_cxx_address(const Expr* e, usize amp);
+    void strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc);
+    void strict_cxx_binary(ExprKind op, const Expr* l, const Expr* r, SrcLoc loc);

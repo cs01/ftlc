@@ -144,6 +144,7 @@ struct CxxTypes {
         c.ctor = f->is_ctor;
         c.system = diag_line_in_system_header(f->loc.line);
         c.facts = cxx_unit.fn(f->loc);
+        if (auto n = cxx_unit.noted.find(c.cls + "::" + c.member); n != cxx_unit.noted.end() && (!c.facts || c.facts->effect == CxxEffect::Unknown)) c.facts = &n->second;
         const CxxClass* k = f->cls && f->cls->sd ? &cls(f->cls->sd) : nullptr;
         c.unsafe = (c.facts && c.facts->unsafe) || (k && k->unsafe);
         if (c.facts) c.effect = c.facts->effect;
@@ -283,7 +284,7 @@ struct CxxFlow {
     const Var* extended = nullptr;
 
     void report(SrcLoc at, const String& text) {
-        if (reported_off || cxx_unit.in_unsafe(at) || !reported.insert(at.line).second) return;
+        if (reported_off || !cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || !reported.insert(at.line).second) return;
         error(at, "{}", text);
     }
     static String name(const Var* v) { return v && v->name && !v->is_temp ? "'" + String(interner().name(v->name)) + "'" : String("a temporary"); }

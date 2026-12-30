@@ -435,6 +435,8 @@ extern bool c_before_c23;
 extern bool strict_safe;
 // --strict on C++ input: Safe C++'s rules (front/strict_cxx.cpp). Safe C's are off then: strict_safe and strict_rules are false.
 extern bool strict_cxx;
+// -fapinotes with it: read what an APINotes.apinotes next to a library's headers says of its classes.
+extern bool strict_apinotes;
 // --strict-bounds=runtime: only functions annotated __bounds_proven prove every index.
 extern bool strict_bounds_runtime;
 // --strict-dump: print what was recorded for each annotated declaration.

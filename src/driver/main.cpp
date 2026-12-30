@@ -939,6 +939,7 @@ Options parse_args(int argc, char** argv) {
             if (!o.strict) Ftl::diag_set_error_limit(0);
             o.strict = true, o.strict_dump |= a == "--strict-dump";
         }
+        else if (a == "-fapinotes") Ftl::strict_apinotes = true;
         else if (a.starts_with("--strict-bounds=")) {
             const String mode = a.substr(16);
             if (mode != "proven" && mode != "runtime") option_error("'%s': expected 'proven' or 'runtime'", a.c_str());

@@ -74,7 +74,7 @@ for (const s of suites) {
       const part = input == "%s" ? "" : input.slice(3);
       if (seen.has(part)) continue;
       seen.add(part);
-      const dirs = [...r.matchAll(/(-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[1]} ${x[2] == "%t" ? "@T@" : "@S@"}${x[3] ?? ""}`).join(" ");
+      const dirs = [...r.matchAll(/(-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[1]} ${x[2] == "%t" ? "@T@" : "@S@"}${x[3] ?? ""}`).join(" ") + (/-fapinotes\b/.test(r) ? " -fapinotes" : "");
       const why = new Map<number, string>();
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
         expected: expectedLines(part ? parts.get(part)! : lines, why), why, flags: dirs, proven: /-fsafe-c-bounds=proven/.test(r)});

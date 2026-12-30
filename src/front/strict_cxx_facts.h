@@ -40,6 +40,11 @@ struct CxxClassFacts {
 struct CxxUnit {
     Vec<CxxFnFacts> fns;
     UnorderedMap<u64, u32> fn_at; // into fns, by the place of the name and of the token after the declarator
+    // Where the unit's own tokens stand. The built-in library's code is expanded into
+    // function bodies, and its lines are counted from 1 like the unit's.
+    UnorderedSet<u64> sites;
+    UnorderedSet<u64> signs; // of + and -, written in the unit
+    StringMap<CxxFnFacts> noted; // by qualified name, from API notes
     StringMap<CxxClassFacts> classes;  // by qualified name, see cxx_plain_name
     Vec<Pair<u64, u64>> unsafe;        // from key to key, what __unsafe covers
     bool in_unsafe(SrcLoc l) const {

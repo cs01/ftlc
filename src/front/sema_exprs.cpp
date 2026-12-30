@@ -1920,6 +1920,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
 }
 
 Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
+    if (strict_cxx) strict_cxx_binary(op, l, r, loc);
     if (view_on_) [[unlikely]]
         note_operator(op, l, r, loc);
     auto builtin_scalar = [](const Type* t) { return (t->is_arith() || t->kind == TypeKind::Ptr) && !t->is_enum && !t->bf_of(); };
