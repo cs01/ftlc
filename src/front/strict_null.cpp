@@ -13,7 +13,9 @@ namespace Ftl {
 
 namespace {
 
-enum Nullness : u8 { NullUnknown, NonNull, MayBeNull, Unchecked };
+// Unset is a pointer that was declared and given nothing: null to whoever reads it,
+// but its address may go to a function that fills it in.
+enum Nullness : u8 { NullUnknown, NonNull, MayBeNull, Unset, Unchecked };
 
 // Places are nodes of a tree: 'd->a[i].z' is the field z of element i of what
 // field a of what d points to.
@@ -286,11 +288,11 @@ struct Parser::StrictNull {
         });
         return n;
     }
-    // A local with no annotation holds whatever it was last given.
+    // A local or parameter with no '_Nonnull' holds whatever it was last given.
     bool takes_anything(const Expr* lv) const {
         if (lv->kind != ExprKind::Var || lv->var->global || lv->var->tls) return false;
         const StrictDecl* d = p.strict_ann(lv->var);
-        return !contains(f->params, lv->var) && !wrote_nonnull(d ? &d->type : nullptr);
+        return !wrote_nonnull(d ? &d->type : nullptr);
     }
 
     // A call through a pointer is checked against the pointer's type only, so a
@@ -318,6 +320,7 @@ struct Parser::StrictNull {
 
     // ---- States
 
+    static bool may_be_null(u8 n) { return n == MayBeNull || n == Unset; }
     static void meet(Vec<u32>& a, const Vec<u32>& b) { erase_if(a, [&](u32 x) { return !contains(b, x); }); }
     static void join(NullState& a, const NullState& b) {
         if (!b.live) return;
@@ -325,7 +328,7 @@ struct Parser::StrictNull {
         a.null.resize(max(a.null.size(), b.null.size()), NullUnknown);
         for (usize i = 0; i < a.null.size(); ++i) {
             const u8 x = a.null[i], y = b.at(u32(i));
-            a.null[i] = x == y ? x : u8(x == MayBeNull || y == MayBeNull ? MayBeNull : NullUnknown);
+            a.null[i] = x == y ? x : u8(may_be_null(x) || may_be_null(y) ? MayBeNull : NullUnknown);
         }
         erase_if(a.same, [&](const PlacePair& x) { return !contains(b.same, x); });
         erase_if(a.to, [&](const PlacePair& x) { return !contains(b.to, x); });
@@ -455,7 +458,7 @@ struct Parser::StrictNull {
         }
         if (e->ty->is_ptr()) {
             const u8 n = known ? st.at(at) : u8(NullUnknown);
-            v.null = n != NullUnknown ? n : declared(e) == MayBeNull ? MayBeNull : NonNull;
+            v.null = n == Unset ? MayBeNull : n != NullUnknown ? n : declared(e) == MayBeNull ? MayBeNull : NonNull;
         }
         return v;
     }
@@ -554,7 +557,7 @@ struct Parser::StrictNull {
         }
         if (v.obj && t->is_struct())
             for (u32 q = 1; q < st.null.size(); ++q)
-                if (st.null[q] == MayBeNull && under(q, v.obj)) st.null[q] = NullUnknown;
+                if (may_be_null(st.null[q]) && under(q, v.obj)) st.null[q] = NullUnknown;
         return v;
     }
 
@@ -576,8 +579,13 @@ struct Parser::StrictNull {
         const Expr* lv = nullptr;
         auto look = [&](auto& self, const Stmt* s) -> void {
             if (!s || lv) return;
-            if (s->kind == StmtKind::Decl && s->expr && s->expr->kind == ExprKind::Assign) {
-                if (const Expr* x = skip_casts(s->expr->b); x->kind == ExprKind::AddrOf) lv = x->a;
+            if (s->kind == StmtKind::Decl && s->expr && s->expr->kind == ExprKind::Assign && s->expr->b->ty->is_ptr()) {
+                const Expr* x = s->expr->b;
+                if (x->kind == ExprKind::AddrOf) return void(lv = x->a);
+                // The parser turned '&a[i]' and '&*pp' into 'a + i' and 'pp'.
+                Expr* d = p.mk(ExprKind::Deref, x->ty->base, x->loc);
+                d->a = const_cast<Expr*>(x);
+                lv = d;
                 return;
             }
             for (const Stmt* x : s->list()) self(self, x);
@@ -729,7 +737,7 @@ struct Parser::StrictNull {
         if (e->b->kind == ExprKind::InitList) {
             store_forgets(lv, at);
             const StrictDecl* d = lv->kind == ExprKind::Var ? p.strict_ann(lv->var) : nullptr;
-            init_list(e->b, lv->ty, d ? &d->type : nullptr, at, false);
+            init_list(e->b, lv->ty, d ? &d->type : nullptr, at, lv->kind == ExprKind::Var && lv->var->is_const);
             return {};
         }
         NullValue v = eval(e->b);
@@ -806,14 +814,14 @@ struct Parser::StrictNull {
     // A pointer variable or field that starts out null and was given nothing yet.
     void starts_null(u32 at, const Type* t, int depth = 0) {
         if (!at) return;
-        if (t->is_ptr()) return st.set(at, MayBeNull);
+        if (t->is_ptr()) return st.set(at, depth || places[at].kind == Place::Field ? MayBeNull : Unset);
         if (!t->is_struct() || !t->sd || t->sd->is_union || depth > 8) return;
         for (const Field& x : t->sd->fields)
             if (!x.in_union) starts_null(child(at, Place::Field, x.offset, nullptr, t->sd), x.ty, depth + 1);
     }
 
-    // zeros: the list, or one around it, was written with plain zeros only.
-    void init_list(const Expr* list, const Type* t, const StrictType* ann, u32 at, bool zeros) {
+    // cst: the elements can't be changed later. zeros: the list, or one around it, was written with plain zeros only.
+    void init_list(const Expr* list, const Type* t, const StrictType* ann, u32 at, bool cst, bool zeros = false) {
         zeros = zeros || p.strict_.zero_lists.contains(list);
         const auto& xs = list->args();
         const bool whole = zeros && all_zero(list);
@@ -821,12 +829,11 @@ struct Parser::StrictNull {
             const Type* el = t->base;
             for (const Expr* x : xs) {
                 if (x->kind == ExprKind::InitList) {
-                    if (!(x->ty && x->ty->kind == TypeKind::Void)) init_list(x, el, ann, 0, zeros);
+                    if (!(x->ty && x->ty->kind == TypeKind::Void)) init_list(x, el, ann, 0, cst, zeros);
                     continue;
                 }
                 NullValue v = eval(x);
                 if (!el->is_ptr()) continue;
-                const bool cst = el->cv & Type::cv_const;
                 if (v.null == MayBeNull && written(ann, 0) == NonNull && !(whole && !cst))
                     report(x->loc.line ? x->loc : list->loc,
                            "null in an array of nonnull pointers; declare the elements '_Nullable', or leave null out");
@@ -834,7 +841,7 @@ struct Parser::StrictNull {
             }
             bool missing = i64(xs.size()) < t->count;
             for (usize i = 0; i < xs.size(); ++i) missing |= left_out(list, i);
-            if (missing && el->is_ptr() && (el->cv & Type::cv_const) && written(ann, 0) == NonNull)
+            if (missing && el->is_ptr() && cst && written(ann, 0) == NonNull)
                 report(list->loc, "elements left out of this list are null, in an array of nonnull pointers; "
                                   "declare the elements '_Nullable', or give each one a value");
             return;
@@ -856,7 +863,7 @@ struct Parser::StrictNull {
             const StrictType* type = d ? &d->type : nullptr;
             const u32 to = child(at, Place::Field, fd.offset, nullptr, t->sd);
             if (x->kind == ExprKind::InitList) {
-                init_list(x, fd.ty, type, to, zeros);
+                init_list(x, fd.ty, type, to, fd.is_const, zeros);
                 continue;
             }
             NullValue v = eval(x);
@@ -1035,7 +1042,7 @@ struct Parser::StrictNull {
                     if (v) starts_null(at, v->ty);
                 } else if (s->expr->kind == ExprKind::InitList && v) {
                     const StrictDecl* d = p.strict_ann(v);
-                    init_list(s->expr, v->ty, d ? &d->type : nullptr, at, false);
+                    init_list(s->expr, v->ty, d ? &d->type : nullptr, at, v->is_const);
                 } else {
                     eval(s->expr);
                 }
@@ -1143,7 +1150,8 @@ struct Parser::StrictNull {
 };
 
 void Parser::strict_null_function(Func* f, Stmt* body) {
-    if (strict_unsafe(f)) return;
+    // What the parser made of a statement with an error in it says nothing about the pointers.
+    if (strict_unsafe(f) || f->body_errors) return;
     StrictNull{*this, f}.function(body);
 }
 
@@ -1164,7 +1172,7 @@ void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, S
     Func none{};
     StrictNull n{*this, &none};
     n.settled = true;
-    if (init && init->kind == ExprKind::InitList) return n.init_list(init, t, ann, 0, false);
+    if (init && init->kind == ExprKind::InitList) return n.init_list(init, t, ann, 0, v && v->is_const);
     if (!t->is_ptr()) return;
     NullValue x;
     if (init) x = n.eval(init);
