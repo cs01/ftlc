@@ -2195,10 +2195,11 @@ struct Parser::StrictBounds {
             if (b.p.literal || c.p.literal) return v.p = string(b.p) ? b.p : c.p, v;
             flat(e->loc, "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'");
         }
-        // One arm is the value. Beside a null that could be it instead, its bounds are not known.
+        // One arm is the value, and its bounds are known if the other never runs.
         if (no_b || no_c || !b_runs || !c_runs) {
-            v.p = no_b || (!b_runs && !no_c) ? c.p : b.p;
-            return v.p.known &= v.p.kind != Ptr::Wide || (!named && !(b_runs && c_runs)), v;
+            const bool second = no_b || (!b_runs && !no_c);
+            v.p = second ? c.p : b.p;
+            return v.p.known &= v.p.kind != Ptr::Wide || (!named && !(second ? b_runs : c_runs)), v;
         }
         v.p = b.p;
         if (b.p.kind != c.p.kind) v.p.kind = Ptr::Wide;
