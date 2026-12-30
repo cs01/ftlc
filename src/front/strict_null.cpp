@@ -1156,7 +1156,9 @@ struct NullFlow {
         st = &state;
         const NullValue v = take(b.condition);
         // The graph tests a constant only where both ways count, whatever it is.
-        if (const Expr* c = in.elements[b.condition].node.expr(); c && bare(c)->kind == ExprKind::Int) return true;
+        const Expr* c = in.elements[b.condition].node.expr();
+        while (c && c->kind == ExprKind::Cast) c = c->a;
+        if (c && c->kind == ExprKind::Int) return true;
         if (to.kind != Edge::Kind::True && to.kind != Edge::Kind::False) return true;
         const bool nonzero = to.kind == Edge::Kind::True;
         if (nonzero ? !v.can_true : !v.can_false) return false;

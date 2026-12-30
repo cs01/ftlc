@@ -217,65 +217,84 @@ struct Pending {
 //                                                        run once, settled, and nothing of them gets to the others
 // What a loop head holds only ever loses facts, so this ends if join does its part;
 // the result is false if it did not within the limit, or if a loop that had settled
-// changes in the last sweep: then what was reported rests on the wrong facts.
+// changes in the last pass: then what was reported rests on the wrong facts.
 //
-// Every sweep runs the blocks in order, so all forward edges have arrived before a
-// block runs and only loop heads keep a state between sweeps. A body with no loop
-// takes one sweep.
+// Blocks run in order, so all forward edges have arrived before a block runs. A block
+// that changes a loop head before it goes back there, so a loop settles before what
+// follows it runs; the pass after that is the one to report from. A body with no loop
+// takes one.
 template <class A>
 bool solve(const FunctionIn& f, typename A::State entry, A& a, int limit = 1000) {
     using State = typename A::State;
-    const usize n = f.blocks.size();
-    bool loops = false;
-    for (const Block& b : f.blocks) loops |= b.loop_head;
-    Vec<State> in(n);
-    Vec<u8> live(n);
-    for (int sweep = 0; sweep < limit; ++sweep) {
-        bool changed = false, late = false;
-        // The first sweep settles everything if nothing goes back.
-        const bool settled = !loops;
-        auto run = [&](bool last) {
-            for (usize i = 0; i < n; ++i)
-                if (!f.blocks[i].loop_head) live[i] = 0;
-            auto arrive = [&](const Edge& e, State&& s) {
-                const u32 to = e.to;
-                const bool head = f.blocks[to].loop_head;
-                if (!live[to]) {
-                    live[to] = 1, in[to] = std::move(s), changed |= head;
-                    return;
-                }
-                const bool differs = a.join(in[to], std::move(s), e, last) && head;
-                changed |= differs, late |= differs && last;
-            };
-            // A loop that begins the body keeps what it started with.
-            if (!live[0]) live[0] = 1, in[0] = entry, changed = f.blocks[0].loop_head;
-            for (u32 i = 0; i < n; ++i) {
-                const Block& b = f.blocks[i];
-                if (!b.reachable) {
-                    if constexpr (requires { a.unreached(); }) {
-                        if (!last) break;
-                        if (!live[i]) live[i] = 1, in[i] = a.unreached();
-                    } else {
-                        break;
-                    }
-                }
-                if (!live[i]) continue;
-                State s = b.loop_head ? State(in[i]) : std::move(in[i]);
-                for (u32 e = b.first; e < b.first + b.count; ++e) a.step(e, s, last);
-                for (u32 k = 0; k < b.nexts; ++k) {
-                    const Edge& e = f.edges[b.next + k];
-                    if (!b.reachable && (f.blocks[e.to].reachable || e.to <= i)) continue;
-                    State out = k + 1 < b.nexts ? State(s) : std::move(s);
-                    if (b.condition != no_step && e.kind != Edge::Kind::Jump && e.kind != Edge::Kind::Unwind && !a.branch(b, e, out)) continue;
-                    arrive(e, std::move(out));
-                }
+    const u32 n = u32(f.blocks.size());
+    Vec<u32> loops(n + 1); // around each block, first as where they begin and end
+    bool last = true, late = false;
+    // A graph may leave out blocks nothing reaches, and still list their edges.
+    auto each = [&](auto&& of) {
+        for (const Block& b : f.blocks)
+            for (u32 k = b.next; k < b.next + b.nexts; ++k) of(k, f.edges[k], b.reachable);
+    };
+    each([&](u32, const Edge& e, bool reachable) {
+        if (e.to <= e.from && reachable) last = false, ++loops[e.to], --loops[e.from + 1];
+    });
+    for (u32 i = 0; i < n; ++i) loops[i + 1] += loops[i];
+    Vec<u32> first(n + 2), into(f.edges.size()); // the edges that arrive at each block
+    each([&](u32, const Edge& e, bool) { ++first[e.to + 2]; });
+    for (u32 i = 0; i < n; ++i) first[i + 2] += first[i + 1];
+    each([&](u32 k, const Edge& e, bool) { into[first[e.to + 1]++] = k; });
+    // A loop head joins what arrives with what it holds. For any other block an edge keeps what it brought until the
+    // block runs, so that when a loop runs again nothing is left of the round before.
+    Vec<State> in(n), along(f.edges.size());
+    Vec<u8> live(n), taken(f.edges.size());
+    Vec<int> rounds(n);
+    u32 again = n; // the first loop head that changed behind the block that runs
+    auto arrive = [&](const Edge& e, State&& s) {
+        bool changed = !live[e.to];
+        if (changed) live[e.to] = 1, in[e.to] = std::move(s);
+        else changed = a.join(in[e.to], std::move(s), e, last);
+        if (!f.blocks[e.to].loop_head || !changed) return;
+        if (e.to <= e.from) again = min(again, e.to);
+        late |= last;
+    };
+    auto run = [&](u32 i) {
+        const Block& b = f.blocks[i];
+        const bool once = last || !loops[i];
+        if (!b.reachable) {
+            if constexpr (requires { a.unreached(); }) {
+                if (!live[i]) live[i] = 1, in[i] = a.unreached();
             }
-        };
-        run(settled);
-        if (settled) return true;
-        if (!changed) return run(true), !late;
+        } else if (!b.loop_head && i) {
+            live[i] = 0;
+            for (u32 k = first[i]; k < first[i + 1]; ++k)
+                if (const u32 e = into[k]; taken[e]) arrive(f.edges[e], once ? std::move(along[e]) : State(along[e]));
+        }
+        for (u32 k = b.next; k < b.next + b.nexts; ++k) taken[k] = 0;
+        if (!live[i]) return;
+        State s = b.loop_head || !i ? State(in[i]) : std::move(in[i]);
+        for (u32 e = b.first; e < b.first + b.count; ++e) a.step(e, s, last);
+        for (u32 k = b.next; k < b.next + b.nexts; ++k) {
+            const Edge& e = f.edges[k];
+            if (!b.reachable && (f.blocks[e.to].reachable || e.to <= i)) continue;
+            State out = k + 1 < b.next + b.nexts ? State(s) : std::move(s);
+            if (b.condition != no_step && e.kind != Edge::Kind::Jump && e.kind != Edge::Kind::Unwind && !a.branch(b, e, out)) continue;
+            if (b.reachable && !f.blocks[e.to].loop_head) taken[k] = 1, along[k] = std::move(out);
+            else arrive(e, std::move(out));
+        }
+    };
+    live[0] = 1, in[0] = std::move(entry);
+    // The analysis may have learned of new places on the way, so this ends with a pass that changes nothing.
+    for (bool changed = !last; changed;) {
+        changed = false;
+        for (u32 i = 0; i < n && f.blocks[i].reachable; ++i) {
+            again = n, run(i);
+            if (again == n) continue;
+            if (++rounds[again] > limit) return false;
+            i = again - 1, changed = true;
+        }
     }
-    return false;
+    last = true;
+    for (u32 i = 0; i < n; ++i) run(i);
+    return !late;
 }
 
 }

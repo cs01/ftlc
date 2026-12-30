@@ -32,7 +32,7 @@ one() {
   rm -f /tmp/$tag.*
 }
 export -f one
-find -L /t -name "$glob" -type f | sort | xargs -P 8 -I{} bash -c "one \"\$@\"" _ {} "$@" >build/diff.log' _ "$glob" "$@"
+find -L /t -name "$glob" -type f | sort | xargs -P 8 -I{} bash -c "one \"\$@\"" _ {} "$@"' _ "$glob" "$@" >"$top/build/diff.log"
 [ -s "$top/build/diff.log" ] || { echo "nothing was compared"; exit 2; }
 cat "$top"/build/diff/* 2>/dev/null | head -${SHOW:-60}
 awk '{n++; e+=$2} $1=="differs"{d++} $1=="stopped"{s++; print "not compared, over the time limit:", $3, $4, $5, $6, $7} END{printf "%d files, %d errors, %d files differ, %d not compared\n", n, e, d, s; exit !(n>0 && d+s==0)}' "$top/build/diff.log"
