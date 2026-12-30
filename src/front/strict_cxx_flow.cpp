@@ -2345,107 +2345,190 @@ struct CxxFlow {
         walk(s);
         if (strict_dump && s && s->kind != StmtKind::Block) trace(s);
     }
+    void block(const Stmt* s) {
+        const bool scope = s->is_default;
+        if (scope) scopes.emplace_back();
+        stmt(s->init), stmt(s->body);
+        for (const Stmt* x : s->list()) stmt(x);
+        if (scope) {
+            Vec<const Var*> gone = std::move(scopes.back());
+            scopes.pop_back();
+            std::ranges::reverse(gone);
+            leave(gone);
+        }
+    }
+    // What no declaration may do with its value, whatever that borrows.
+    void declared_refused(const Stmt* s, const Var* v, SrcLoc at) {
+        const bool ref = v->ty->kind == TypeKind::Ref;
+        listed(v);
+        if (ref && v->ty->base->kind == TypeKind::Bool)
+            if (const Expr* z = strip(s->expr->kind == ExprKind::Assign ? s->expr->b : s->expr); z->kind == ExprKind::Add && strip(z->a)->kind == ExprKind::Member && CxxTypes::bare(strip(z->a)->a->ty)->is_vector())
+                report(v->loc, 26, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
+        if (ref && bound_temp(s->expr) && picks(v)) report(v->loc, 215, "this refers to one of the arguments, a temporary that is gone after the statement: copy the value, without the '&'");
+        if (const CxxClass* k = ty.cls(v->ty); k && !v->is_temp && k->is(CxxIs::Pair, CxxIs::Tuple) && !v->ty->sd->bindings.empty())
+            for (auto& [b, x] : v->ty->sd->bindings)
+                if (const CxxClass* q = x.ty ? ty.cls(x.ty) : nullptr; q && q->view && q->is(CxxIs::Iterator))
+                    report(at, 26, "nothing follows how long the iterator in this pair stays valid: keep only the bool, or call find after the insert");
+    }
+    void lambda_kept(const Stmt* s, const Var* v, const CxxLoans& loans) {
+        const bool ref = v->ty->kind == TypeKind::Ref;
+        if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->closure && k->borrows && !v->is_temp && v->name && v->ty->kind != TypeKind::Ptr) {
+            const Expr* from = strip(s->expr);
+            while (from->kind == ExprKind::Assign || from->kind == ExprKind::AddrOf) from = strip(from->kind == ExprKind::Assign ? from->b : from->a);
+            if (ref || (from->kind == ExprKind::Var && !from->var->is_temp && CxxTypes::bare(from->ty) == CxxTypes::bare(v->ty)) || captures_fault(v->ty, true)) report(v->loc, kept_lambda);
+        }
+        // The lambda may read what it captured whenever it runs.
+        if (const CxxClass* k = ty.cls(v->ty); k && k->closure)
+            for (const CxxHeld& h : CxxLoans(loans)) read(h.loan.place, s->loc, true);
+    }
+    // The element a range-for is at is not the one it was at before.
+    void this_pass(const Var* v) {
+        const auto it = pass_of.find(v);
+        const auto l = st.held.find(v);
+        if (it == pass_of.end() || l == st.held.end()) return;
+        for (CxxHeld& h : l->second) {
+            Vec<u32>& path = h.loan.place.path;
+            if (h.loan.place.cut_short()) continue; // it stands for elements of other passes too
+            if (!path.empty() && path.back() == CxxPlace::elem) path.back() = CxxPlace::pass(it->second);
+            else path.push_back(CxxPlace::pass(it->second));
+        }
+        cxx_once(l->second);
+    }
+    void declare(const Stmt* s) {
+        const Var* v = s->var;
+        if (!v) return;
+        const SrcLoc at = cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc;
+        if (!v->is_temp && is_local(v) && !scopes.empty()) scopes.back().push_back(v);
+        if (const String bad = v->is_temp || v->ty->kind == TypeKind::Ref ? String() : ty.unlisted(v->ty); !bad.empty()) report(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+        if (!ty.followed(v->ty) && !own_temp(v)) report(at, CxxTypes::not_followed);
+        if (!s->expr || (v->ty->is_struct() && s->expr->kind == ExprKind::Int)) {
+            st.held.erase(v);
+            if (!v->is_temp && v->name && is_local(v) && !v->ty->is_scalar() && ty.starts_unset(v->ty)) report(v->loc, 218, name(v) + " starts as whatever was in memory: give it a value, as in 'std::array<int, 3> a{};'");
+            if (v->ty->is_scalar() && is_local(v) && !v->is_temp && v->name) st.unset[v] = {};
+            return;
+        }
+        const bool ref = v->ty->kind == TypeKind::Ref;
+        if (ref && from_exception(s->expr)) return void(caught.insert(v));
+        declared_refused(s, v, at);
+        if (v->ty->kind == TypeKind::Ptr && library_pointer(s->expr)) iterators.insert(v);
+        const Var* t = ref ? bound_temp(s->expr) : nullptr;
+        if (t) {
+            kept.insert(t);
+            if (!scopes.empty()) scopes.back().push_back(t);
+        }
+        if (v->ty->is_scalar() && is_local(v) && !v->is_temp && v->name) st.unset[v] = {}; // 'int x = x;'
+        if (v->ty->is_struct() && !v->is_temp && v->name && names_itself(v)) report(v->loc, 218, name(v) + " is named in its own initializer, where it is not built yet: use another name");
+        CxxValue x = value(s->expr);
+        if (const CxxClass* k = ty.cls(v->ty); k && !k->std && !k->closure && !v->is_temp && std::ranges::any_of(CxxTypes::bare(v->ty)->sd->fields, [](const Field& f) { return f.init || f.init_pos; })) forget_checks();
+        lambda_kept(s, v, x.loans);
+        const Expr* top = strip(s->expr);
+        if (const CxxClass* k = ty.cls(v->ty); smart(k) || fallible(k)) {
+            const Expr* from = top;
+            while (from->kind == ExprKind::Comma) from = strip(from->b);
+            if (from->kind == ExprKind::Var && from->var != v) st.fill[{v, {}}] = fill({from->var, {}}, k);
+        }
+        if (v->ty->kind == TypeKind::Ptr && top->kind != ExprKind::Assign) note_pointer(v, s->expr);
+        if (ty.borrows(v->ty) && !(top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) && !x.loans.empty()
+            && !initialized_by_call(top, v))
+            set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
+        if (ref) reference_from(s->expr), hand_out(st.held[v], v->ty, s->loc);
+        if (top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) top = strip(top->b);
+        if (ref && !v->ty->rref && !v->is_temp && !CxxTypes::is_const(v->ty->base) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
+            if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || (k->is(CxxIs::Fallible) && k->is(CxxIs::Single))) && k->borrows)
+                report(v->loc, 82, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");
+        this_pass(v);
+        made_view(v, s->expr);
+        st.unset.erase(v);
+        full();
+    }
+    void return_from(const Stmt* s) {
+        if (s->expr || ret) picks_own(s);
+        referring = s->expr && refers(fn->ty->base);
+        CxxValue v = value(s->expr);
+        if (s->expr && fn->ty->base->kind == TypeKind::Ref) reference_from(s->expr);
+        if (s->expr) hand_out(v.loans, fn->ty->base, s->loc);
+        returns(v.loans, s->loc);
+        left_behind();
+        if (ret) returns_empty(s->loc);
+        if (ret)
+            if (auto it = st.held.find(ret); it != st.held.end()) returns(it->second, s->loc);
+        st.dead = true;
+    }
+    void switch_on(const Stmt* s) {
+        stmt(s->init);
+        value(s->expr);
+        Exits x;
+        x.brk.dead = x.cont.dead = true;
+        loops.push_back(&x), switches.push_back(&x);
+        const CxxState entry = st;
+        bool dflt = false;
+        st.dead = true;
+        walk_cases(s->body, entry, dflt);
+        loops.pop_back(), switches.pop_back();
+        st.join(x.brk, s->loc);
+        if (!dflt && !covers(s)) st.join(entry, s->loc);
+    }
+    void try_block(const Stmt* s) {
+        const CxxState before = st;
+        CxxState thrown = st;
+        tries.push_back(&thrown);
+        stmt(s->body);
+        tries.pop_back();
+        CxxState out = std::move(st);
+        // Going through a reference from before the try is still that reference's borrow.
+        UnorderedSet<u64> earlier;
+        for (auto& [v, l] : before.held)
+            for (const CxxHeld& h : l) earlier.insert(CxxUnit::key(h.loan.at));
+        for (auto& [v, l] : thrown.held)
+            for (CxxHeld& h : l)
+                if (h.end == CxxEnd::Live && !h.loan.place.from_caller() && !earlier.contains(CxxUnit::key(h.loan.at))) h.end = CxxEnd::Handler;
+        for (auto& [v, l] : thrown.held) cxx_once(l);
+        Vec<const Stmt*> handlers(s->list().begin(), s->list().end());
+        if (s->init) handlers.push_back(s->init);
+        for (const Stmt* h : handlers) {
+            st = thrown;
+            // What the handler declares ends with it.
+            scopes.emplace_back();
+            stmt(h);
+            const Vec<const Var*> gone = std::move(scopes.back());
+            scopes.pop_back();
+            leave(gone);
+            out.join(st, s->loc);
+        }
+        st = std::move(out);
+    }
+    // The return of an empty class is left in the tree as its value alone.
+    void empty_result(const Expr* e) {
+        if (e->kind != ExprKind::Cast || e->ty->kind != TypeKind::Void || !e->a->ty->is_struct() || Types::unqual(e->a->ty) != Types::unqual(ret->ty->base)) return;
+        const Expr* v = strip(e->a);
+        while (v->kind == ExprKind::Comma) v = strip(v->b);
+        if (v->is_lvalue())
+            for (const CxxPlace& x : places(v)) {
+                if (const CxxClass* k = ty.cls(v->ty); smart(k)) st.fill[{ret, {}}] = fill(x, k);
+                if (auto it = st.held.find(x.root); it != st.held.end()) st.held[ret] = it->second;
+            }
+    }
+    // The copy of an iterator with no fields is not in the tree, so where it went is taken from the loop's test.
+    void bare_iterators(const Stmt* s) {
+        if (!s->init || !s->init->expr || s->init->expr->kind != ExprKind::Comma || !s->expr) return;
+        for (const Expr* c = strip(s->expr); c; c = c->a ? strip(c->a) : nullptr)
+            if (c->kind == ExprKind::Call && c->args().size() == 2) {
+                const Expr* from[2] = {s->init->expr->a, s->init->expr->b};
+                for (int k = 0; k < 2; ++k)
+                    if (const Expr* o = strip(c->args()[usize(k)]); from[k] && o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && o->a->var->is_temp && !st.held.contains(o->a->var))
+                        if (CxxLoans l = value_quiet(from[k]).loans; !l.empty()) kept.insert(o->a->var), set(o->a->var, l);
+                break;
+            }
+    }
     void walk(const Stmt* s) {
         if (!s || st.dead) return;
         switch (s->kind) {
-            case StmtKind::Block: {
-                const bool scope = s->is_default;
-                if (scope) scopes.emplace_back();
-                stmt(s->init), stmt(s->body);
-                for (const Stmt* x : s->list()) stmt(x);
-                if (scope) {
-                    Vec<const Var*> gone = std::move(scopes.back());
-                    scopes.pop_back();
-                    std::ranges::reverse(gone);
-                    leave(gone);
-                }
-                return;
-            }
-            case StmtKind::Decl: {
-                const Var* v = s->var;
-                if (!v) return;
-                if (!v->is_temp && is_local(v) && !scopes.empty()) scopes.back().push_back(v);
-                if (const String bad = v->is_temp || v->ty->kind == TypeKind::Ref ? String() : ty.unlisted(v->ty); !bad.empty()) report(cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
-                if (!ty.followed(v->ty) && !own_temp(v)) report(cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc, CxxTypes::not_followed);
-                if (!s->expr || (v->ty->is_struct() && s->expr->kind == ExprKind::Int)) {
-                    st.held.erase(v);
-                    if (!v->is_temp && v->name && is_local(v) && !v->ty->is_scalar() && ty.starts_unset(v->ty)) report(v->loc, 218, name(v) + " starts as whatever was in memory: give it a value, as in 'std::array<int, 3> a{};'");
-                    if (v->ty->is_scalar() && is_local(v) && !v->is_temp && v->name) st.unset[v] = {};
-                    return;
-                }
-                const bool ref = v->ty->kind == TypeKind::Ref;
-                if (ref && from_exception(s->expr)) return void(caught.insert(v));
-                listed(v);
-                if (ref && v->ty->base->kind == TypeKind::Bool)
-                    if (const Expr* z = strip(s->expr->kind == ExprKind::Assign ? s->expr->b : s->expr); z->kind == ExprKind::Add && strip(z->a)->kind == ExprKind::Member && CxxTypes::bare(strip(z->a)->a->ty)->is_vector())
-                        report(v->loc, 26, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
-                if (ref && bound_temp(s->expr) && picks(v)) report(v->loc, 215, "this refers to one of the arguments, a temporary that is gone after the statement: copy the value, without the '&'");
-                if (const CxxClass* k = ty.cls(v->ty); k && !v->is_temp && k->is(CxxIs::Pair, CxxIs::Tuple) && !v->ty->sd->bindings.empty())
-                    for (auto& [b, x] : v->ty->sd->bindings)
-                        if (const CxxClass* q = x.ty ? ty.cls(x.ty) : nullptr; q && q->view && q->is(CxxIs::Iterator))
-                            report(v->loc.line && cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc, 26, "nothing follows how long the iterator in this pair stays valid: keep only the bool, or call find after the insert");
-                if (v->ty->kind == TypeKind::Ptr && library_pointer(s->expr)) iterators.insert(v);
-                const Var* t = ref ? bound_temp(s->expr) : nullptr;
-                if (t) {
-                    kept.insert(t);
-                    if (!scopes.empty()) scopes.back().push_back(t);
-                }
-                if (v->ty->is_scalar() && is_local(v) && !v->is_temp && v->name) st.unset[v] = {}; // 'int x = x;'
-                if (v->ty->is_struct() && !v->is_temp && v->name && names_itself(v)) report(v->loc, 218, name(v) + " is named in its own initializer, where it is not built yet: use another name");
-                CxxValue x = value(s->expr);
-                if (const CxxClass* k = ty.cls(v->ty); k && !k->std && !k->closure && !v->is_temp && std::ranges::any_of(CxxTypes::bare(v->ty)->sd->fields, [](const Field& f) { return f.init || f.init_pos; })) forget_checks();
-                if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->closure && k->borrows && !v->is_temp && v->name && v->ty->kind != TypeKind::Ptr) {
-                    const Expr* from = strip(s->expr);
-                    while (from->kind == ExprKind::Assign || from->kind == ExprKind::AddrOf) from = strip(from->kind == ExprKind::Assign ? from->b : from->a);
-                    if (ref || (from->kind == ExprKind::Var && !from->var->is_temp && CxxTypes::bare(from->ty) == CxxTypes::bare(v->ty)) || captures_fault(v->ty, true)) report(v->loc, kept_lambda);
-                }
-                // The lambda may read what it captured whenever it runs.
-                if (const CxxClass* k = ty.cls(v->ty); k && k->closure)
-                    for (const CxxHeld& h : CxxLoans(x.loans)) read(h.loan.place, s->loc, true);
-                const Expr* top = strip(s->expr);
-                if (const CxxClass* k = ty.cls(v->ty); smart(k) || fallible(k)) {
-                    const Expr* from = top;
-                    while (from->kind == ExprKind::Comma) from = strip(from->b);
-                    if (from->kind == ExprKind::Var && from->var != v) st.fill[{v, {}}] = fill({from->var, {}}, k);
-                }
-                if (v->ty->kind == TypeKind::Ptr && top->kind != ExprKind::Assign) note_pointer(v, s->expr);
-                if (ty.borrows(v->ty) && !(top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) && !x.loans.empty()
-                    && !initialized_by_call(top, v))
-                    set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
-                if (ref) reference_from(s->expr), hand_out(st.held[v], v->ty, s->loc);
-                if (top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) top = strip(top->b);
-                if (ref && !v->ty->rref && !v->is_temp && !CxxTypes::is_const(v->ty->base) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
-                    if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || (k->is(CxxIs::Fallible) && k->is(CxxIs::Single))) && k->borrows)
-                        report(v->loc, 82, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");
-                if (auto it = pass_of.find(v); it != pass_of.end())
-                    if (auto l = st.held.find(v); l != st.held.end()) {
-                        for (CxxHeld& h : l->second) {
-                            Vec<u32>& path = h.loan.place.path;
-                            if (h.loan.place.cut_short()) continue; // it stands for elements of other passes too
-                            if (!path.empty() && path.back() == CxxPlace::elem) path.back() = CxxPlace::pass(it->second);
-                            else path.push_back(CxxPlace::pass(it->second));
-                        }
-                        cxx_once(l->second);
-                    }
-                made_view(v, s->expr);
-                st.unset.erase(v);
-                full();
-                return;
-            }
+            case StmtKind::Block: return block(s);
+            case StmtKind::Decl: return declare(s);
             case StmtKind::Expr: case StmtKind::Empty: // a deduced result is stored by an empty statement
                 value(s->expr);
                 if (fn->is_ctor) built_empty(s->expr);
-                // Returning an empty class copies nothing, so only the value is left.
-                if (ret && s->expr->kind == ExprKind::Cast && s->expr->ty->kind == TypeKind::Void && s->expr->a->ty->is_struct()
-                    && Types::unqual(s->expr->a->ty) == Types::unqual(ret->ty->base)) {
-                    const Expr* v = strip(s->expr->a);
-                    while (v->kind == ExprKind::Comma) v = strip(v->b);
-                    if (v->is_lvalue())
-                        for (const CxxPlace& x : places(v)) {
-                            if (const CxxClass* k = ty.cls(v->ty); smart(k)) st.fill[{ret, {}}] = fill(x, k);
-                            if (auto it = st.held.find(x.root); it != st.held.end()) st.held[ret] = it->second;
-                        }
-                }
+                if (ret) empty_result(s->expr);
                 full();
                 return;
             case StmtKind::If: {
@@ -2460,16 +2543,7 @@ struct CxxFlow {
             }
             case StmtKind::While:
                 stmt(s->init);
-                // Copying an iterator with no fields leaves nothing in the tree that says where it went.
-                if (s->init && s->init->expr && s->init->expr->kind == ExprKind::Comma && s->expr)
-                    for (const Expr* c = strip(s->expr); c; c = c->a ? strip(c->a) : nullptr)
-                        if (c->kind == ExprKind::Call && c->args().size() == 2) {
-                            const Expr* from[2] = {s->init->expr->a, s->init->expr->b};
-                            for (int k = 0; k < 2; ++k)
-                                if (const Expr* o = strip(c->args()[usize(k)]); from[k] && o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && o->a->var->is_temp && !st.held.contains(o->a->var))
-                                    if (CxxLoans l = value_quiet(from[k]).loans; !l.empty()) kept.insert(o->a->var), set(o->a->var, l);
-                            break;
-                        }
+                bare_iterators(s);
                 return loop(s, [&](CxxState& f) { condition(s->expr, f); }, [] {}, false);
             case StmtKind::DoWhile: return loop(s, [&](CxxState& f) { condition(s->expr, f); }, [] {}, true);
             case StmtKind::For:
@@ -2485,20 +2559,7 @@ struct CxxFlow {
                         if (s->step_expr() && !st.dead) value(s->step_expr());
                     },
                     false);
-            case StmtKind::Return: {
-                if (s->expr || ret) picks_own(s);
-                referring = s->expr && refers(fn->ty->base);
-                CxxValue v = value(s->expr);
-                if (s->expr && fn->ty->base->kind == TypeKind::Ref) reference_from(s->expr);
-                if (s->expr) hand_out(v.loans, fn->ty->base, s->loc);
-                returns(v.loans, s->loc);
-                left_behind();
-                if (ret) returns_empty(s->loc);
-                if (ret)
-                    if (auto it = st.held.find(ret); it != st.held.end()) returns(it->second, s->loc);
-                st.dead = true;
-                return;
-            }
+            case StmtKind::Return: return return_from(s);
             case StmtKind::Break:
                 if (!loops.empty()) {
                     if (is_switch(loops.back()))
@@ -2516,51 +2577,8 @@ struct CxxFlow {
                     }
                 st.dead = true;
                 return;
-            case StmtKind::Switch: {
-                stmt(s->init);
-                value(s->expr);
-                Exits x;
-                x.brk.dead = x.cont.dead = true;
-                loops.push_back(&x), switches.push_back(&x);
-                const CxxState entry = st;
-                bool dflt = false;
-                st.dead = true;
-                walk_cases(s->body, entry, dflt);
-                loops.pop_back(), switches.pop_back();
-                st.join(x.brk, s->loc);
-                if (!dflt && !covers(s)) st.join(entry, s->loc);
-                return;
-            }
-            case StmtKind::Try: {
-                const CxxState before = st;
-                CxxState thrown = st;
-                tries.push_back(&thrown);
-                stmt(s->body);
-                tries.pop_back();
-                CxxState out = std::move(st);
-                // Going through a reference from before the try is still that reference's borrow.
-                UnorderedSet<u64> earlier;
-                for (auto& [v, l] : before.held)
-                    for (const CxxHeld& h : l) earlier.insert(CxxUnit::key(h.loan.at));
-                for (auto& [v, l] : thrown.held)
-                    for (CxxHeld& h : l)
-                        if (h.end == CxxEnd::Live && !h.loan.place.from_caller() && !earlier.contains(CxxUnit::key(h.loan.at))) h.end = CxxEnd::Handler;
-                for (auto& [v, l] : thrown.held) cxx_once(l);
-                Vec<const Stmt*> handlers(s->list().begin(), s->list().end());
-                if (s->init) handlers.push_back(s->init);
-                for (const Stmt* h : handlers) {
-                    st = thrown;
-                    // What the handler declares ends with it.
-                    scopes.emplace_back();
-                    stmt(h);
-                    const Vec<const Var*> gone = std::move(scopes.back());
-                    scopes.pop_back();
-                    leave(gone);
-                    out.join(st, s->loc);
-                }
-                st = std::move(out);
-                return;
-            }
+            case StmtKind::Switch: return switch_on(s);
+            case StmtKind::Try: return try_block(s);
             case StmtKind::Case: stmt(s->body); return;
             case StmtKind::Label: stmt(s->body); return;
             default: return;
