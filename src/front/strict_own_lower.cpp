@@ -599,7 +599,8 @@ struct OwnLower {
             case ExprKind::Call: return call(e, false);
             case ExprKind::Syscall: {
                 OwnIns i = make(OwnOp::Atomic, loc, {e->ty, nullptr, 0});
-                i.assembly = AsmOp(e->ival & 0xff) == AsmOp::AsmStmt || AsmOp(e->ival & 0xff) == AsmOp::Blob;
+                const AsmOp op = AsmOp(e->ival & 0xff);
+                i.assembly = op == AsmOp::AsmStmt || op == AsmOp::Blob || op == AsmOp::Barrier;
                 for (usize k = 0; k < e->args().size(); ++k) {
                     const Expr* a = e->args()[k];
                     const Expr* as = compared(a);
