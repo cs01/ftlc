@@ -7,6 +7,12 @@
 #include "front/libimage.cpp"
 #include "front/unsupported.cpp"
 #include "runtime_embed.cpp"
+
+namespace Ftl {
+// The preprocessor calls these only under --strict, which this tool never sets, and their file needs the parser.
+void strict_undef(u32, SrcLoc, const Vec<Token>&) {}
+void strict_macro_changed(u32, SrcLoc, bool) {}
+}
 #if defined(FTLC_PLUGINS)
 #define FTLC_PLUGIN_SUPPORT(name, text) \
     namespace { const Ftl::PluginSupportText ftlc_plugin_support_##name{#name, text}; }
