@@ -21,7 +21,7 @@ int bad_at(std::vector<int> v) {
 }
 int bad_back(std::vector<int> v) {
     const int &r = v.back(); // refused
-    v.pop_back();
+    v.pop_back(); // refused, stricter than Safe C++
     return r;
 }
 int bad_insert(std::vector<int> v) {
@@ -31,7 +31,7 @@ int bad_insert(std::vector<int> v) {
 }
 int bad_erase(std::vector<int> v) {
     int &r = v[0]; // refused
-    v.erase(v.begin());
+    v.erase(v.begin()); // refused, stricter than Safe C++
     return r;
 }
 int bad_assign(std::vector<int> v, const std::vector<int> &w) {
@@ -86,7 +86,7 @@ int bad_element_field(std::vector<Item> v) {
 int bad_iterator(std::vector<int> v) {
     auto it = v.begin(); // refused
     v.push_back(3);
-    return *it;
+    return *it; // refused, stricter than Safe C++
 }
 int bad_loop(std::vector<int> v) {
     for (int &x : v) // refused
@@ -95,7 +95,7 @@ int bad_loop(std::vector<int> v) {
 }
 int bad_loop_erase(std::vector<int> v) {
     for (auto it = v.begin(); it != v.end(); ++it) // refused
-        if (*it == 1) v.erase(it);
+        if (*it == 1) v.erase(it); // refused, stricter than Safe C++
     return 0;
 }
 int bad_call(std::vector<int> v) {
@@ -118,46 +118,46 @@ int bad_inner_change(std::vector<std::vector<int>> v) {
     return r;
 }
 
-int good_index(const std::vector<int> &v, std::size_t i) { return i < v.size() ? v[i] : 0; }
-int good_at(const std::vector<int> &v) { return v.at(2); }
-int good_loop(const std::vector<int> &v) {
+int good_index(const std::vector<int> &v, std::size_t i) { return i < v.size() ? v[i] : 0; } // accepted
+int good_at(const std::vector<int> &v) { return v.at(2); } // accepted
+int good_loop(const std::vector<int> &v) { // accepted
     int t = 0;
     for (std::size_t i = 0; i < v.size(); ++i) t += v[i];
     for (int x : v) t += x;
     return t;
 }
-void good_write(std::vector<int> &v) { for (int &x : v) x += 1; }
-int good_borrow_then_change(std::vector<int> v) {
+void good_write(std::vector<int> &v) { for (int &x : v) x += 1; } // accepted
+int good_borrow_then_change(std::vector<int> v) { // accepted
     int &r = v[0];
     r = 4;
     v.push_back(r);
     return v.back();
 }
-int good_retake(std::vector<int> v) {
+int good_retake(std::vector<int> v) { // accepted
     int x = v[0];
     v.push_back(x);
     int &r = v[0];
     return r + x;
 }
-int good_move_then_assign(std::vector<int> v) {
+int good_move_then_assign(std::vector<int> v) { // accepted
     std::vector<int> w = std::move(v);
     v = {1, 2};
     v.push_back(3);
     return sum(v) + sum(w);
 }
-int good_move_then_clear(std::vector<int> v) {
+int good_move_then_clear(std::vector<int> v) { // accepted
     std::vector<int> w = std::move(v);
     v.clear();
     v.push_back(3);
     return sum(v) + sum(w);
 }
-std::vector<std::string> good_build(int n) {
+std::vector<std::string> good_build(int n) { // accepted
     std::vector<std::string> out;
     out.reserve(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) out.push_back(std::to_string(i));
     return out;
 }
-int good_items(std::vector<Item> v) {
+int good_items(std::vector<Item> v) { // accepted
     v.push_back(Item{"a", 1});
     v.emplace_back();
     v.back().name = "b";
@@ -167,23 +167,23 @@ int good_items(std::vector<Item> v) {
     v.pop_back();
     return t;
 }
-void good_erase(std::vector<int> &v) {
+void good_erase(std::vector<int> &v) { // accepted
     auto it = v.begin();
     while (it != v.end()) {
         if (*it == 1) it = v.erase(it);
         else ++it;
     }
 }
-int good_sort(std::vector<int> v) {
+int good_sort(std::vector<int> v) { // accepted
     std::sort(v.begin(), v.end());
     return v.front();
 }
-int good_two(std::vector<int> v, std::vector<int> w) {
+int good_two(std::vector<int> v, std::vector<int> w) { // accepted
     int &r = v[0];
     w.push_back(r);
     return r + w.back();
 }
-int good_nested(std::vector<std::vector<int>> v) {
+int good_nested(std::vector<std::vector<int>> v) { // accepted
     v[0].push_back(1);
     v.push_back({1, 2});
     int t = 0;
@@ -191,4 +191,4 @@ int good_nested(std::vector<std::vector<int>> v) {
         for (int x : row) t += x;
     return t;
 }
-bool good_compare(const std::vector<int> &a, const std::vector<int> &b) { return a == b && !a.empty(); }
+bool good_compare(const std::vector<int> &a, const std::vector<int> &b) { return a == b && !a.empty(); } // accepted

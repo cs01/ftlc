@@ -797,7 +797,7 @@ struct CxxFlow {
         }
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.std && c.method && n > self && ty.built_in(f->cls->sd) && cxx_one_of(c.member, {"operator*", "operator->", "operator[]"})) iterator_read(e->args()[self], e->loc, c.member == "operator[]");
-        if (c.std && n > self) unchecked(e, c, self), library_iterators(e, f, c, self, first, n);
+        if (c.std && n > self) unchecked(e, f, c, self, first, n), library_iterators(e, f, c, self, first, n);
         // An owner of a lock unlocks it when it is destroyed.
         if (c.std && c.dtor && n > self && cxx_one_of(c.cls, {"std::unique_lock", "std::lock_guard", "std::scoped_lock", "std::shared_lock"})) use(content(value_quiet(e->args()[self]).loans));
         if (c.std && c.op_assign && n > self && c.cls.contains("insert_iterator")) {
@@ -937,6 +937,9 @@ struct CxxFlow {
                         h.loan.iter = c.std && iterator(rt);
                         cxx_add(in, {h});
                     }
+                // What a lambda returns can point into what it captured by reference.
+                if (k && k->closure && !c.std)
+                    for (CxxHeld h : inner[i]) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(in, {h});
                 for (CxxHeld& h : in) {
                     if (!result_writes) h.loan.writes = false;
                     if (c.std && obj && (c.member == "operator*" || c.member == "operator->" || c.member == "get") && result_writes) {
@@ -1826,6 +1829,9 @@ struct CxxFlow {
             for (const CxxHeld& h : CxxLoans(it->second)) {
                 const Var* x = h.loan.place.root;
                 if (h.end == CxxEnd::Scope || h.end == CxxEnd::Temporary) use({h});
+                // Copying or moving the object leaves such a borrow in the old one, and callers cannot see it.
+                else if (x == v && fn->cls && !fn->is_static && i + 1 == fn->hidden && h.loan.place.path.size() > 1)
+                    report(h.loan.at, "the object keeps a borrow of its own storage, which a copy or a later change of it leaves dangling: store an index");
                 else if (h.end == CxxEnd::Live && is_local(x) && !h.loan.place.from_caller() && x != v)
                     report(h.loan.at, "this stores a borrow of " + name(x) + " in an object of the caller, and " + name(x) + " is destroyed when the function returns: store the value itself");
                 else if (h.loan.place.from_caller() && x != v && fn->cls && !fn->is_static && !fn->is_ctor && i + 1 == fn->hidden) {

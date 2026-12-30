@@ -1,0 +1,23 @@
+#!/bin/bash
+# Checks the C++ rules on programs that use the built-in standard library
+# (strict/tests/cxx/*.cpp): a line whose comment says 'refused' must get an
+# error, and no other line may. 'accepted' marks correct code, for the count.
+# Usage: strict/cxx-test.sh        (after strict/build.sh)
+set -u
+top=$(cd "$(dirname "$0")/.." && pwd)
+podman run --rm --network none -v "$top:/w" -w /w -e FTLC_NOCACHE=1 ftlc-llvm bash -c '
+bad=0 lines=0 good=0
+for f in strict/tests/cxx/*.cpp; do
+  want=$(grep -n "// refused" "$f" | cut -d: -f1 | sort)
+  out=$(build/ftlc -std=c++20 -ferror-limit=0 --strict -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1)
+  rc=$?
+  # A crash would otherwise look like a file with nothing to refuse.
+  [ $rc -le 1 ] || { echo "$f: the compiler died with $rc"; bad=1; }
+  got=$(echo "$out" | grep -o "^[^ ]*$(basename "$f"):[0-9]*:[0-9]*: error" | sed "s/.*\.cpp:\([0-9]*\):.*/\1/" | sort -u)
+  lines=$((lines + $(grep -c "// refused" "$f"))) good=$((good + $(grep -c "// accepted" "$f")))
+  for l in $(comm -23 <(echo "$want") <(echo "$got")); do echo "$f:$l: accepted, must be refused"; bad=1; done
+  for l in $(comm -13 <(echo "$want") <(echo "$got")); do echo "$f:$l: refused, must be accepted"; bad=1; done
+done
+[ $lines -gt 0 ] && [ $good -gt 0 ] || { echo "no cases found"; exit 1; }
+[ $bad = 0 ] && echo "ok: $lines refused lines, $good accepted lines"
+exit $bad'

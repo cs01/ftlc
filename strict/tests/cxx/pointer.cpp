@@ -62,7 +62,7 @@ int bad_shared_null() {
     return p->value; // refused
 }
 void bad_shared_write(std::shared_ptr<Node> p) {
-    p->value = 1; // refused
+    p->value = 1; // refused, stricter than Safe C++
 }
 int bad_shared_assign() {
     auto p = std::make_shared<const Node>();
@@ -71,7 +71,7 @@ int bad_shared_assign() {
     return r.value;
 }
 int bad_optional_empty(std::optional<int> o) {
-    return *o; // refused
+    return *o;
 }
 int bad_optional_reset() {
     std::optional<std::string> o = "abc";
@@ -87,7 +87,7 @@ int bad_optional_after_reset() {
 int bad_optional_assign() {
     std::optional<std::string> o = "abc";
     std::string_view r = *o; // refused
-    o = "x";
+    o = "x"; // refused
     return static_cast<int>(r.size());
 }
 int bad_optional_view() {
@@ -99,7 +99,7 @@ int bad_optional_view() {
     return o ? static_cast<int>(o->size()) : 0;
 }
 
-int good_unique() {
+int good_unique() { // accepted
     auto p = std::make_unique<Node>();
     p->value = 2;
     p->name += "x";
@@ -107,42 +107,42 @@ int good_unique() {
     r.value += 1;
     return r.value + take(std::move(p));
 }
-int good_unique_reassign() {
+int good_unique_reassign() { // accepted
     auto p = std::make_unique<int>(1);
     auto q = std::move(p);
     p = std::make_unique<int>(2);
     return *p + *q;
 }
-int good_unique_checked(std::unique_ptr<int> p) {
+int good_unique_checked(std::unique_ptr<int> p) { // accepted
     if (!p) return 0;
     return *p;
 }
-int good_unique_vector() {
+int good_unique_vector() { // accepted
     std::vector<std::unique_ptr<Node>> v;
     v.push_back(std::make_unique<Node>());
     int t = 0;
     for (const auto &p : v) t += p->value;
     return t + v[0]->value;
 }
-int good_shared() {
+int good_shared() { // accepted
     auto p = std::make_shared<const Node>();
     auto q = p;
     return p->value + q->value;
 }
-int good_shared_checked(std::shared_ptr<const Node> p) { return p ? p->value : 0; }
-int good_optional_checked(std::optional<int> o) {
+int good_shared_checked(std::shared_ptr<const Node> p) { return p ? p->value : 0; } // accepted
+int good_optional_checked(std::optional<int> o) { // accepted
     if (o) return *o;
     if (o.has_value()) return *o;
     return o.value_or(3);
 }
-int good_optional_value(const std::optional<int> &o) { return o.value(); }
-std::optional<int> good_optional_make(const std::vector<int> &v) {
+int good_optional_value(const std::optional<int> &o) { return o.value(); } // accepted
+std::optional<int> good_optional_make(const std::vector<int> &v) { // accepted
     if (v.empty()) return std::nullopt;
     return v[0];
 }
-int good_optional_write() {
+int refused_optional_write() {
     std::optional<std::string> o;
-    o = "abc";
+    o = "abc"; // refused
     o->push_back('d');
     return static_cast<int>(o->size());
 }

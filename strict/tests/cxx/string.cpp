@@ -38,7 +38,7 @@ int bad_insert(std::string s) {
 }
 int bad_replace(std::string s) {
     char &c = s[0]; // refused
-    s.replace(0, 1, "abc");
+    s.replace(0, 1, "abc"); // refused
     return c;
 }
 int bad_resize(std::string s) {
@@ -49,7 +49,7 @@ int bad_resize(std::string s) {
 int bad_iterator(std::string s) {
     auto it = s.begin(); // refused
     s += "x";
-    return *it;
+    return *it; // refused, stricter than Safe C++
 }
 int bad_loop(std::string s) {
     for (char c : s) // refused
@@ -121,22 +121,22 @@ int bad_views_changed(std::string s) {
     return len(v[0]);
 }
 
-int good_view(const std::string &s) { std::string_view w = s; return len(w) + len(w.substr(1)); }
-int good_view_after(std::string s) {
+int good_view(const std::string &s) { std::string_view w = s; return len(w) + len(w.substr(1)); } // accepted
+int good_view_after(std::string s) { // accepted
     s += "x";
     std::string_view w = s;
     return len(w);
 }
-int good_view_done(std::string s) {
+int good_view_done(std::string s) { // accepted
     std::string_view w = s;
     int n = len(w);
     s += "x";
     return n + len(s);
 }
-std::string_view good_literal() { std::string_view w = "abc"; return w; }
-std::string_view good_through(std::string_view w) { return w.substr(1); }
-std::string good_copy(std::string_view w) { return std::string(w); }
-std::string good_build(const std::string &name, int n) {
+std::string_view good_literal() { std::string_view w = "abc"; return w; } // accepted
+std::string_view good_through(std::string_view w) { return w.substr(1); } // accepted
+std::string good_copy(std::string_view w) { return std::string(w); } // accepted
+std::string good_build(const std::string &name, int n) { // accepted
     std::string out = "name: " + name;
     out += ", ";
     out += std::to_string(n);
@@ -144,23 +144,23 @@ std::string good_build(const std::string &name, int n) {
     if (out.empty()) out = "none";
     return out;
 }
-int good_scan(const std::string &s) {
+int good_scan(const std::string &s) { // accepted
     int n = 0;
     for (char c : s) if (c == ' ') ++n;
     for (std::size_t i = 0; i < s.size(); ++i) if (s[i] == 'a') ++n;
     return n;
 }
-std::string good_move(std::string s) {
+std::string good_move(std::string s) { // accepted
     std::string t = std::move(s);
     s = "again";
     s += t;
     return s;
 }
-bool good_compare(const std::string &a, const std::string &b) { return a == b || a < b || a == "x"; }
-std::size_t good_find(const std::string &s) { return s.find("x") == std::string::npos ? s.size() : s.find('y'); }
-std::string good_part(const std::string &s) { return s.size() > 2 ? s.substr(1, 2) : std::string(); }
-std::string good_upper(std::string s) { for (char &c : s) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32); return s; }
-int good_views_in_vector(const std::string &s) {
+bool good_compare(const std::string &a, const std::string &b) { return a == b || a < b || a == "x"; } // accepted
+std::size_t good_find(const std::string &s) { return s.find("x") == std::string::npos ? s.size() : s.find('y'); } // accepted
+std::string good_part(const std::string &s) { return s.size() > 2 ? s.substr(1, 2) : std::string(); } // accepted
+std::string good_upper(std::string s) { for (char &c : s) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32); return s; } // accepted
+int good_views_in_vector(const std::string &s) { // accepted
     std::vector<std::string_view> v;
     v.push_back(s);
     v.push_back("x");
@@ -168,7 +168,7 @@ int good_views_in_vector(const std::string &s) {
     for (std::string_view w : v) n += len(w);
     return n;
 }
-std::vector<std::string> good_split(std::string_view text) {
+std::vector<std::string> good_split(std::string_view text) { // accepted
     std::vector<std::string> out;
     std::string word;
     for (char c : text) {

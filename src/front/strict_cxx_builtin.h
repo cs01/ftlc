@@ -405,8 +405,27 @@
         }
     }
     // Members that take an element away without looking whether there is one, and views made longer than what they view.
-    void unchecked(const Expr* e, const CxxCallee& c, usize self) {
-        if (!c.std || !c.method || !ty.built_in_call(e->fn) || !(c.member.starts_with("pop") || c.member.starts_with("remove_"))) return;
+    void unchecked(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize first, usize n) {
+        if (!c.std || !c.method || !ty.built_in_call(e->fn)) return;
+        if (c.member == "operator[]" && (c.cls == "std::unique_ptr" || c.cls == "std::shared_ptr")) return report(e->loc, "a smart pointer to an array does not know its length, so nothing checks this index: use std::vector");
+        if (c.cls == "std::array" && (c.member == "front" || c.member == "back") && std::ranges::any_of(CxxTypes::bare(f->cls)->sd->fields, [](const Field& x) { return x.ty->kind == TypeKind::Array && !x.ty->count; }))
+            return report(e->loc, "this array has no elements");
+        if (c.cls == "std::span") {
+            // A span's length as part of its type is taken on trust when the span is made from one that has its own.
+            auto extent = [](const Type* t) {
+                t = CxxTypes::pointee(t);
+                if (t->sd)
+                    for (const Field& x : t->sd->fields)
+                        if (interner().name(x.name) == "__n") return !x.ty->is_struct();
+                return true;
+            };
+            const bool trims = !c.ctor && n == first && cxx_one_of(c.member, {"first", "last", "subspan"});
+            const Type* pt = c.ctor && n > first ? CxxTypes::pointee(f->ty->params[first]) : nullptr;
+            const bool sized = pt && (pt->kind == TypeKind::Array || (pt->sd && ty.cls(pt)->name == "std::array") || (pt->sd && ty.cls(pt)->name == "std::span" && !extent(pt)));
+            if (trims || (c.ctor && n > first && !extent(f->cls) && !sized)) report(e->loc, "nothing checks that the span is this long: use a span of any length, and its members that take a count");
+            return;
+        }
+        if (!(c.member.starts_with("pop") || c.member.starts_with("remove_"))) return;
         const CxxLoans object = value_quiet(e->args()[self]).loans;
         if (cxx_one_of(c.member, {"pop_front", "pop_back", "pop"}) && !c.cls.contains("filesystem")) needs_element(object, e->loc);
         if ((c.member == "remove_prefix" || c.member == "remove_suffix") && !(strip(e->args().back())->kind == ExprKind::Int && strip(e->args().back())->ival == 1 && holds_element(object))) report(e->loc, "nothing checks that the view is this long: use substr(), which does");
@@ -466,6 +485,8 @@
     static bool sized_text(const Expr* e, const Expr* count) {
         e = strip(e);
         if (e->kind == ExprKind::AddrOf && e->a->kind == ExprKind::Str) e = e->a;
+        else if (e->kind == ExprKind::AddrOf) return false;
+        if (e->kind == ExprKind::Call && !count) return false;
         if (e->kind == ExprKind::Str) return !count || (strip(count)->kind == ExprKind::Int && strip(count)->ival < max(e->ty->count, i64(1)));
         if (e->kind == ExprKind::Add) return false;
         if (cxx_string_data(e)) return true;

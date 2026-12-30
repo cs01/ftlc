@@ -27,11 +27,11 @@ int bad_map_assign(Map m, const Map &n) {
 int bad_map_iterator(Map m) {
     auto it = m.find("a"); // refused
     m.clear();
-    return it->second;
+    return it->second; // refused
 }
 int bad_map_loop(Map m) {
     for (auto &[k, v] : m) // refused
-        if (v == 1) m.erase(k);
+        if (v == 1) m.erase(k); // refused
     return 0;
 }
 int bad_map_move(Map m) {
@@ -40,7 +40,7 @@ int bad_map_move(Map m) {
 }
 int bad_map_swap(Map m, Map n) {
     int &r = m.at("a"); // refused
-    m.swap(n);
+    m.swap(n); // refused
     return r;
 }
 const int &bad_map_return() {
@@ -49,7 +49,7 @@ const int &bad_map_return() {
 }
 int bad_hash_erase(Hash m) {
     std::string &r = m.at("a"); // refused
-    m.erase("a");
+    m.erase("a"); // refused
     return static_cast<int>(r.size());
 }
 int bad_hash_clear(Hash m) {
@@ -64,13 +64,13 @@ int bad_hash_index(Hash m) {
 }
 int bad_hash_iterator(Hash m) {
     auto it = m.find("a"); // refused
-    m.erase("a");
-    return static_cast<int>(it->second.size());
+    m.erase("a"); // refused
+    return static_cast<int>(it->second.size()); // refused
 }
 int bad_hash_insert_iterator(Hash m) {
     auto it = m.find("a"); // refused
-    m.emplace("b", "x");
-    return static_cast<int>(it->second.size());
+    m.emplace("b", "x"); // refused
+    return static_cast<int>(it->second.size()); // refused
 }
 int bad_hash_move(Hash m) {
     Hash n = std::move(m);
@@ -82,43 +82,43 @@ int bad_hash_value_view(Hash m) {
     return static_cast<int>(r.size());
 }
 
-int good_count(const std::vector<std::string> &words) {
+int good_count(const std::vector<std::string> &words) { // accepted
     std::map<std::string, int> m;
     for (const std::string &w : words) ++m[w];
     int t = 0;
     for (const auto &[k, v] : m) t += v + static_cast<int>(k.size());
     return t;
 }
-int good_find(const Map &m) {
+int refused_find(const Map &m) {
     auto it = m.find("a");
-    return it == m.end() ? 0 : it->second;
+    return it == m.end() ? 0 : it->second; // refused
 }
-int good_contains(const Map &m) { return m.contains("a") ? m.at("a") : 0; }
-int good_map_insert(Map m) {
+int good_contains(const Map &m) { return m.contains("a") ? m.at("a") : 0; } // accepted
+int refused_map_insert(Map m) {
     int &r = m.at("a");
-    m.emplace("b", 2);
+    m.emplace("b", 2); // refused
     m.insert({"c", 3});
     return r;
 }
-void good_map_write(Map &m) {
+void good_map_write(Map &m) { // accepted
     for (auto &[k, v] : m) v += 1;
     m["x"] = 3;
     m.erase("x");
 }
-int good_map_move(Map m) {
+int good_map_move(Map m) { // accepted
     Map n = std::move(m);
     m = Map{};
     m["a"] = 1;
     return static_cast<int>(m.size() + n.size());
 }
-std::string good_hash(Hash &m) {
+std::string refused_hash(Hash &m) {
     m["a"] = "x";
     m["a"] += "y";
     std::string copy = m.at("a");
-    m.erase("a");
+    m.erase("a"); // refused
     return copy;
 }
-int good_hash_group(const std::vector<std::string> &words) {
+int good_hash_group(const std::vector<std::string> &words) { // accepted
     std::unordered_map<std::size_t, std::vector<std::string>> by;
     for (const auto &w : words) by[w.size()].push_back(w);
     int t = 0;

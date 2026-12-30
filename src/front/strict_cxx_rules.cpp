@@ -245,6 +245,14 @@ struct CxxRules {
             if ((x.ty->kind == TypeKind::Ref || x.ty->kind == TypeKind::Ptr) && !x.ty->copy_in && interner().name(x.name) != "this" && ty.borrows(x.ty->base) && !(ty.cls(x.ty->base) && ty.cls(x.ty->base)->closure))
                 return report(fn->loc, "a lambda that captures a view, reference or iterator by reference could make it point at something shorter-lived: capture it by value");
     }
+    // Where the front end puts a thrown object.
+    void thrown(const Expr* e) {
+        if (e->kind != ExprKind::Cast || e->ty->kind != TypeKind::Ptr || !ty.borrows(e->ty->base)) return;
+        const Expr* a = strip(e->a);
+        if (a->kind == ExprKind::Add) a = strip(a->a);
+        if (a->kind == ExprKind::Call && a->fn && a->fn->name && interner().name(a->fn->name) == "__ftl_alloc_exc")
+            report(e->loc, "what is thrown borrows something, which may be destroyed before the exception is caught: throw the value itself");
+    }
     // The built-in std::function has no constructor call to look at: the callable is written straight into its storage.
     void stored_callable(const Expr* e) {
         const Expr* to = strip(e->a);
@@ -451,6 +459,7 @@ struct CxxRules {
                         report(z->loc, "the pointer '" + c.member + "' returns may point one past the last element: use a method that returns a reference, or an index");
                 break;
             case ExprKind::Cast:
+                thrown(e);
                 if (e->a && e->a->kind == ExprKind::Float && e->ty->is_integer() && e->ty->kind != TypeKind::Bool && !(std::abs(e->a->fval) < std::ldexp(1.0, int(e->ty->size) * 8 - !e->ty->is_unsigned())))
                     report(e->loc, "this value does not fit the integer type, which is undefined: use a value in range");
                 break;
