@@ -631,7 +631,6 @@ struct CxxFlow {
         }
         if (c.std && n > self) library_overlap(e, f, c, direct, self, c.method ? first : self + 1, n);
         else overlap(e, f, c, direct, inner, self, n);
-        filled(e, f, c, obj, a, direct, self, first, n);
 
         // What its result borrows.
         const Type* rt = f->ty->base;
@@ -665,6 +664,7 @@ struct CxxFlow {
                 cxx_add(out, in);
             }
         }
+        filled(e, f, c, obj, a, direct, out, self, first, n);
         // A container of views takes on what is put in it.
         if (c.method && obj && obj->borrows && !c.op_assign && !c.ctor && !f->const_method && !obj->closure && n > self)
             for (usize k = first; k < n; ++k) {
@@ -773,6 +773,9 @@ struct CxxFlow {
                     if (x.loan.writes) change(x.loan.place, at, true, h.loan.place.root);
     }
     static bool overlaps(const CxxPlace& a, const CxxPlace& b) { return a.within(b) || b.within(a); }
+    void freed_by_call(const CxxLoan& l) {
+        report(l.at, "this borrows from " + name(l.place.root) + ", and a call that takes both can free what it borrows: pass a copy, or make the calls apart");
+    }
     void library_overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, usize self, usize first, usize n) {
         const bool swaps = c.member == "swap" || c.member == "exchange";
         if (!swaps && !(c.method && !f->const_method && (c.effect == CxxEffect::Keeps || c.effect == CxxEffect::Invalidates) && !c.ctor)) return;
@@ -785,7 +788,8 @@ struct CxxFlow {
                     const usize deep = q.path.size() - min(o.path.size(), q.path.size());
                     const bool inside = q.held_by(o), part = inside && (deep > 1 || (pt->rref && !y.loan.place.root->is_temp));
                     if (swaps ? (inside || o.held_by(q)) : part)
-                        report(e->args()[i]->loc, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first");
+                        report(e->args()[i]->loc, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first"),
+                            freed_by_call(inside ? y.loan : x.loan);
                 }
     }
     void overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize n) {
@@ -800,10 +804,17 @@ struct CxxFlow {
             for (usize j = i + 1; j < n; ++j) {
                 if (c.ctor && i == self) continue;
                 bool bad = false;
+                CxxLoans freed;
                 each(i, [&](const CxxLoan& x, bool wx) {
                     // A pair of iterators is one range.
-                    each(j, [&](const CxxLoan& y, bool wy) { bad |= (wx || wy) && !(x.iter && y.iter) && overlaps(x.place, y.place); });
+                    each(j, [&](const CxxLoan& y, bool wy) { 
+                        if (!(wx || wy) || (x.iter && y.iter) || !overlaps(x.place, y.place)) return;
+                        bad = true;
+                        if (wx && y.place.held_by(x.place)) freed.push_back({y});
+                        if (wy && x.place.held_by(y.place)) freed.push_back({x});
+                    });
                 });
+                for (const CxxHeld& h : freed) freed_by_call(h.loan);
                 if (bad)
                     return report(e->args()[j]->loc, "two arguments of this call may refer to the same memory and the function can write through one of "
                                                      "them: pass a copy of one, or pass the whole object once");
@@ -915,7 +926,7 @@ struct CxxFlow {
         for (const CxxHeld& h : from) {
             const CxxPlace& x = h.loan.place;
             String what;
-            if (std::ranges::any_of(x.path, CxxPlace::any_elem) && !x.root->is_temp)
+            if (std::ranges::any_of(x.path, CxxPlace::any_elem) && !x.root->is_temp && fill(x, k) < Maybe)
                 report(at, "this moves an element out of what still holds it, which leaves an empty pointer there: take it with "
                            "std::exchange(x, std::make_unique<T>(...)), or hold std::optional elements");
             else if (relied_on(x, &what) && !(fn->is_ctor || fn->ref_qual == 2 || cxx_bare_name(interner().name(fn->name)).ends_with("operator=")))
@@ -924,7 +935,7 @@ struct CxxFlow {
             else if (!relied_on(x)) st.fill[x] = Empty;
         }
     }
-    void filled(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, const Vec<CxxValue>& a, const Vec<CxxLoans>& direct, usize self,
+    void filled(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, const Vec<CxxValue>& a, const Vec<CxxLoans>& direct, const CxxLoans& slot, usize self,
                 usize first, usize n) {
         const Type* rt = f->ty->base;
         const CxxLoans to = c.sret ? a[0].loans : CxxLoans();
@@ -969,6 +980,8 @@ struct CxxFlow {
                             report(e->args()[i]->loc, "the parameter is not _Nullable and " + name(h.loan.place.root) + " may be empty here: check it first (if (p)), or give it a value");
             }
         }
+        if (c.facts && c.facts->nullable && !c.sret)
+            for (const CxxHeld& h : slot) st.fill[h.loan.place] = Maybe;
         if (!to.empty() && (smart(made) || fallible(made))) {
             u8 s = Full;
             if (c.facts && c.facts->nullable) s = Maybe;
@@ -1003,6 +1016,10 @@ struct CxxFlow {
                 report(at, "a non-const reference to " + what + " could empty it, and code that uses it does not check: make the reference const");
             frozen(h.loan, at);
         }
+        // Said once, where the reference is made.
+        for (auto& [v, held] : st.held)
+            for (CxxHeld& h : held)
+                if (h.loan.frozen && std::ranges::contains(l, h)) h.loan.frozen = 0;
     }
     void frozen(const CxxLoan& l, SrcLoc at) {
         if (l.frozen == 1)

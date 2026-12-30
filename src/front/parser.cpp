@@ -32,6 +32,8 @@ Program Parser::run() {
     if (!strict_cxx) {
         for (LexResult::StrictRec& r : lx_.strict_recs) strict_unattached(r);
         strict_ban_end();
+    } else {
+        while (strict_cxx_unused()) drain_lazy();
     }
     lib_prefix_ = false;
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
@@ -1698,7 +1700,6 @@ void Parser::end_translation_unit() {
         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
             if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime && f->address_used)
                 f->queued = more = true, lazy_queue_.push_back(f);
-        if (strict_cxx) more |= strict_cxx_unused();
         if (more) drain_lazy();
     }
     fid_unit_start_ = func_by_id_.size();
