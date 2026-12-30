@@ -196,8 +196,11 @@ Measured against the error lines that Safe C's own test files expect:
 
 | | Expected error lines reported |
 |---|---:|
-| C | 1,222 of 1,238 (98.7%) |
-| C++ | 807 of 842 (95.8%) |
+| C | 1,233 of 1,234 (99.9%) |
+| C++ | 807 of 838 (96.3%) |
+
+Eight more lines aren't counted, because they need macOS functions, OpenMP, Objective-C++ or a Microsoft extension.
+[out-of-scope.txt](out-of-scope.txt) lists each one.
 
 `strict/suite.ts` prints the current numbers. A few lines in those tests are refused that should be accepted.
 

@@ -1,0 +1,11 @@
+# Lines of Safe C's tests that strict/suite.ts leaves out: test, line, some of its text, reason (separated by tabs).
+# Only for what FTLC on Linux can't be asked: macOS functions, and languages other than C and C++. A missed rule is never listed.
+frontend:Frontend/safe-c-blind-6.c	36	F_GETPATH	macOS only
+frontend:Frontend/safe-c-blind-6.c	39	vm_read_overwrite	macOS only
+frontend:Frontend/safe-c-byte-write-sdk.c	29	arc4random_buf	inside #ifdef __APPLE__
+frontend:Frontend/safe-c-threads-blind.c#round5.c	9	mach_port_t	macOS only
+frontend:Frontend/safe-c-threads-blind.c#round5.c	10	mach_port_t	macOS only
+cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	4	omp parallel	OpenMP
+cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	6	for (int i	OpenMP
+cxx:SemaCXX/safe-cxx-census-refused.cpp#objc.mm	6	[x f]	Objective-C++
+cxx:SemaCXX/safe-cxx-census-refused-builtins.cpp#use.cpp	43	m.prop	Microsoft __declspec(property)

@@ -39,9 +39,9 @@ cxx:SemaCXX/safe-cxx-cast-move.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-catch-fail-closed.cpp	1	12	0	0
 cxx:SemaCXX/safe-cxx-census-modeled.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-census-positions.cpp#use.cpp	1	25	0	0
-cxx:SemaCXX/safe-cxx-census-refused-builtins.cpp#use.cpp	1	21	1	1
-cxx:SemaCXX/safe-cxx-census-refused.cpp#objc.mm	1	0	1	1
-cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	0	0	2	0
+cxx:SemaCXX/safe-cxx-census-refused-builtins.cpp#use.cpp	1	21	0	1
+cxx:SemaCXX/safe-cxx-census-refused.cpp#objc.mm	1	0	0	1
+cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-census-refused.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#only-tasks.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#use.cpp	1	19	0	0
@@ -158,12 +158,12 @@ frontend:Frontend/safe-c-blind-2.c	1	8	0	0
 frontend:Frontend/safe-c-blind-3.c	1	15	0	0
 frontend:Frontend/safe-c-blind-4.c	1	8	0	0
 frontend:Frontend/safe-c-blind-5.c	1	10	0	0
-frontend:Frontend/safe-c-blind-6.c	1	0	12	1
+frontend:Frontend/safe-c-blind-6.c	1	10	0	0
 frontend:Frontend/safe-c-blind-7.c	1	22	0	0
 frontend:Frontend/safe-c-bounds-proven-recovery.c#a.c	1	2	0	0
 frontend:Frontend/safe-c-buffer-result.c	1	6	0	0
 frontend:Frontend/safe-c-builtin-name-params.c	1	1	0	0
-frontend:Frontend/safe-c-byte-write-sdk.c	1	5	1	0
+frontend:Frontend/safe-c-byte-write-sdk.c	1	5	0	0
 frontend:Frontend/safe-c-callback-marks.c	1	1	0	0
 frontend:Frontend/safe-c-callback-pointers.c	1	2	0	0
 frontend:Frontend/safe-c-callback-user.c#escapes.c	1	1	0	0
@@ -301,7 +301,7 @@ frontend:Frontend/safe-c-threads-blind.c#round11.c	1	1	0	0
 frontend:Frontend/safe-c-threads-blind.c#round2.c	1	5	0	0
 frontend:Frontend/safe-c-threads-blind.c#round3.c	1	2	0	0
 frontend:Frontend/safe-c-threads-blind.c#round4.c	1	4	0	0
-frontend:Frontend/safe-c-threads-blind.c#round5.c	1	0	3	1
+frontend:Frontend/safe-c-threads-blind.c#round5.c	1	1	1	0
 frontend:Frontend/safe-c-threads-blind.c#round6.c	1	3	0	0
 frontend:Frontend/safe-c-threads-blind.c#round7.c	1	3	0	0
 frontend:Frontend/safe-c-threads-blind.c#round8.c	1	1	0	0

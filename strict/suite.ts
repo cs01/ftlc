@@ -128,6 +128,19 @@ for (const s of suites) {
   }
 }
 
+// Lines that need a Mac or a language that isn't C or C++ count neither way. Each is listed with its reason and with some of
+// its text, so that an entry whose test changed is an error and not a line left out by mistake.
+const outside = new Map<string, Set<string>>();
+let ignored = 0;
+for (const l of readFileSync(join(top, "strict/out-of-scope.txt"), "utf8").split("\n")) {
+  if (!l || l.startsWith("#")) continue;
+  const [id, at, text, why] = l.split("\t"), u = units.find(u => u.id == id);
+  if (!u && filter.source != "(?:)") continue;
+  if (!u || !why || !u.text(at).includes(text)) { console.error(`strict/out-of-scope.txt is out of date: ${l}`); process.exit(1); }
+  (outside.get(id) ?? outside.set(id, new Set()).get(id)!).add(at);
+  if (u.expected.delete(at)) ignored++;
+}
+
 // One container for everything. Split tests are cut up inside it, so no file written here has to be seen there.
 const script = [`mkdir -p /tmp/o /tmp/s; cd /w
 split() { # test file, directory
@@ -135,7 +148,7 @@ split() { # test file, directory
 }
 one() { # index, source, flags...
   i=$1; src=$2; shift 2
-  FTLC_NOCACHE=1 timeout 20 build/ftlc ${plain ? "" : "--strict"} -fsyntax-only -I strict/include "$@" -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
+  FTLC_NOCACHE=1 timeout 20 build/ftlc ${plain ? "" : "--strict"} -fsyntax-only -I strict/include "$@" -idirafter strict/include/mac -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
   echo $? > /tmp/o/$i.rc
 }
 `];
@@ -175,6 +188,7 @@ units.forEach((u, i) => {
       // An error in a header that is not part of the test is a refusal of the unit, on no line of its own.
       const own = d.file && String(d.file).endsWith("/" + file), cut = `/tmp/s/${i}/`;
       const at = own ? `${d.line}` : String(d.file).startsWith(cut) ? `${String(d.file).slice(cut.length)}:${d.line}` : "0";
+      if (outside.get(u.id)?.has(at)) continue;
       got.add(at); msgs.push([at, at == "0" ? `${d.file}:${d.line}: ${d.message}` : d.message]);
     } catch {}
   }
@@ -207,4 +221,5 @@ for (const [k, t] of tot) {
   for (const f of Object.keys(sum) as (keyof typeof sum)[]) sum[f] += t[f];
 }
 console.log(`${"all".padEnd(9)} ${String(sum.units).padStart(5)}  ${String(sum.exact).padStart(5)}  ${`${sum.caught}/${sum.caught + sum.missed}`.padStart(20)}  ${String(sum.extra).padStart(15)}  ${String(sum.crashed).padStart(7)}`);
+console.log(`out of scope: ${ignored} refused lines, listed in strict/out-of-scope.txt`);
 if (skipped.size) console.log("skipped: " + [...skipped].map(([k, v]) => `${v} ${k}`).join(", "));
