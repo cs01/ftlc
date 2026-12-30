@@ -131,21 +131,22 @@ Measured 2026-12-30, about 25,000 lines in all. In order:
 
 1. `strict_bounds.cpp` (4,117 lines) has its own walk of the tree. Move it to the shared flow graph, as null and
    ownership were, and split the prover (what follows from what) from the facts (what each statement shows).
-2. `CxxFlow::call` (315 lines) and `CxxFlow::walk` (220 lines) do many jobs each. The C++ flow also has its own loops and
-   joins, which the flow graph has once.
-3. Names of library functions inside C++ rule code (`strict_cxx_rules.cpp`, `strict_cxx_flow.cpp`,
-   `strict_cxx_builtin.h`) become columns of the table in `strict_cxx_lib.cpp`.
-4. Operators are found by comparing text (`c.member == "operator[]"`) on 58 lines of the C++ rules. `callee()` works out once
-   which operator a call is, as an enum, and what it does (reads an element, reaches through a pointer, replaces the
-   object) comes from the library table. Rules ask for what it does, not what it is called.
+2. The C++ flow has its own loops and joins, which the flow graph has once.
+
+Done for C++, 2026-12-30: what a library function does and what a library class is are the two tables of
+`strict_cxx_lib.cpp`, which also translate FTLC's built-in forms of library calls. A call is one record (`CxxSite`) that
+named steps read. `callee()` works out the operator once. `strict/count-names.ts` keeps library names out of rule code, and
+`strict/lib-notes.ts` compares the tables with Safe C++'s `safecxx-std.apinotes`: each difference is in
+`strict/lib-notes.txt` with its reason. API notes next to a header are read by `CxxNotes`; a key it has no rule for is an error.
 
 Each step has to leave every verdict the same (`strict/diff-base.sh`) and remove more lines than it adds.
 
 ## Messages: show where the borrow breaks
 
-FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. The C++ `--strict` error for the same
-mistake points only at the borrow, and for a range-for at the function. Give it the same three places, and print one of
-the two when both fire.
+FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. C++ `--strict` errors show the same three
+places since 2026-12-30, and only one of the two is printed. `strict/tests/cxx/messages` has the wanted text. For a borrow
+that came in as a parameter, the error is where the function borrows from it again or uses it. Safe C++ puts that error at
+the parameter, so `suite.ts` compares the parameter's line, which the error also shows.
 
 Error codes, 2026-12-30: done for both languages. C agrees on 1,738 of 1,762 lines and C++ on 858 of 901; the rest are
 listed in `baseline/codes.txt`.

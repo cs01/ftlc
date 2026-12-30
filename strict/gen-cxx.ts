@@ -662,20 +662,36 @@ if (lax.length) {
   lax = lax.filter((i, k) => (safeAll[i] = s[k], ourAll[i] = f[k], s[k].length && !f[k].length));
 }
 // Refused by mistake: with libc++ in C++20, 'p != nullptr' is not seen as a test of a smart pointer that was empty, and 'if (p)' is.
-// So is a smart pointer given its value in braces and returned, and reading a number through dynamic_pointer_cast in a local class.
+// So is reading a number through a shared_ptr in a local class.
 // The global is a constant here: this library's std::unique_ptr is constexpr in C++20 too. The last is a class used before it is instantiated.
 const mistakes: [RegExp, RegExp][] = [
   [/!= nullptr/, /SCX0216/],
-  [/(unique|shared)_ptr<\w+> o\{std::make_.*return \(?o\)?;/, /returning a value that may be null/],
   [/^const int z = \[\]/, /SCX0199/],
-  [/struct [BS] \{/, /CXXUnresolvedConstructExpr/],
+  [/struct [BS] \{/, /CXXUnresolvedConstructExpr|UnresolvedLookupExpr/],
   [/std::function<T\(\)> ?& ?o\)/, /SCX0022/], // the same with int for T is accepted
-  [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique/, /the constructor the compiler writes for '[BS]'/],
-  [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique.*auto &&rr = std::move\(s\.o\); eat\(std::move\(rr\)\)/, /non-null member 'o'/], // eat() leaves what it is given as it is
-  [/(auto l = \[\]|struct C \{ void f)\(std::function<int\(\)> ?& ?o\)/, /'[lc]' does not live long enough/],
-  [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],
+  [/(auto l = \[\]|struct C \{ void f)\((?:auto w9, )?std::function<int\(\)> ?& ?o\)/, /'[lc]' does not live long enough/],
+  [/std::find\(([\w.]+)\.begin\(\), \1\.end\(\)/, /this range's two iterators may come|range that is not X\.begin\(\)/],
+  [/auto f\(\) \{ std::shared_ptr<\w+> o\{std::make_shared<\w+>\(3\)\}; return flip\(\) \? o : o; \}/, /returning a value that may be null/], // both are o, which has just been made
+  [/if \(flip\(\)\) \{ struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); \} else \{ auto &rf = o;/, /initializing non-null member 'f'/], // the reference is made on the other path
+  [/std::as_const\(\*o\)/, /a writable reference to a number shared/], // as_const gives a const one
+  [/struct C \{ void f\(.*sink\((d->d|\*[\w.]+)\)/, /a writable reference to a number shared/], // sink() takes a const reference
 ];
-const mistaken = lax.filter((i) => mistakes.some(([code, says]) => code.test(all[i]) && safeAll[i].every((e) => says.test(e))));
+// Two ways to write a program make Safe C++ lose track: make_unique's or make_shared's result in braces is taken to be empty at times,
+// and the names of a structured binding are not followed into the pair. Written without them the program says the same, so what
+// Safe C++ says about that is what counts.
+const plainer = (text: string) => text
+  .replace(/((?:std::)?(?:unique|shared)_ptr<\w+>)( \w+)?\{(std::make_(?:unique|shared)<\w+>\(\d+\))\}/g, (_, type, name, made) => (name ? `${type}${name} = ${made}` : made))
+  .replace(/auto &\[(\w+), (\w+)\] = (\w+);/g, "auto &$1 = $3.first; auto &$2 = $3.second;")
+  .replace(/auto \[(\w+), (\w+)\] = ([^;]*);/g, "auto both = $3; auto &$1 = both.first; auto &$2 = both.second;");
+const rewritten = lax.filter((i) => plainer(all[i]) !== all[i]), left = new Map<number, string[]>(), same = rewritten.map((i) => plainer(all[i]));
+if (same.length) {
+  const [safe, ours] = [await verdicts("safe", same, 1), await verdicts("ftlc", same, 1)];
+  rewritten.forEach((i, k) => ours[k].length || left.set(i, safe[k]));
+}
+const mistaken = lax.filter((i) => {
+  const says = left.get(i) ?? safeAll[i];
+  return says.every((e) => mistakes.some(([code, why]) => code.test(all[i]) && why.test(e)));
+});
 lax = lax.filter((i) => !mistaken.includes(i));
 if (mistaken.length) console.log(`${mistaken.length} correct programs that Safe C++ refuses by a known mistake are not counted`);
 const strict = valid.filter((i) => !safeAll[i].length && ourAll[i].length), both = valid.filter((i) => safeAll[i].length && ourAll[i].length);
