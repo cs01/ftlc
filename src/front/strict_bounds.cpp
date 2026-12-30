@@ -162,21 +162,20 @@ struct BoundsState {
 
 struct Ptr {
     enum Kind : u8 { None, Null, Single, Terminated, Wide, Unsafe };
+    Lin off, cnt; // bytes
+    const StructDef* sd = nullptr; // the field it was taken from
+    u64 field = 0;
+    const StrictType* type = nullptr;
+    const Func* fn = nullptr; // a function by name
+    u32 obj = 0, base = 0, local = 0, from = 0;
+    int level = 0;
     Kind kind = None;
     bool known = false;    // off and cnt are
     bool literal = false;  // a string literal
     bool no_length = false;
     bool counted = false;
     bool unchecked = false;
-    Lin off, cnt; // bytes
-    u32 obj = 0, base = 0, local = 0;
     Mem mem = Mem::Any;
-    u32 from = 0;
-    const StructDef* sd = nullptr; // the field it was taken from
-    u64 field = 0;
-    const StrictType* type = nullptr;
-    int level = 0;
-    const Func* fn = nullptr; // a function by name
 };
 
 struct Val {
@@ -186,22 +185,22 @@ struct Val {
 };
 
 struct Lv {
-    u32 at = 0;
-    bool mem = false;
-    u32 local = 0; // the variable it is a part of
-    Mem from_mem = Mem::Any;
-    u32 from = 0;
     const StructDef* sd = nullptr;
     u64 field = 0;
     const StrictType* type = nullptr;
+    u32 at = 0;
+    u32 local = 0; // the variable it is a part of
+    u32 from = 0;
     int level = 0;
+    bool mem = false;
+    Mem from_mem = Mem::Any;
 };
 
 // What a declaration says of a pointer.
 struct Said {
-    Ptr::Kind kind = Ptr::None;
     const Expr* count = nullptr;
     i64 unit = 1;
+    Ptr::Kind kind = Ptr::None;
     bool unknown = false;  // a length we can't read
     bool or_null = false;
     bool single_written = false;
@@ -944,9 +943,9 @@ struct Parser::StrictBounds {
         const Ptr* through = nullptr;
         const StructDef* sd = nullptr;
         u64 field = 0;
-        bool pointer = false; // stores a pointer
-        u32 except = 0;
         const Var* only = nullptr; // the local it stores to
+        u32 except = 0;
+        bool pointer = false; // stores a pointer
         bool no_text = false; // it points to a struct with a pointer in it, which no array of bytes is ever cast to
     };
     bool may_hit(const Writer& w, u32 q) const {
