@@ -134,3 +134,9 @@ Measured 2026-12-30, about 25,000 lines in all. In order:
    `strict_cxx_builtin.h`) become columns of the table in `strict_cxx_lib.cpp`.
 
 Each step has to leave every verdict the same (`strict/diff-base.sh`) and remove more lines than it adds.
+
+## Messages: show where the borrow breaks
+
+FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. The C++ `--strict` error for the same
+mistake points only at the borrow, and for a range-for at the function. Give it the same three places, and print one of
+the two when both fire.
