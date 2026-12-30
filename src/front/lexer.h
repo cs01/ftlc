@@ -227,6 +227,15 @@ struct LexResult {
         u64 isa = 0;
     };
     Vec<AttrRec> attrs;
+    // --strict: an annotation, taken out of the tokens; it stood before tokens[at] (front/strict_ann.h).
+    struct StrictRec {
+        u32 at = 0;
+        u8 kind = 0;
+        bool used = false;
+        SrcLoc loc{};
+        Vec<Token> args;
+    };
+    Vec<StrictRec> strict_recs;
     Vec<String> attr_texts;
     Vec<Pair<u32, String>> pragma_targets;
     struct HostAttr {
@@ -424,6 +433,8 @@ extern bool x87_long_double;
 extern bool c_before_c23;
 // --strict: refuse code that is not proven memory safe (front/strict.cpp).
 extern bool strict_safe;
+// --strict-dump: print what was recorded for each annotated declaration.
+extern bool strict_dump;
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
 extern bool fcommon;

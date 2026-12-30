@@ -892,6 +892,8 @@ bool Parser::hidden_friend(Func* m) const {
 }
 
 void Parser::declare(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
+    if (strict_.pending && sym && strict_.pending->name == sym && kind != EntryKind::Func) [[unlikely]]
+        strict_declared(kind, p, &value);
     if (((!lx_.asm_labels.empty() && kind == EntryKind::Var) || (sym == anon_decl_name_ && sym))
         && declare_special(sym, kind, p, value, loc)) [[unlikely]]
         return;

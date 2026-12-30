@@ -1726,6 +1726,7 @@ Expr* Parser::unary_full() {
                     pos_ = save;
                     break;
                 }
+                const StrictDecl* written = exchange(strict_.last_type_name, nullptr);
                 expect(Tok::RParen);
                 if (cxx() && is_dependent(t)
                     && (is(Tok::Comma) || is(Tok::RParen) || is(Tok::Gt) || is(Tok::Shr) || is(Tok::RBrack)
@@ -1745,7 +1746,10 @@ Expr* Parser::unary_full() {
                         return postfix(finish_class_cast(t, list->args(), list, false, loc));
                     }
                     bool clit_const = type_name_const_ && !cxx();
-                    return postfix(finish_compound_literal(t, initializer(), {loc, clit_const, clit_static}));
+                    Expr* lit = finish_compound_literal(t, initializer(), {loc, clit_const, clit_static});
+                    // Not strict_cast: a cast around it would not be an lvalue.
+                    if (written) [[unlikely]] strict_.casts[lit] = written;
+                    return postfix(lit);
                 }
                 if (!cxx() && fn_ && t->is_ptr() && has_vla(t->base)) [[unlikely]] {
                     bool effects = false;
@@ -1753,7 +1757,7 @@ Expr* Parser::unary_full() {
                     if (Expr* pre = effects ? freeze_vla_bounds(t, loc) : nullptr)
                         return comma(pre, finish_cast(t, unary(), loc));
                 }
-                return finish_cast(t, unary(), loc);
+                return strict_cast(written, finish_cast(t, unary(), loc), loc);
             }
             break;
         case Tok::Ident:
@@ -3200,6 +3204,11 @@ Expr* Parser::primary() {
         if (Expr* r = primary_c_ident()) return r;
     if (k == Tok::Ident && cxx())
         if (Expr* r = primary_cxx_local()) return r;
+    if (k == Tok::LParen && strict_.on) [[unlikely]] {
+        usize at = pos_;
+        SrcLoc loc = peek().loc();
+        return strict_value(primary_full(), at, loc);
+    }
     return primary_full();
 }
 

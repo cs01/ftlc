@@ -1923,6 +1923,7 @@ Stmt* Parser::local_decl() {
             block_fn_decl_ = true;
             if (!df) df = declare_func(name, ty, dloc, fparams);
             block_fn_decl_ = false;
+            if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, df, nullptr, &fparams);
             if (last_contracts_) [[unlikely]]
                 declare_contracts(df, last_contracts_, fparams, redeclares(df, dloc));
             declaration_attrs(df, ds.from);
@@ -1971,6 +1972,7 @@ Stmt* Parser::local_decl() {
             if (!cxx() && g->ty->kind == TypeKind::Array && g->ty->count < 0 && ty->kind == TypeKind::Array
                 && ty->count >= 0)
                 g->ty = ty, g->data().resize(max<usize>(g->cdata().size(), ty->size));
+            if (strict_.pending) [[unlikely]] strict_declared(EntryKind::Var, g);
             if (const Entry* e = lookup(name); !e || e->p != g || e->depth != depth())
                 declare(name, EntryKind::Var, g, 0, dloc);
         } else if (at_load()) {
@@ -3212,7 +3214,7 @@ Stmt* Parser::statement() {
     if (++nest_depth_ > max_nest_depth) [[unlikely]]
         nesting_exceeded();
     if (stack_low()) stack_overflow(nesting_loc());
-    Stmt* s = statement_scoped();
+    Stmt* s = strict_.on && strict_take(pos_, Ann::Unsafe) ? strict_unsafe_statement() : statement_scoped();
     --nest_depth_;
     return s;
 }

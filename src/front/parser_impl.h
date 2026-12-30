@@ -11,6 +11,7 @@
 #include "front/ldouble.h"
 #include "front/unsupported.h"
 #include "front/libimage.h"
+#include "front/strict_ann.h"
 
 namespace Ftl {
 
@@ -592,6 +593,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         mark_member_name(S_npos);
         scopes_.emplace_back();
         lazy_decl_end_ = min(lx.runtime_end, user_start);
+        strict_.on = !lx.strict_recs.empty();
         if (!lx.plugin_attrs.empty()) sym_derive_mark_ = interner().intern("__ftl_derive");
         if (!lx.plugins_used.empty() || sym_derive_mark_) sym_support_mark_ = interner().intern("__ftl_support");
         if (Plugin::whole_program)
@@ -2152,6 +2154,64 @@ class Parser : TokenCursor, ParseState, SoftState {
     void check_delete_dtor(Type* t, SrcLoc loc);
     void check_moves(Func* f);
     void strict_check_function(Func* f, Stmt* body);
+
+    // What a checker asks. Null means nothing was written there.
+    const StrictDecl* strict_ann(const Var* v) const;
+    const StrictDecl* strict_ann(const Func* f) const;
+    const StrictDecl* strict_ann(const StructDef* sd, const Field& f) const;
+    const StrictLevel* strict_ann(const StructDef* sd) const;
+    const StrictType* strict_return(const Func* f) const;
+    const StrictType* strict_param(const Func* f, usize i) const;
+    bool strict_flag(const Func* f, Ann a) const;
+    bool strict_unsafe(const Func* f) const { return strict_flag(f, Ann::Unsafe); }
+    // For the body strict_check_function was called with: is this node inside __unsafe?
+    bool strict_in_unsafe(const Expr* e) const { return strict_.unsafe_nodes.contains(e); }
+    bool strict_in_unsafe(const Stmt* s) const { return strict_.unsafe_nodes.contains(s); }
+    // The annotated type a cast or compound literal was written with, and the forge macro a cast came from.
+    const StrictDecl* strict_cast_ann(const Expr* e) const;
+    const StrictNote* strict_forge(const Expr* e) const;
+    // What a Var in StrictNote::exprs stands for: a parameter (its index, or -1) or a field.
+    int strict_param_index(const Var* v) const;
+    Pair<const StructDef*, u32> strict_field_of(const Var* v) const;
+
+    // How the parser fills it in (strict_ann.cpp).
+    StrictTables strict_;
+    struct StrictScan;
+    struct StrictWalk;
+    StrictNote* strict_note(u32 rec);
+    StrictDecl* strict_scan(usize from, usize decl, Type* t, u32 name, Vec<Var*>* params);
+    void strict_declarator(const DeclSpec& ds, usize decl, Type* t, u32 name, Vec<Var*>* params);
+    void strict_type_name(usize from, usize decl, Type* t);
+    void strict_use(const StrictDecl& d);
+    void strict_drop(usize from, usize to);
+    void strict_recover(usize from, usize to);
+    void strict_unattached(LexResult::StrictRec& x);
+    void strict_end_top(usize from);
+    LexResult::StrictRec* strict_take(usize at, Ann a);
+    void strict_knr(usize from, usize to);
+    bool strict_same_body(usize a, usize b);
+    void strict_resolve(StrictNote& n);
+    void strict_resolve(StrictFn& fn, const StrictLevel* own);
+    void strict_resolve(StrictType& t);
+    void strict_resolve(StrictDecl& d);
+    template <class F>
+    void strict_in_scope(const Vec<Pair<u32, Var*>>& names, F f);
+    void strict_declared(EntryKind kind, void* p, i64* value = nullptr, Vec<Var*>* params = nullptr);
+    void strict_struct_notes(Type* st, usize from, usize to);
+    void strict_field(StructDef* sd, u32 name, Type* t);
+    void strict_struct_end(Type* st, bool anon);
+    void strict_show_struct(Type* st);
+    Expr* strict_value(Expr* e, usize at, SrcLoc loc);
+    Expr* strict_own_node(Expr* e, SrcLoc loc);
+    Expr* strict_cast(const StrictDecl* d, Expr* e, SrcLoc loc);
+    Stmt* strict_unsafe_statement();
+    void strict_index_unsafe(Func* f, Stmt* body);
+    void strict_show(const char* kind, String name, SrcLoc loc, const StrictDecl* d, const StrictLevel* l = nullptr,
+                     String text = {});
+    void strict_show_unsafe(const char* what, usize from);
+    String strict_text(const StrictLevel& l) const;
+    String strict_text(const StrictType& t) const;
+    void strict_print() const;
     bool keeps_param(Func* f, u32 i);
     bool body_moves(usize from, u32 sym);
     bool lambda_visitor_keeps(usize lbrack);
@@ -2171,6 +2231,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void shift_token_tables(usize after, isize by) {
         for (LexResult::AttrRec& r : lx_.attrs) r.at = u32(r.at + (r.at > after ? by : 0));
         for (LexResult::HostAttr& h : lx_.host_attrs) h.at = u32(h.at + (h.at > after ? by : 0));
+        for (LexResult::StrictRec& r : lx_.strict_recs) r.at = u32(r.at + (r.at > after ? by : 0));
         if (prog_end_ > after) prog_end_ = usize(isize(prog_end_) + by);
     }
     [[gnu::always_inline]] void note_template_at(Type* cls = nullptr) {

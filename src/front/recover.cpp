@@ -170,6 +170,7 @@ void Parser::guarded_statement(Vec<Stmt*>& out, bool contract) {
     usize end = skip_erroneous(st.pos_, false);
     if (end == st.pos_ && toks_[end].kind != Tok::Eof) ++end;
     poison_decls(st.pos_, end);
+    if (strict_.on) strict_recover(st.pos_, end);
     pos_ = end;
 }
 
@@ -192,6 +193,7 @@ void Parser::guarded_top_level() {
         top_level();
         recover_jmp = outer;
         recover_starts_.pop_back();
+        if (strict_.on) strict_end_top(st.pos_);
         if (poison_.size() > n_poison) poison_.resize(n_poison);
         return;
     }
@@ -223,6 +225,7 @@ void Parser::guarded_top_level() {
     usize end = skip_erroneous(st.pos_, true);
     if (end == st.pos_ && toks_[end].kind != Tok::Eof) ++end;
     poison_decls(st.pos_, end);
+    if (strict_.on) strict_recover(st.pos_, end);
     pos_ = end;
 }
 

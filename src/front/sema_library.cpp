@@ -2582,6 +2582,7 @@ Expr* Parser::lib_functional_cast(Type* ty, SrcLoc loc) {
 Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
     StringView op = name;
     if (op.ends_with("_explicit")) op = op.substr(0, op.size() - 9);
+    if (strict_safe && op.starts_with("__c11_atomic_")) op = op.substr(6);
     enum { Load, Store, Exchange, FetchOp, OpFetch, CasBool, CasOld, TestAndSet, Clear, ThreadFence, SignalFence,
            LockFree, Identity };
     int kind = -1, k = 0;
@@ -3733,6 +3734,7 @@ bool Parser::builtin_call_name(StringView name) {
     };
     for (StringView p : {"__builtin_", "__atomic_", "__sync_", "__is_", "__has_", "atomic_", "ckd_", "stdc_"})
         if (name.starts_with(p)) return true;
+    if (strict_safe && name.starts_with("__c11_atomic_")) return true;
     return std::binary_search(std::begin(exact), std::end(exact), name);
 }
 
@@ -4138,6 +4140,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         if (Expr* e = c_stdbit(name, loc)) return e;
     if ((!cxx()
          && (name.starts_with("atomic_") || name.starts_with("__atomic_") || name.starts_with("__sync_")
+             || (strict_safe && name.starts_with("__c11_atomic_"))
              || name == "kill_dependency"))
         || name == "ATOMIC_VAR_INIT")
         if (Expr* e = c_atomic(name, loc)) return e;

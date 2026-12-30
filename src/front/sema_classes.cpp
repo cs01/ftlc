@@ -794,6 +794,7 @@ void Parser::push_bit_field(StructDef* sd, Field& fl, bool is_const, bool is_vol
     fl.is_mutable = is_mutable;
     sd->const_fields |= fl.is_const;
     sd->fields.push_back(fl);
+    if (strict_.on) [[unlikely]] strict_field(sd, fl.name, fl.ty);
     mark_member_name(fl.name);
 }
 
@@ -3613,6 +3614,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (fn_ && has_vla(ft)) [[unlikely]]
                 error(dloc, "FTLC does not support a variable-length array in a struct");
             sd->fields.push_back({fname, ft, off, dflt});
+            if (strict_.on) [[unlikely]] strict_field(sd, fname, ft);
             if (fal < max(ft->align, ds.align)) sd->fields.back().packed_align = u16(fal);
             mark_member_name(fname);
             if (w_ufield_ && decl_from >= user_start_ && !in_runtime()) [[unlikely]]

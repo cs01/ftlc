@@ -475,6 +475,8 @@ Type* Parser::declarator(DeclSpec& ds, u32* name, Vec<Var*>* params, bool direct
     spec_const_kw_ = ds.const_kw;
     spec_cv_ = ds.cv;
     last_contracts_ = 0;
+    const usize decl_at = pos_;
+    const bool is_param = param_declarator_;
     Type* t = declarator(ds.ty, name, params, direct_init);
     if (contract_words_) [[unlikely]]
         declarator_contracts(t, name, ds.is_typedef);
@@ -505,6 +507,8 @@ Type* Parser::declarator(DeclSpec& ds, u32* name, Vec<Var*>* params, bool direct
             t = aligned_type(t, u32(al));
         }
     }
+    // A parameter is read as part of the declarator it is in.
+    if (strict_.on && name && !is_param && !in_runtime()) [[unlikely]] strict_declarator(ds, decl_at, t, *name, params);
     return t;
 }
 

@@ -961,7 +961,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                 }
                 if (e && e->kind == EntryKind::Type) {
                     base = static_cast<Type*>(e->p);
-                    if (!cxx() && e->value == Entry::c_const_typedef) ds.is_const = ds.const_kw = true;
+                    if (!cxx() && (e->value & Entry::c_const_typedef)) ds.is_const = ds.const_kw = true;
                     next();
                     if (TemplateDef* it = base->is_struct() ? base->sd->tmpl ? base->sd->tmpl : base->sd->spec_of
                                           : ctor_guide_ && base->kind == TypeKind::Dep && base->tmpl ? base->tmpl
@@ -1463,6 +1463,7 @@ Type* Parser::struct_spec() {
     bool is_union = is_ident(S_union);
     u32 pragma_pack = peek().suffix;
     SrcLoc loc = next().loc();
+    const usize strict_from = pos_;
     bool packed = false;
     while (!cxx() && is_ident(S___ftl_packed)) next(), packed = true;
     if (cxx() && ((is(Tok::Ident) && peek(1).kind == Tok::ColonColon && peek(2).kind == Tok::Ident)
@@ -1655,6 +1656,7 @@ Type* Parser::struct_spec() {
                 nested_pending_[st] = {o, def};
                 break;
             }
+    if (strict_.on && !in_runtime() && (is(Tok::LBrace) || is(Tok::Semi))) [[unlikely]] strict_struct_notes(st, strict_from, pos_);
     if (is(Tok::LBrace) || (cxx() && is(Tok::Colon) && peek(1).kind != Tok::Colon)) {
         if (cxx() && !anon && st->sd->outer && st->sd->outer->is_struct() && st->sd->outer->sd->nested_named(name) != st)
             st->sd->outer->sd->add_nested(name, st);
@@ -1678,6 +1680,8 @@ Type* Parser::struct_spec() {
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
         packed_body_ = packed ? packed_attr : pragma_pack;
         if (cxx() && is(Tok::Colon) && !anon && !packed && defer_nested_class(st)) return st;
+        const bool strict_body = strict_.on && !in_runtime();
+        if (strict_body) [[unlikely]] strict_.frames.emplace_back();
         class_body(st, name);
         for (;;) {
             while (is_ident(S___ftl_packed)) next();
@@ -1692,6 +1696,11 @@ Type* Parser::struct_spec() {
                 st->align = u32(a);
                 st->size = (st->size + st->align - 1) / st->align * st->align;
             }
+        }
+        if (strict_body) [[unlikely]] {
+            strict_struct_end(st, anon);
+            strict_struct_notes(st, pos_, pos_);
+            strict_show_struct(st);
         }
         if (!in_runtime() && type_word_after_body()) {
             String what = anon ? String("the class") : "'" + Types::display(st) + "'";
@@ -2475,6 +2484,11 @@ bool Parser::knr_definition(usize open) {
     };
     Vec<Vec<Token>> decls(names.size());
     usize p = i + 1;
+    if (strict_.on) [[unlikely]] {
+        usize brace = p;
+        while (t[brace].kind != Tok::LBrace && t[brace].kind != Tok::Eof) ++brace;
+        if (t[p].kind != Tok::LBrace) strict_knr(open, brace);
+    }
     auto ends = [](Tok x) { return x == Tok::Eof || x == Tok::LBrace || x == Tok::RBrace; };
     while (t[p].kind != Tok::LBrace) {
         usize s = p;
@@ -2575,6 +2589,7 @@ Type* Parser::type_name() {
     }
     if (cxx() && ds.align && ds.align != t->align && t->kind != TypeKind::Void && t->kind != TypeKind::Func)
         t = aligned_type(t, ds.align);
+    if (strict_.on && !in_runtime()) [[unlikely]] strict_type_name(ds.from, decl_at, t);
     type_name_const_ = !cxx() && toks_[decl_at].kind == Tok::Star ? c_declares_const(decl_at, false) : ds.is_const && t->elem() == ds.ty;
     return cxx() && top_cv_ ? Types::qual(t, top_cv_) : t;
 }
@@ -6681,6 +6696,7 @@ void Parser::top_level() {
                 Override alias(decl_alias_, a.fn & FnAttr::Weak ? 0 : a.alias);
                 f = declare_func(decl_name, ty, dloc, params);
             }
+            if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, f, nullptr, &params);
             if (last_contracts_) [[unlikely]]
                 declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
             decl_internal_ = decl_inline_ = false;
@@ -6817,6 +6833,8 @@ void Parser::top_level() {
                                          : ds.is_const && !((spec_cv_ | ty->cv) & Type::cv_volatile))
                         && !declared_extern()));
             global_var(name, ty, ds, dloc);
+            if (strict_.pending) [[unlikely]]
+                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g);
             decl_internal_ = false;
             if (const Entry* e = lookup(name); gcv && cxx() && e && e->kind == EntryKind::Var)
                 static_cast<Var*>(e->p)->cv = gcv;
@@ -6966,7 +6984,8 @@ void Parser::skip_class_body() {
 bool Parser::class_redefined(Type* st, SrcLoc loc) {
     StructDef* sd = st->sd;
     if (sd->def_pos == pos_) return false;
-    if ((sd->def_unit == tu_count_ && (cxx() || c_before_c23)) || tu_first_difference(sd->def_pos, pos_) != SIZE_MAX) {
+    if ((sd->def_unit == tu_count_ && (cxx() || c_before_c23)) || tu_first_difference(sd->def_pos, pos_) != SIZE_MAX
+        || (strict_.on && !strict_same_body(sd->def_pos, pos_))) {
         usize at = sd->def_pos;
         for (usize k = at; k-- > 0 && k + 16 > sd->def_pos;)
             if (toks_[k].kind == Tok::Ident && toks_[k].sym == sd->name) {
@@ -7170,7 +7189,7 @@ Stmt* Parser::function_block(u32 fn_depth) {
                 error(at, "label '{}' used but not defined", n);
             }
         if (diag_error_events() != diag_errs) fn_->body_errors = true;
-        if (strict_safe) strict_check_function(fn_, b);
+        if (strict_safe) strict_index_unsafe(fn_, b), strict_check_function(fn_, b);
         finish_function_warnings(fn_, b, diag_body_start, diag_errs);
     }
     bool nrvo = nrvo_var_ && nrvo_ok_;

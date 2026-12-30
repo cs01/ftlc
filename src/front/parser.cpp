@@ -28,6 +28,8 @@ Program Parser::run() {
         if (recoverable()) guarded_top_level();
         else top_level();
     }
+    // An annotation after the last declaration belongs to no declaration's tokens.
+    for (LexResult::StrictRec& r : lx_.strict_recs) strict_unattached(r);
     lib_prefix_ = false;
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
@@ -260,6 +262,7 @@ Program Parser::run() {
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
     prog_.first_fn_id = first_func_id;
     prog_.fn_by_id = func_by_id_;
+    if (strict_dump) strict_print();
     return std::move(prog_);
 }
 
@@ -321,10 +324,14 @@ static bool rewrite_vector_typedef(
 }
 
 static thread_local Vec<LexResult::AttrRec>* strip_recs = nullptr;
+static thread_local Vec<LexResult::StrictRec>* strip_strict = nullptr;
 static void insert_tokens(Vec<Token>& t, usize k, usize& w, const Vec<Token>& ins) {
     usize n = ins.size();
     if (strip_recs)
         for (usize r = strip_recs->size(); r-- > 0 && (*strip_recs)[r].at >= k;) (*strip_recs)[r].at += u32(n);
+    // Tokens inserted where a declaration starts go after an annotation already there.
+    if (strip_strict)
+        for (usize r = strip_strict->size(); r-- > 0 && (*strip_strict)[r].at > k;) (*strip_strict)[r].at += u32(n);
     for (usize j = w; j-- > k;) t[j + n] = t[j];
     for (usize j = 0; j < n; ++j) t[k + j] = ins[j];
     w += n;
@@ -632,7 +639,7 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
 
 static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<Token>& t = lx.tokens;
-    strip_recs = &lx.attrs;
+    strip_recs = &lx.attrs, strip_strict = &lx.strict_recs;
     u32 sym_ai = interner().intern("always_inline"), sym_ai2 = interner().intern("__always_inline__");
     u32 sym_nua = interner().intern("no_unique_address"), sym_nua_mark = interner().intern("__ftl_no_unique_address");
     u32 sym_asm = interner().intern("asm"), sym_asm2 = interner().intern("__asm__"),
@@ -919,7 +926,14 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         kept.clear();
         return more;
     };
-    bool marked = lx.marks.covers(from, t.size());
+    if (strict_safe)
+        for (usize i = from; i < t.size(); ++i)
+            if (t[i].kind == Tok::Ident && ann_token(t[i].sym) != Ann::Count) {
+                if (t[i].sym >= special.size()) special.resize(t[i].sym + 1, 0);
+                special[t[i].sym] = 1;
+            }
+    // The lexer's marks do not list the annotation tokens.
+    bool marked = !strict_safe && lx.marks.covers(from, t.size());
     const usize marks_from = lx.marks.begin, unit_size = t.size() - from;
     const u32 *mark = lx.marks.at.data(), *mark_end = mark + lx.marks.at.size();
     for (usize i = from; i < t.size();) {
@@ -971,6 +985,21 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             if (body && packed_mark.sym) t[w++] = packed_mark;
             align_mark.clear();
             packed_mark.sym = 0;
+            continue;
+        }
+        if (Ann a = strict_safe && t[i].kind == Tok::Ident ? ann_token(t[i].sym) : Ann::Count; a != Ann::Count) {
+            LexResult::StrictRec rec;
+            rec.at = u32(w), rec.kind = u8(a), rec.loc = t[i].loc();
+            if (ann_info(a).args != AnnArgs::None) {
+                if (i + 1 >= t.size() || t[i + 1].kind != Tok::LParen)
+                    fatal(t[i].loc(), "expected '(' after '{}'", ann_info(a).text);
+                ++i;
+                rec.args = paren_arg(i);
+                if (i >= t.size() || t[i].kind != Tok::RParen)
+                    fatal(rec.loc, "expected ')' to close '{}('", ann_info(a).text);
+            }
+            lx.strict_recs.push_back(std::move(rec));
+            ++i;
             continue;
         }
         if (t[i].kind == Tok::Ident
