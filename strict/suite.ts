@@ -144,7 +144,7 @@ units.forEach((u, i) => {
   const S = `/t/${u.test.split("/").slice(0, -1).join("/")}`, T = `/tmp/s/${i}`;
   if (u.part) script.push(`split /t/${u.test} ${T}`);
   const src = u.part ? `${T}/${u.part}` : `/t/${u.test}`;
-  const bounds = u.proven ? "" : u.unbounded ? "--strict-bounds=off" : "--strict-bounds=runtime";
+  const bounds = u.proven ? "--strict-bounds=proven" : u.unbounded ? "--strict-bounds=off" : "--strict-bounds=runtime";
   script.push(`one ${i} ${src} ${bounds} ${u.own ? "" : "--strict-own=off"} -I ${S} -I ${S}/Inputs ${u.flags.replaceAll("@T@", T).replaceAll("@S@", S)} &`);
   if (i % 8 == 7) script.push("wait");
 });

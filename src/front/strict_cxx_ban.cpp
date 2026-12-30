@@ -259,7 +259,11 @@ struct CxxTokens {
             if (!cls.empty() && d.what == 'v') cxx_unit.classes[cls].field_lifetime[t[d.at].sym] = word(r.args[2]);
             return;
         }
-        if (d.what != 'f' || code || !marks) return;
+        if (a == Ann::BoundsProven && (d.what != 'f' || code)) return error(r.loc, "'__bounds_proven' goes before a function's return type");
+        if (d.what != 'f' || code) return;
+        if (a == Ann::BoundsProven) fn(d.at).proven = true;
+        if (a == Ann::BoundsUnproven || a == Ann::NoBoundsChecks) fn(d.at).unproven = true;
+        if (!marks) return;
         CxxFnFacts& f = fn(d.at);
         if (a == Ann::Unsafe) f.unsafe = true;
         if (n == "unsafe_buffer_usage") f.buffer = true;

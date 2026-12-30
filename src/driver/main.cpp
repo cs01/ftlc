@@ -954,6 +954,7 @@ Options parse_args(int argc, char** argv) {
             if (mode != "proven" && mode != "runtime" && mode != "off") option_error("'%s': expected 'proven', 'runtime' or 'off'", a.c_str());
             o.strict_bounds_off = mode == "off";
             o.strict_bounds_runtime = mode == "runtime";
+            Ftl::strict_bounds_proven = mode == "proven";
         }
         else if (a.starts_with("-j") && (a.size() > 2 || i + 1 < argc)) {
             const char* n = a.size() > 2 ? a.c_str() + 2 : argv[++i];

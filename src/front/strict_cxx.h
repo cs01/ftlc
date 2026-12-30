@@ -16,6 +16,7 @@
     void strict_cxx_globals();
     void strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<Expr*>& args, SrcLoc loc);
     void strict_cxx_list(const Type* element, const Expr* list, SrcLoc loc);
+    void strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc);
     void strict_cxx_format(const Vec<Expr*>& args, usize fmt, SrcLoc loc);
     void strict_cxx_moved(const Expr* v);
     void strict_cxx_address(const Expr* e, usize amp);

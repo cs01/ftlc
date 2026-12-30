@@ -90,6 +90,14 @@ void Parser::strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<E
     }
 }
 
+// std::swap and std::invoke, which become what they do before any call is seen.
+void Parser::strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc) {
+    if (!strict_refuses(loc) || in_pattern_ || unevaluated()) return;
+    if (!swap) return error(loc, "'std::invoke' is not on the list of library functions known to be safe: call the function itself");
+    CxxTypes types{*this, {}, {}};
+    if (types.repointed(args[0]->ty)) error(loc, CxxTypes::repoints);
+}
+
 void Parser::strict_cxx_list(const Type* element, const Expr* list, SrcLoc loc) {
     if (list->args().empty() || !strict_refuses(loc) || in_pattern_ || unevaluated()) return;
     CxxTypes types{*this, {}, {}};
@@ -257,6 +265,9 @@ struct CxxRules {
         }
         if (c.std && (c.member == "bind" || c.member == "bind_front" || c.member == "bind_back"))
             return report(e->loc, "nothing follows what std::" + c.member + " copies into its result: use a lambda");
+        if (c.std && cxx_one_of(c.member, {"swap", "__ranges_swap", "exchange"}))
+            for (usize i = f->hidden; i < min(usize(f->hidden) + (c.member == "exchange" ? 1 : 2), f->ty->params.size()); ++i)
+                if ((!c.method || (obj && obj->name == "std::pair")) && f->ty->params[i]->kind == TypeKind::Ref && ty.repointed(f->ty->params[i]->base)) return report(e->loc, CxxTypes::repoints);
         if (c.std && !c.method && !f->cls && c.cls == "std" && !c.member.starts_with("operator") && !cxx_reserved(c.member) && !cxx_lib_function_listed(c.member)
             && !cxx_one_of(c.member, {"move", "forward", "bit_cast"}))
             return report(e->loc, "'std::" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
@@ -341,10 +352,13 @@ struct CxxRules {
         return c.std && c.method && cxx_one_of(c.member, {"begin", "cbegin", "end", "cend"});
     }
     // The smart pointer that an object of this class has empty when no constructor written for it runs.
-    const Field* left_empty(const Type* t, int depth = 0) {
+    Vec<const StructDef*> filling;
+    const Field* left_empty(const Type* t) {
         t = CxxTypes::pointee(t);
         const CxxClass* k = ty.cls(t);
-        if (!k || k->std || k->closure || depth > 6 || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return nullptr;
+        if (!k || k->std || k->closure || std::ranges::contains(filling, t->sd) || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return nullptr;
+        filling.push_back(t->sd);
+        struct Done { Vec<const StructDef*>& in; ~Done() { in.pop_back(); } } done{filling};
         for (const Field& x : t->sd->fields) {
             if (k->facts && k->facts->nullable_fields.contains(x.name)) continue;
             const CxxClass* q = ty.cls(x.ty);
@@ -354,7 +368,7 @@ struct CxxRules {
             const bool given = x.init ? !strip(x.init)->ty->nullp : at && p.toks_[at].kind != Tok::KwNullptr && p.toks_[at].kind != Tok::RBrace;
             if (smart && !given) return &x;
             if (!smart && !given)
-                if (const Field* in = left_empty(x.ty, depth + 1)) return in;
+                if (const Field* in = left_empty(x.ty)) return in;
         }
         return nullptr;
     }

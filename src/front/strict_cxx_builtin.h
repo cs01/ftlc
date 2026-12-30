@@ -217,6 +217,7 @@
         bool any = false;
         const Var* v = iterator_in(e->a, &any);
         if (v) st.in_range.erase(v);
+        if (const Expr* x = strip(e->a); x->kind == ExprKind::Var) st.sizes.drop({var_of(x), {}});
         if (!any && e->a->ty->is_ptr() && !(strip(e->a)->kind == ExprKind::Var && strip(e->a)->var->is_temp))
             report(e->loc, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
         return r;
@@ -308,7 +309,8 @@
         return !l.empty() && std::ranges::all_of(l, [&](const CxxHeld& h) { return st.some.contains(h.loan.place); });
     }
     void needs_element(const CxxLoans& l, SrcLoc at) {
-        if (!holds_element(l)) report(at, "nothing checks that there is an element to remove: test empty() just before");
+        CxxPlace of;
+        if (!holds_element(l) || (proving && !(container_at(l, &of) && st.sizes.asked.contains(of)))) report(at, "nothing checks that there is an element to remove: test empty() just before");
     }
     // After push_back() there is one.
     void library_added(const Expr* e) {

@@ -3236,12 +3236,14 @@ Expr* Parser::finish_hooked_call(u32 sym, Vec<Expr*>& a, bool qualified, bool ad
                 && !t->is_class();
         if (own_beats_hook(sym, a, lib)) return nullptr;
     }
+    if (strict_cxx && swap && !a.empty()) [[unlikely]] strict_cxx_hooked(true, a, loc);
     if (swap) return swap_expand(a, false, qualified, loc);
     if (invoke && !a.empty() && in_runtime()) return invoke_expand(a, loc);
     if (!(adl && adl_adds_own(sym, a))) {
         if (sort && a.size() >= 2 && a.size() <= (is_hook(sym, HookId::lib_reverse) ? 2u : 3u)
             && same_type(Types::unqual(rvalue(a[0])->ty), Types::unqual(rvalue(a[1])->ty)))
             return algorithm_call(interner().name(sym), a, loc);
+        if (strict_cxx && invoke) [[unlikely]] strict_cxx_hooked(false, a, loc);
         if (invoke && !a.empty()) return invoke_expand(a, loc);
         if (Expr* x = to_str && a.size() == 1 ? rvalue(a[0]) : nullptr;
             x && (x->ty->is_arith() || x->ty->is_enum || is_sf(x->ty)) && !scoped_enum(Types::unqual(x->ty))

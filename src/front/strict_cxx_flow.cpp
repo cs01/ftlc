@@ -162,7 +162,7 @@ struct CxxTypes {
         if (holds_pmr(t)) return false;
         t = pointee(t);
         const CxxClass* k = cls(t);
-        if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 6 || (k->lib && k->lib->kind == 'n') || cxx_one_of(k->name, {"std::function", "std::hash", "std::less", "std::greater", "std::equal_to", "std::initializer_list"})) return true;
+        if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 64 || (k->lib && k->lib->kind == 'n') || cxx_one_of(k->name, {"std::function", "std::hash", "std::less", "std::greater", "std::equal_to", "std::initializer_list"})) return true;
         if (t->sd->fields.empty() && t->sd->bases.empty()) return true;
         // An object that holds a borrow, on the heap: the rules for its class apply.
         if (const CxxClass* q = cls(element_of(t)); (k->name == "std::unique_ptr" || k->name == "std::shared_ptr") && q && !q->std) return true;
@@ -215,19 +215,38 @@ struct CxxTypes {
         const CxxClass* c = cls(t);
         return c && c->writes;
     }
+    // A view or pointer itself, which a library function given it to change could make point at something shorter-lived.
+    bool repointed(const Type* t) {
+        t = bare(t);
+        if (t->kind == TypeKind::Ref) t = bare(t->base);
+        if (t->kind == TypeKind::Ptr) return CxxTypes::bare(t->base)->kind != TypeKind::Func;
+        const CxxClass* k = cls(t);
+        return k && k->borrows && !k->closure && (!k->std || k->view || cxx_one_of(k->name, {"std::pair", "std::tuple", "std::reference_wrapper", "std::variant"}));
+    }
+    static constexpr const char* repoints = "this could make a view point at something shorter-lived where nothing follows it: assign the views one at a time, with a third variable";
+    Vec<const StructDef*> asked; // classes being looked into, for a class that holds its own type
+    template <class F> bool look_into(const Type* t, bool again, F&& f) {
+        if (std::ranges::contains(asked, t->sd)) return again;
+        asked.push_back(t->sd);
+        const bool r = f();
+        asked.pop_back();
+        return r;
+    }
     // Whether another thread may take over a value of this type.
-    bool sendable(const Type* t, int depth = 0) {
+    bool sendable(const Type* t) {
         t = pointee(t);
         const CxxClass* k = cls(t);
-        if (!k || depth > 6) return true;
+        return !k || look_into(t, true, [&] { return parts_sendable(t, k); });
+    }
+    bool parts_sendable(const Type* t, const CxxClass* k) {
         bool ok = true;
         each_bound(t->sd, [&](const Type* a) {
-            if ((k->name == "std::shared_ptr" && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a, depth + 1))) ok = false;
+            if ((k->name == "std::shared_ptr" && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a))) ok = false;
         });
         if (!ok) return false;
         if (!k->std && !k->view && !k->owner && !k->unsafe)
             for (const Field& f : t->sd->fields)
-                if (!sendable(f.ty, depth + 1)) return false;
+                if (!sendable(f.ty)) return false;
         return true;
     }
     bool shareable(const Type* t) {
@@ -250,7 +269,7 @@ struct CxxTypes {
     // Left as it was in memory when nothing gives it a value.
     bool starts_unset(const Type* t, int depth = 0) {
         t = bare(t);
-        if (t->kind == TypeKind::Ref || depth > 8) return false;
+        if (t->kind == TypeKind::Ref || depth > 64) return false;
         if (t->kind == TypeKind::Array) return starts_unset(t->base, depth + 1);
         if (const CxxClass* k = cls(t)) {
             if (k->name == "std::array") return element_of(t) != t && starts_unset(element_of(t), depth + 1);
@@ -259,18 +278,20 @@ struct CxxTypes {
         return t->is_scalar();
     }
     // Whether changing a value of this type can free memory.
-    bool owns(const Type* t, int depth = 0) {
+    bool owns(const Type* t) {
         t = bare(t);
         while (t->kind == TypeKind::Array) t = bare(t->base);
         const CxxClass* k = cls(t);
-        if (!k || k->view || depth > 6) return false;
+        return k && !k->view && look_into(t, false, [&] { return parts_own(t, k); });
+    }
+    bool parts_own(const Type* t, const CxxClass* k) {
         if (k->std && k->owner && k->name != "std::array" && k->name != "std::pair" && k->name != "std::tuple" && k->name != "std::optional") return true;
         if (k->std) {
             bool any = false;
-            each_bound(t->sd, [&](const Type* a) { any |= owns(a, depth + 1); });
+            each_bound(t->sd, [&](const Type* a) { any |= owns(a); });
             return any;
         }
-        return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty, depth + 1); });
+        return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty); });
     }
     // A view through which memory can be freed.
     bool freeing_view(const Type* t) {
@@ -506,6 +527,42 @@ struct CxxUnset {
     SrcLoc at{}; // the branch that leaves it unset
 };
 
+// For __bounds_proven: what tests have shown of how long containers are.
+struct CxxSizes {
+    OrderedMap<CxxPlace, i64> least;  // size() is at least this
+    OrderedMap<CxxPlace, bool> asked; // empty() was false
+    OrderedMap<Pair<Pair<const Var*, i64>, CxxPlace>, bool> below; // the variable plus the number is less than size()
+    OrderedMap<const Var*, i64> under; // the variable is less than this
+    bool operator==(const CxxSizes&) const = default;
+    bool enough(const CxxPlace& x, i64 n) const {
+        auto it = least.find(x);
+        return it != least.end() && it->second >= n;
+    }
+    void at_least(const CxxPlace& x, i64 n) {
+        auto [it, first] = least.try_emplace(x, n);
+        if (!first) it->second = max(it->second, n);
+    }
+    void drop(const CxxPlace& o) {
+        std::erase_if(least, [&](auto& x) { return x.first.within(o); });
+        std::erase_if(asked, [&](auto& x) { return x.first.within(o); });
+        std::erase_if(below, [&](auto& x) { return x.first.second.within(o) || x.first.first.first == o.root; });
+        under.erase(o.root);
+    }
+    void drop_around(const CxxPlace& o) {
+        std::erase_if(least, [&](auto& x) { return o.within(x.first); });
+        std::erase_if(asked, [&](auto& x) { return o.within(x.first); });
+        std::erase_if(below, [&](auto& x) { return o.within(x.first.second); });
+    }
+    void join(const CxxSizes& o) {
+        std::erase_if(asked, [&](auto& x) { return !o.asked.contains(x.first); });
+        std::erase_if(below, [&](auto& x) { return !o.below.contains(x.first); });
+        std::erase_if(least, [&](auto& x) { return !o.least.contains(x.first); });
+        std::erase_if(under, [&](auto& x) { return !o.under.contains(x.first); });
+        for (auto& [x, n] : least) n = min(n, o.least.find(x)->second);
+        for (auto& [x, n] : under) n = max(n, o.under.find(x)->second);
+    }
+};
+
 struct CxxState {
     bool dead = false; // no path gets here
     OrderedMap<const Var*, CxxLoans> held;
@@ -513,6 +570,7 @@ struct CxxState {
     OrderedMap<const Var*, CxxUnset> unset;
     OrderedMap<const Var*, bool> in_range; // iterators of the built-in library compared with their end since they last moved
     OrderedMap<CxxPlace, bool> some; // containers of the built-in library known to hold an element
+    CxxSizes sizes;
     OrderedMap<CxxPlace, u8> fill; // whether a smart pointer or optional holds something (CxxFlow::Full...)
     bool same(const CxxState& o) const {
         auto keys = [](auto& a, auto& b) {
@@ -522,7 +580,7 @@ struct CxxState {
         const auto loans = [](auto& x, auto& y) {
             return x.first == y.first && x.second.size() == y.second.size() && std::ranges::all_of(x.second, [&](const CxxHeld& h) { return std::ranges::contains(y.second, h); });
         };
-        return dead == o.dead && held.size() == o.held.size() && std::equal(held.begin(), held.end(), o.held.begin(), loans) && fill == o.fill && in_range == o.in_range && some == o.some && keys(moved, o.moved) && keys(unset, o.unset);
+        return dead == o.dead && held.size() == o.held.size() && std::equal(held.begin(), held.end(), o.held.begin(), loans) && fill == o.fill && in_range == o.in_range && some == o.some && sizes == o.sizes && keys(moved, o.moved) && keys(unset, o.unset);
     }
     void join(const CxxState& o, SrcLoc branch = {}) {
         if (o.dead) return;
@@ -530,6 +588,7 @@ struct CxxState {
         for (auto& [v, l] : o.held) cxx_add(held[v], l);
         std::erase_if(in_range, [&](auto& x) { return !o.in_range.contains(x.first); });
         std::erase_if(some, [&](auto& x) { return !o.some.contains(x.first); });
+        sizes.join(o.sizes);
         moved.insert(o.moved.begin(), o.moved.end());
         // What only one side knows to be full goes back to what the declaration says.
         for (auto it = fill.begin(); it != fill.end();) {
@@ -610,6 +669,7 @@ struct CxxFlow {
     void change(const CxxPlace& o, SrcLoc at, bool elements = true, const Var* except = nullptr) {
         if (o.path.empty()) st.in_range.erase(o.root);
         std::erase_if(st.some, [&](auto& x) { return x.first.maybe_within(o); });
+        st.sizes.drop(o);
         end([&](const CxxLoan& l) { return (l.place.held_by(o) && (elements || l.iter)) || from_method(l.place, o); }, CxxEnd::Changed, at, except);
     }
     // What a method of an object returned may be in any field, and o is, or is part of, one of them.
@@ -634,6 +694,7 @@ struct CxxFlow {
 
     // The places an lvalue may name.
     Vec<CxxPlace> places(const Expr* e, CxxLoans* through = nullptr, const Var** via = nullptr) {
+        prove(e);
         switch (e->kind) {
             case ExprKind::Var:
                 return {{var_of(e), {}}};
@@ -757,6 +818,7 @@ struct CxxFlow {
     CxxValue value(const Expr* e) {
         CxxValue r;
         if (!e) return r;
+        prove(e);
         if (!cxx_unit.named.empty() && !reported_off) shares(e);
         const bool made = std::exchange(referring, false);
         if (made) reference_made(e);
@@ -837,6 +899,7 @@ struct CxxFlow {
             case ExprKind::Call: {
                 r = call(e);
                 library_added(e);
+                shortened(e);
                 return r;
             }
             case ExprKind::PreInc: case ExprKind::PostInc: return iterator_step(e);
@@ -864,6 +927,7 @@ struct CxxFlow {
     }
     void set(const Var* v, CxxLoans l) {
         st.in_range.erase(v);
+        st.sizes.drop({v, {}});
         // An owner's size changes only through change(), which its initializer has been through.
         if (const CxxClass* k = ty.cls(v->ty); !k || !k->owner) std::erase_if(st.some, [&](auto& x) { return x.first.root == v; });
         st.unset.erase(v);
@@ -873,6 +937,7 @@ struct CxxFlow {
     }
     void store(const Expr* to, const CxxLoans& l, SrcLoc at) {
         to = strip(to);
+        prove(to);
         if (to->kind == ExprKind::Var && !copy_param(to->var)) {
             if (const CxxClass* k = ty.cls(to->ty); k && !k->view && !k->closure && !to->var->is_temp) change({var_of(to), {}}, at);
             return set(var_of(to), l);
@@ -1086,7 +1151,12 @@ struct CxxFlow {
             }
             if (!moves && !(me && c.std))
                 for (const CxxHeld& h : inner[i])
-                    if (h.loan.writes) change(h.loan.place, e->loc, true, a[i].via);
+                    if (h.loan.writes) {
+                        change(h.loan.place, e->loc, true, a[i].via);
+                        // What an object borrows is noted as part of a container, and it may be the container.
+                        std::erase_if(st.some, [&](auto& x) { return h.loan.place.within(x.first); });
+                        st.sizes.drop_around(h.loan.place);
+                    }
         }
         if (c.method && n > self && strip(e->args()[self])->kind == ExprKind::Var && !by_capture(strip(e->args()[self])->var)) pointer_read(strip(e->args()[self]), e->loc);
         checks_after(f, c, obj);
@@ -1818,6 +1888,7 @@ struct CxxFlow {
     }
 
 #include "front/strict_cxx_builtin.h"
+#include "front/strict_cxx_proven.h"
 
     // ---- Statements
 
@@ -1844,6 +1915,7 @@ struct CxxFlow {
         f = st;
         compared_with_end(x, f);
         counted(x, f);
+        sizes_compared(x, f);
         CxxPlace tested;
         bool yes = false;
         pointer_tested(x, f);
@@ -2049,6 +2121,7 @@ struct CxxFlow {
                         }
                         cxx_once(l->second);
                     }
+                made_view(v, s->expr);
                 st.unset.erase(v);
                 full();
                 return;
@@ -2418,6 +2491,7 @@ struct CxxFlow {
         }
         whole = body;
         cxx_gave_up = false;
+        proving = asked_to_prove();
         stmt(body);
         if (cxx_gave_up) error(fn->loc, "this function is too complicated to check what it borrows; split it up");
         reaches_end(closing);
