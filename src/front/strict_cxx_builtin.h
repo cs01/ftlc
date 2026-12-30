@@ -71,7 +71,11 @@
         const Expr* source = cxx_owner_word(from);
         const bool zero = from->kind == ExprKind::Int && !from->ival, pinned = o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && strip(o->a)->var->is_temp;
         CxxLoans in;
-        if (source && from->ival == data_word) in = content(borrow(source, e->loc));
+        if (source && from->ival == data_word) {
+            const CxxLoans whole = borrow(source, e->loc);
+            for (const CxxHeld& h : whole) read(h.loan.place, e->loc);
+            in = content(whole);
+        }
         else if (!source) value(e->b);
         const Var* via = nullptr;
         CxxLoans through;
@@ -463,6 +467,9 @@
                     while (!x.path.empty() && CxxPlace::any_elem(x.path.back())) x.path.pop_back();
                     const Expr* o = strip(e->args()[i]);
                     if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+                    for (usize k = c.method ? n : self; k < n; ++k)
+                        if (k != i && (std::ranges::any_of(inner[k], [&](const CxxHeld& y) { return y.loan.place.held_by(x); }) || std::ranges::any_of(direct[k], [&](const CxxHeld& y) { return !y.loan.place.root->is_temp && overlaps(y.loan.place, x); })))
+                            report(e->loc, "this adds to the container it is reading, which can move what it reads: collect the new elements in another one first");
                     change(x, e->loc, true, o->kind == ExprKind::Var ? var_of(o) : nullptr);
                     // What the algorithm read may be, or may hold, what the new elements borrow.
                     if (!ty.borrows(CxxTypes::element_of(CxxTypes::pointee(x.root->ty)))) continue;
@@ -523,10 +530,17 @@
         const CxxUnit::Named& c = it->second;
         const bool text = CxxTypes::pointee(c.obj->ty)->is_string();
         auto reach = [&](const Expr* x) { return CxxTypes::bare(x->ty)->is_struct() || CxxTypes::bare(x->ty)->is_owning() ? borrow_quiet(x) : value_quiet(x).loans; };
+        if (c.name == "=") {
+            // The parts are written one at a time, and none of them is read.
+            if (const Expr* o = strip(c.obj); e->is_lvalue() && (o->kind == ExprKind::Var || (o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && copy_param(strip(o->a)->var))))
+                for (const CxxHeld& h : borrow_quiet(o)) std::erase_if(st.moved, [&](auto& m) { return m.first.within(h.loan.place); });
+            if (!c.moved) return;
+        }
         const CxxLoans self = reach(c.obj);
-        for (const Expr* x : c.args) {
+        for (usize i = 0; i < c.args.size(); ++i) {
+            const Expr* x = c.args[i];
             const Type* t = CxxTypes::pointee(x->ty);
-            if (t->is_arith() || (!text && !x->xvalue)) continue;
+            if (t->is_arith() || (!text && !x->xvalue && !(c.moved >> min(i, usize(63)) & 1))) continue;
             CxxLoans with = x->is_lvalue() || x->xvalue ? reach(x) : CxxLoans();
             if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
             for (const CxxHeld& a : self)
@@ -555,6 +569,10 @@
             return r;
         }
         if (name == "__ftl_str_resize_zeroed" && args.size() > 1 && strip(args[1])->kind == ExprKind::Sub && size_of(strip(args[1])->a)) needs_element(value_quiet(args[0]).loans, e->loc);
+        // An iterator of a list, map, set or deque says nothing of where its container ends.
+        if (name.starts_with("__ftl_range_assign") && args.size() >= 3)
+            if (const CxxClass* k = ty.cls(CxxTypes::pointee(e->fn->ty->params.back())); k && k->std && std::ranges::any_of(Vec<StringView>{"list", "map", "set", "deque", "tree", "hash", "node"}, [&](StringView w) { return k->name.contains(w); }))
+                report(e->loc, "nothing checks that these two iterators belong to one container: add the elements in a loop");
         if (name.starts_with("__ftl_range_assign") && args.size() >= 3)
             if (const Spot x = spot(args[args.size() - 2]), y = spot(args.back()); (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
                 report(args[args.size() - 2]->loc, "nothing checks that these two iterators are the start and end of one container: pass the whole container");

@@ -451,6 +451,9 @@ struct CxxTokens {
                     for (usize j = i + 2; j < e; ++j) cst |= t[j].kind == Tok::KwConst, ref |= t[j].kind == Tok::Amp;
                     if (ref && !cst) refuse(i + 2, "the exception may still be held elsewhere: catch it by const reference");
                 }
+                if (n == Tok::LParen && is(i, "getenv")) environment(i, refuse);
+                if (n == Tok::ColonColon && kind(i + 2) == Tok::Star) refuse(i, "nothing follows a pointer to a member: call the member by name, or use a lambda");
+                if (is(i, "cin") && p == Tok::ColonColon && i > from + 2 && is(i - 2, "std") && !console(i, n)) refuse(i, "every thread shares this stream's settings unlocked: only read a number with >>, or a line with std::getline");
                 if (cxx_plain_name(String(interner().name(t[i].sym))) == "std" && n == Tok::ColonColon && p != Tok::ColonColon) library_name(i, refuse);
             }
             if (k == Tok::LParen && n == Tok::LBrace && (starts || p == Tok::RParen) && has_statement(i + 1))
@@ -470,10 +473,73 @@ struct CxxTokens {
             if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
                 refuse(i, "a designator into a member that is already set replaces part of it: initialize each member once");
             if (k == Tok::KwGoto) refuse(i, word_banned("goto"));
+            if (k == Tok::KwTemplate) own_fields(i, refuse);
             if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, "an expansion statement is not checked: use a loop or a fold");
         }
     }
 
+    bool console(usize i, Tok n) {
+        const Tok p = t[i - 3].kind;
+        if (n == Tok::Shr) return true;
+        if (n == Tok::Dot) return cxx_one_of(interner().name(t[i + 2].sym), {"eof", "good", "fail", "bad"});
+        return p == Tok::Bang || p == Tok::AmpAmp || p == Tok::PipePipe || p == Tok::RParen || (p == Tok::LParen && (t[i - 4].kind == Tok::KwIf || t[i - 4].kind == Tok::KwWhile || is(i - 4, "getline")));
+    }
+    // 'T t;' in a class template that nothing may ever name with a type.
+    template <class R>
+    void own_fields(usize i, R refuse) {
+        if (kind(i + 1) != Tok::Lt) return;
+        UnorderedSet<u32> types;
+        usize k = i + 2;
+        for (int depth = 1; depth && k < t.size(); ++k) {
+            if (t[k].kind == Tok::Lt) ++depth;
+            else if (t[k].kind == Tok::Gt) --depth;
+            else if (t[k].kind == Tok::Shr) depth = max(depth - 2, 0);
+            else if (depth == 1 && t[k].kind == Tok::Ident && (t[k - 1].kind == Tok::KwClass || is(k - 1, "typename"))) types.insert(t[k].sym);
+        }
+        if (kind(k) != Tok::KwStruct && kind(k) != Tok::KwClass) return;
+        while (kind(k) != Tok::LBrace && kind(k) != Tok::Semi && kind(k) != Tok::Eof) ++k;
+        if (kind(k) != Tok::LBrace) return;
+        const usize end = close(k);
+        // How many constructors there are, and how many of them give the field a value.
+        const u32 own = [&] { usize b = k; while (b > i && t[b].kind != Tok::KwStruct && t[b].kind != Tok::KwClass) --b; while (b < k && t[b].kind != Tok::Ident) ++b; return t[b].sym; }();
+        const auto count = [&](u32 name, auto... before) {
+            int c = 0;
+            for (usize j = k + 1; j < end; ++j) c += t[j].kind == Tok::Ident && t[j].sym == name && (kind(j + 1) == Tok::LParen || kind(j + 1) == Tok::LBrace) && ((t[j - 1].kind == before) || ...);
+            return c;
+        };
+        const int constructors = count(own, Tok::LBrace, Tok::Semi, Tok::RBrace, Tok::Colon, Tok::Ident);
+        const auto given = [&, at = k](u32 name) { return constructors && count(name, Tok::Colon, Tok::Comma) >= constructors && at; };
+        for (++k; k < end; ++k) {
+            if (t[k].kind == Tok::LBrace || t[k].kind == Tok::LParen) k = close(k);
+            else if (t[k].kind == Tok::Ident && types.contains(t[k].sym) && kind(k + 1) == Tok::Ident && (kind(k + 2) == Tok::Semi || kind(k + 2) == Tok::Comma)
+                     && (t[k - 1].kind == Tok::Semi || t[k - 1].kind == Tok::LBrace || t[k - 1].kind == Tok::RBrace || t[k - 1].kind == Tok::Colon))
+                if (!given(t[k + 1].sym)) refuse(k + 1, "this field has no value until something sets it when T is a number: give it one, as in 'T t{};'");
+        }
+    }
+    // The text can go when anything calls setenv, and there may be none: 'if (const char *h = std::getenv("HOME"))' alone keeps it to where it is known to be there.
+    template <class R>
+    void environment(usize i, R refuse) {
+        usize b = i, e = close(i + 1);
+        if (b >= from + 1 && t[b - 1].kind == Tok::ColonColon) --b, b -= b > from && is(b - 1, "std");
+        bool ok = b >= from + 6 && t[b - 1].kind == Tok::Assign && t[b - 2].kind == Tok::Ident && t[b - 3].kind == Tok::Star && kind(e + 1) == Tok::RParen;
+        const u32 var = ok ? t[b - 2].sym : 0;
+        usize o = b - 4;
+        while (ok && o > from && (t[o].kind == Tok::KwConst || t[o].kind == Tok::KwChar || t[o].kind == Tok::KwAuto)) --o;
+        ok = ok && t[o].kind == Tok::LParen && t[o - 1].kind == Tok::KwIf;
+        // Not in the other branch.
+        if (ok) {
+            usize then = e + 2;
+            if (kind(then) == Tok::LBrace) then = close(then);
+            else while (kind(then) != Tok::Semi && kind(then) != Tok::Eof) ++then;
+            if (kind(then + 1) == Tok::KwElse) {
+                usize last = then + 2;
+                if (kind(last) == Tok::LBrace) last = close(last);
+                else while (kind(last) != Tok::Semi && kind(last) != Tok::Eof) ++last;
+                for (usize k = then + 2; k < last; ++k) ok &= !(t[k].kind == Tok::Ident && t[k].sym == var);
+            }
+        }
+        if (!ok) refuse(i, "the variable may not be there, and a later setenv can free its text: name it in a condition, 'if (const char *v = std::getenv(...))', and use it only there");
+    }
     // std::ranges::f(...) is an object whose operator() runs, so the call itself names nothing.
     template <class R>
     void library_name(usize i, R refuse) {

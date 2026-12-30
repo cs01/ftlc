@@ -68,13 +68,32 @@ void Parser::strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc)
 // A member of a built-in std::string or std::vector, before it becomes what the runtime does for it.
 void Parser::strict_cxx_owner_call(const Expr* obj, StringView name, const Vec<Expr*>& args, SrcLoc loc) {
     if (!strict_refuses(loc) || in_pattern_ || unevaluated()) return;
+    if (name == "=") {
+        cxx_unit.named.try_emplace(CxxUnit::key(obj->loc), CxxUnit::Named{name, obj, {args.begin(), args.end()}, u64{args[0]->xvalue}});
+        return;
+    }
     const bool text = CxxTypes::pointee(obj->ty)->is_string();
     if (name == "data") return error(loc, "nothing bounds a pointer from data(): {}", text ? "use c_str() for C, or a std::string_view" : "use the container, a std::span of it, or an index");
+    if (!text && CxxTypes::bare(CxxTypes::pointee(obj->ty)->base)->kind == TypeKind::Bool && cxx_one_of(name, {"at", "front", "back"}))
+        return error(loc, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
+    if (!text && name == "emplace_back" && !CxxTypes::pointee(obj->ty)->base->is_string())
+        for (const Expr* a : args)
+            if (const Type* t = CxxTypes::pointee(a->ty); (t->kind == TypeKind::Array || a->ty->kind == TypeKind::Ptr) && !a->ty->nullp)
+                return error(a->loc, "a pointer is handed to a constructor nothing here sees, which may keep it: build the value first");
     if (name == "insert" && !text && args.size() == 3 && CxxTypes::pointee(args[1]->ty)->is_integer())
         return error(loc, "a large count overflows the size of the container: insert the elements one at a time, or resize() first");
     // What an argument shares with the object is seen when the body is followed.
-    if (!args.empty() && (text ? cxx_one_of(name, {"append", "assign", "replace", "insert"}) : cxx_one_of(name, {"push_back", "insert", "emplace_back", "emplace"})))
-        cxx_unit.named.insert_or_assign(CxxUnit::key(loc), CxxUnit::Named{name, obj, {args.begin(), args.end()}});
+    if (!args.empty() && (text ? cxx_one_of(name, {"append", "assign", "replace", "insert"}) : cxx_one_of(name, {"push_back", "insert", "emplace_back", "emplace"}))) {
+        u64 moved = 0;
+        for (usize i = 0; i < min(args.size(), usize(64)); ++i) moved |= u64{args[i]->xvalue} << i;
+        for (SrcLoc at : {loc, obj->loc}) cxx_unit.named.try_emplace(CxxUnit::key(at), CxxUnit::Named{name, obj, {args.begin(), args.end()}, moved});
+    }
+}
+
+void Parser::strict_cxx_list(const Type* element, const Expr* list, SrcLoc loc) {
+    if (list->args().empty() || !strict_refuses(loc) || in_pattern_ || unevaluated()) return;
+    CxxTypes types{*this, {}, {}};
+    if (types.borrows(element)) error(loc, "nothing follows what the views in a braced list point to: add them one at a time");
 }
 
 void Parser::strict_cxx_format(const Vec<Expr*>& args, usize fmt, SrcLoc loc) {
@@ -263,6 +282,16 @@ struct CxxRules {
                 if (ty.freeing_view(f->ty->params[i]) && ty.freeing_view(e->args()[i]->ty) && (c.ctor || cxx_one_of(c.member, {"assign", "resize", "fill", "insert"})) && !(c.member == "insert" && n == first + 2))
                     return report(e->loc, "each element gets a copy of one view, and changing memory through one can free what the others point to: add the views one at a time");
         if (!c.std && !c.system && c.sret && ty.freeing_views(f->ty->params[0])) cxx_unit.unseen.push_back({e->loc, f});
+        if (obj && obj->name == "std::unique_ptr" && (c.ctor || c.op_assign) && n > first)
+            if (const Type* from = CxxTypes::pointee(f->ty->params[first]); ty.cls(from) && ty.cls(from)->name == "std::unique_ptr" && from->sd != CxxTypes::bare(f->cls)->sd)
+                if (const Type* base = CxxTypes::bare(CxxTypes::element_of(f, c)); base->is_struct() && !virtual_destructor(base->sd)) return report(e->loc, "deleting through this base class would skip the rest of the object: make the base's destructor virtual");
+        if (obj && c.ctor && (obj->name == "std::jthread" || obj->name == "std::thread"))
+            for (usize i = first; i < n; ++i)
+                if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); (ty.borrows(pt) && !literal(e->args()[i])) || !ty.sendable(pt) || (pt->kind == TypeKind::Ptr && !literal(e->args()[i])))
+                    return report(e->args()[i]->loc, "the thread may outlive what this points to, or share it without a lock: give the thread its own value, or a std::shared_ptr<const T>");
+        if (c.member == "operator>>" && n > first && !CxxTypes::pointee(f->ty->params[n - 1])->is_arith())
+            for (const Expr* o = e->args()[self]; o; o = o->kind == ExprKind::Call && !o->args().empty() ? o->args()[0] : o->a)
+                if (o->kind == ExprKind::Var && o->var->global && ty.built_in_var(o->var)) return report(e->loc, "every thread shares the settings that say how much this reads: use std::getline");
         callables(e, f, c, obj, self, first, n);
         if (c.std) iterators(e, f, c, first, n);
         if (c.cls.ends_with("coroutine_handle") || (obj && obj->name.ends_with("coroutine_handle"))) return report(e->loc, "nothing follows what a coroutine handle refers to: await the task, or use a generator");
@@ -383,6 +412,22 @@ struct CxxRules {
         if (t->kind == TypeKind::Ref || (t->kind == TypeKind::Ptr && a->kind == ExprKind::Var)) t = CxxTypes::bare(t->base);
         return t->kind == TypeKind::Array ? t->count : -1;
     }
+    static bool virtual_destructor(const StructDef* sd, int depth = 0) {
+        return (sd->dtor && sd->dtor->is_virtual) || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && virtual_destructor(b.ty->sd, depth + 1); }));
+    }
+    // Whether a call hands its arguments on to a constructor inside the library.
+    bool builds(const Func* f, const CxxCallee& c, const CxxClass* obj, usize first, usize n) {
+        const auto text = [&](const Type* t) { return t && (CxxTypes::bare(t)->is_string() || (ty.cls(t) && ty.cls(t)->name.ends_with("basic_string"))); };
+        if (!c.method) return cxx_one_of(c.member, {"make_unique", "make_shared", "allocate_shared", "make_optional", "make_tuple", "make_pair"});
+        if (!obj || !f->cls) return false;
+        if (cxx_one_of(c.member, {"emplace_back", "emplace_front"})) return !(n == first + 1 && text(CxxTypes::element_of(f, c)));
+        Vec<const Type*> of;
+        CxxTypes::each_bound(c.on ? c.on : CxxTypes::bare(f->cls)->sd, [&](const Type* t) { of.push_back(t); });
+        if (c.member == "try_emplace") return !(n <= first + 2 && of.size() > 1 && text(of[1]));
+        if (cxx_one_of(c.member, {"emplace", "emplace_hint", "insert_or_assign"})) return true;
+        if (!c.ctor && !c.op_assign) return false;
+        return cxx_one_of(obj->name, {"std::tuple", "std::variant", "std::expected", "std::unexpected", "std::any"}) || (cxx_one_of(obj->name, {"std::pair", "std::optional"}) && obj->borrows);
+    }
     // Pointers handed to the built-in library, whose own headers would say they are not checked.
     bool raw_text(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, usize first, usize n) {
         const bool text = obj && (obj->name == "std::basic_string" || obj->name == "std::basic_string_view");
@@ -390,6 +435,8 @@ struct CxxRules {
             const Type* pt = CxxTypes::bare(f->ty->params[i]);
             if (pt->kind == TypeKind::Ref) pt = CxxTypes::bare(pt->base);
             if (pt->nullp || (pt->kind != TypeKind::Ptr && pt->kind != TypeKind::Array) || (pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)) continue;
+            // An arena, which the object is meant to keep.
+            if (const CxxClass* k = pt->kind == TypeKind::Ptr ? ty.cls(pt->base) : nullptr; k && k->std && k->name.ends_with("_resource")) continue;
             const Expr* a = strip(e->args()[i]);
             if (a->kind == ExprKind::AddrOf) a = strip(a->a);
             // find("x", from) has a count only as its third argument.
@@ -401,7 +448,7 @@ struct CxxRules {
             if (text && (a->kind != ExprKind::Str || counted || c.member == "replace"))
                 return report(e->args()[i]->loc, "nothing checks where the text at this raw pointer ends: use a std::string_view"), true;
             if (obj && obj->name == "std::optional" && c.op_assign) return report(e->loc, "std::optional would build its value from a raw pointer nothing follows: name the type, as in std::string(\"...\")"), true;
-            if (obj && c.member == "emplace" && (obj->name.ends_with("map") || obj->name.ends_with("set")))
+            if (builds(f, c, obj, first, n))
                 return report(e->args()[i]->loc, "a pointer is handed to a constructor nothing here sees, which may keep it: build the value first"), true;
         }
         return false;
@@ -435,6 +482,8 @@ struct CxxRules {
         };
         for (usize i = first; i < n; ++i) {
             if (!iter(i)) continue;
+            if (builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n))
+                return report(e->args()[i]->loc, "an iterator is handed to a constructor nothing here sees, which may keep it: build the value first");
             const auto x = origin(e->args()[i]);
             if (i + 1 < n && iter(i + 1)) {
                 const auto y = origin(e->args()[i + 1]);
@@ -589,6 +638,9 @@ struct CxxRules {
                     report(e->loc, "shifting by the width of the type or more is undefined: shift by less, or widen the value first");
                 break;
             case ExprKind::Deref:
+                if (const Expr* z = strip(e->a); z->kind == ExprKind::Add && CxxTypes::bare(e->ty)->kind == TypeKind::Bool && z->a)
+                    if (const Expr* v = strip(z->a); v->kind == ExprKind::Member && CxxTypes::bare(v->a->ty)->is_vector())
+                        report(e->loc, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
                 if (const Expr* z = strip(e->a); z->kind == ExprKind::Int && !z->ival) report(e->loc, "this reads through a null pointer: refer to an object");
                 else if (z->kind == ExprKind::Call && z->fn && z->fn->ty->base->kind == TypeKind::Ptr)
                     if (const CxxCallee& c = ty.callee(z->fn); !c.std && c.system && c.method && vouched(z->fn->cls))
@@ -685,6 +737,15 @@ struct CxxRules {
         if (fn->cls && n.starts_with("operator ") && !n.starts_with("operator new") && !n.starts_with("operator delete") && !n.starts_with("operator \"") && !n.starts_with("operator co_await")
             && ty.borrows(r))
             report(fn->loc, "the borrow checks do not see implicit conversions: write a named method that returns this view");
+        for (usize i = usize(fn->hidden); i < fn->ty->params.size(); ++i)
+            if (!ty.followed(fn->ty->params[i])) report(ty.param_loc(fn, cxx_unit.fn(fn->loc), i - usize(fn->hidden)), CxxTypes::not_followed);
+        if (!ty.followed(r)) report(fn->loc, CxxTypes::not_followed);
+        if (const CxxClass* q = ty.cls(r); q && q->closure && q->borrows && r->kind != TypeKind::Ref && !CxxFlow::coroutine_body(CxxTypes::pointee(r))) report(fn->loc, "this returns a lambda that refers to something, which may be gone when the lambda runs: capture by value");
+        if (r->kind == TypeKind::Ref && !r->rref && !CxxTypes::is_const(r->base) && !(r->pcv & 1) && !r->const_pointee && n != "operator=" && !n.starts_with("operator+") && !n.starts_with("operator-")) {
+            const Type* to = CxxTypes::pointee(r);
+            const CxxClass* q = ty.cls(to);
+            if (to->kind == TypeKind::Ptr ? to->base->kind != TypeKind::Func : q && q->view) report(fn->loc, "through this result a caller could make the view point at something shorter-lived: return the view itself");
+        }
         const CxxClass* k = ty.cls(CxxTypes::pointee(r));
         if (k && cxx_one_of(k->name, {"std::back_insert_iterator", "std::front_insert_iterator", "std::insert_iterator", "std::ostream_iterator", "std::istream_iterator"}))
             report(fn->loc, "this iterator keeps a reference to its container, which nothing follows out of the function: use it where it is made, or return the container");

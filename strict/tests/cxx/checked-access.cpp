@@ -3,7 +3,6 @@
 #include <bitset>
 #include <cstdio>
 #include <deque>
-#include <forward_list>
 #include <list>
 #include <memory_resource>
 #include <queue>
@@ -14,7 +13,6 @@
 int read_past(int n) {
     std::deque<int> d;
     std::list<int> l;
-    std::forward_list<int> fl;
     std::queue<int> q;
     std::stack<int> s;
     std::priority_queue<int> p;
@@ -32,7 +30,7 @@ int read_past(int n) {
         case 3: return d.back();
         case 4: return l.front();
         case 5: return l.back();
-        case 6: return fl.front();
+        case 6: return pv.front();
         case 7: return q.front();
         case 8: return q.back();
         case 9: return s.top();

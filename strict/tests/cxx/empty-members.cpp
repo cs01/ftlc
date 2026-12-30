@@ -1,4 +1,5 @@
-// Library calls that make an object without being given one, whose pointers are then empty.
+// Library calls that make an object without being given one, whose pointers are then empty. Safe C++ reports the class N,
+// once for all of them (so cxx-diff.sh lists that line); --strict reports each call.
 #include <map>
 #include <memory>
 #include <optional>

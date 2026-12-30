@@ -111,15 +111,32 @@ struct CxxClassRules {
         }
         if (!sd->bases.empty()) plain(p.toks_[sd->def_pos].loc(), "a base class");
     }
+    static bool has_method(const StructDef* sd, u32 name, int depth = 0) {
+        return std::ranges::any_of(sd->methods, [&](const Func* m) { return m->method == name && !m->is_static && !m->is_ctor; })
+            || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_method(b.ty->sd, name, depth + 1); }));
+    }
+    // What a member's initializer, at tokens b to e, uses of the object: the members are built in the order they are declared.
+    void unbuilt(const StructDef* sd, usize own, usize b, usize e, const UnorderedSet<u32>& hidden) {
+        const auto& t = p.toks_;
+        for (usize k = b; k < e; ++k) {
+            if (t[k].kind != Tok::Ident) continue;
+            const bool mine = k > b + 1 && t[k - 1].kind == Tok::Arrow && t[k - 2].kind == Tok::Ident && t[k - 2].sym == S_this;
+            if (!mine && (hidden.contains(t[k].sym) || t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow || t[k - 1].kind == Tok::ColonColon || t[k + 1].kind == Tok::ColonColon)) continue;
+            if (t[k + 1].kind == Tok::LParen && has_method(sd, t[k].sym)) return say(t[k].loc(), "the members after this one are not built yet, and this method could read them: call it in the constructor's body");
+            for (usize i = own; i < sd->fields.size(); ++i)
+                if (sd->fields[i].name == t[k].sym) return say(t[k].loc(), "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter, or declare it first");
+        }
+    }
     // A constructor's initializers are not kept in the tree by name, so they are read as written.
     void constructors(const StructDef* sd) {
         const auto& t = p.toks_;
         for (const Func* m : sd->methods) {
             if (!m->is_ctor || m->implicit || m->defaulted) continue;
             usize i = cxx_token(t, p.user_start_, m->loc);
-            while (i && i < t.size() && t[i].kind != Tok::LParen && t[i].kind != Tok::Semi) ++i;
-            if (!i || i >= t.size() || t[i].kind != Tok::LParen) continue;
-            i = p.closer(i) + 1;
+            // The place is the name, or what follows the parameters.
+            while (i && i < t.size() && t[i].kind != Tok::LParen && t[i].kind != Tok::Semi && t[i].kind != Tok::Colon && t[i].kind != Tok::LBrace) i += t[i].kind == Tok::ColonColon ? 2 : 1;
+            if (!i || i >= t.size() || t[i].kind == Tok::Semi) continue;
+            if (t[i].kind == Tok::LParen) i = p.closer(i) + 1;
             while (i < t.size() && t[i].kind != Tok::Colon && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi && t[i].kind != Tok::Assign) i = t[i].kind == Tok::LParen ? p.closer(i) + 1 : i + 1;
             if (i >= t.size() || t[i].kind == Tok::Semi || t[i].kind == Tok::Assign) continue;
             UnorderedSet<u32> set;
@@ -135,6 +152,14 @@ struct CxxClassRules {
                     }
                     if (i >= t.size()) break;
                     set.insert(last);
+                    usize own = 0;
+                    while (own < sd->fields.size() && sd->fields[own].name != last) ++own;
+                    if (own < sd->fields.size()) {
+                        UnorderedSet<u32> params;
+                        for (const Var* v : m->params)
+                            if (v) params.insert(v->name);
+                        unbuilt(sd, own, i + 1, p.closer(i), params);
+                    }
                     i = p.closer(i) + 1;
                     while (i < t.size() && t[i].kind == Tok::Ellipsis) ++i;
                     if (i >= t.size() || t[i].kind != Tok::Comma) break;
@@ -208,6 +233,13 @@ struct CxxClassRules {
         const bool viewing = !k.unsafe && ty.view_class(sd);
         fields(sd, k, viewing);
         constructors(sd);
+        for (usize i = 0; i < sd->fields.size(); ++i)
+            if (usize b = sd->fields[i].init_pos) {
+                const auto& t = p.toks_;
+                usize e = b;
+                while (e < t.size() && t[e].kind != Tok::Semi && t[e].kind != Tok::Comma) e = t[e].kind == Tok::LParen || t[e].kind == Tok::LBrace ? p.closer(e) + 1 : e + 1;
+                unbuilt(sd, i, b, e, {});
+            }
         if (viewing) view_members(sd);
         if (monitor(ty, sd)) guarded(sd);
         for (const BaseSpec& b : sd->bases) {
@@ -234,6 +266,22 @@ struct CxxClassRules {
         if (t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_this && t[i + 2].kind == Tok::Arrow) i += 2;
         return i + 2 == end && t[i + 1].kind == Tok::Ident && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i + 1].sym && mutex(ty, x.ty); });
     }
+    // Waiting lets other threads in, which may change what was read before it.
+    void waits_first(const Func* f, const Stmt* body) {
+        const auto& t = p.toks_;
+        usize i = cxx_token(t, p.user_start_, f->loc);
+        while (i && i < t.size() && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi) i = t[i].kind == Tok::LParen ? p.closer(i) + 1 : i + 1;
+        if (!i || i >= t.size() || t[i].kind != Tok::LBrace) return;
+        const usize end = p.closer(i);
+        int before = 0;
+        for (++i; i < end; ++i) {
+            before += t[i].kind == Tok::Semi;
+            if (before > 1 && t[i].kind == Tok::Ident && (t[i - 1].kind == Tok::Dot || t[i - 1].kind == Tok::Arrow) && t[i - 2].kind == Tok::Ident && cxx_one_of(interner().name(t[i].sym), {"wait", "wait_for", "wait_until"})
+                && std::ranges::any_of(f->cls->sd->fields, [&](const Field& x) { return x.name == t[i - 2].sym && ty.cls(x.ty) && ty.cls(x.ty)->name.starts_with("std::condition_variable"); }))
+                return say(t[i].loc(), "waiting lets other threads change the object, and what this method read before is out of date: wait right after taking the lock");
+        }
+        (void)body;
+    }
     static const Expr* bare_expr(const Expr* e) {
         while (e && (e->kind == ExprKind::Cast || e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref) && e->a) e = e->a;
         return e;
@@ -251,6 +299,7 @@ struct CxxClassRules {
                 say(ty.param_loc(f, facts, i - f->hidden), "this could reach what another thread changes, without its lock: pass a value");
         if (!instance) return;
         const bool locked = locks_first(f, body);
+        waits_first(f, body);
         const Var* self = f->hidden ? f->params[usize(f->hidden) - 1] : nullptr;
         bool names = false;
         std::function<void(const Stmt*)> in_stmt;

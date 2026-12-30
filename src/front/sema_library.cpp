@@ -955,6 +955,7 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
             && none_of(a->sd->methods, conversion_fn))
             return lib_call(HookId::lib_range_assign, {v, list->args()[0], list->args()[1]}, list->loc);
     }
+    if (strict_cxx) [[unlikely]] strict_cxx_list(et, list, list->loc);
     bool plain_et = trivial_copy_type(et) && !elem_needs_dtor(et);
     if (reassign && cxx() && !in_runtime()
         && (et->is_owning()

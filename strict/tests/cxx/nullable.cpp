@@ -12,7 +12,7 @@ int z3(N &n) { if (!n.l) return 0; look(n); return *n.l; } // refused
 struct T { N n; int go() { if (!n.l) return 0; drop(); return *n.l; } void drop() { n.l = nullptr; } }; // refused
 int z5(std::optional<int> &o, std::optional<int> &p) { if (!o) return 0; p.reset(); return *o; } // accepted
 int z6(const N &n, N &m) { if (!n.l) return 0; clear(m); return *n.l; } // refused
-int z7(const N &n, N &m) { if (!n.l) return 0; m.l = nullptr; return *n.l; } // accepted, refused by Safe C++
+int z7(const N &n, N &m) { if (!n.l) return 0; m.l = nullptr; return *n.l; } // refused
 int z8(const std::optional<int> &n, std::optional<int> &m) { if (!n) return 0; m = std::nullopt; return *n; } // accepted
 int z9(std::vector<N> &v) { N &a = v[0]; N &b = v[0]; if (!a.l) return 0; b.l = nullptr; return *a.l; } // refused
 int z10(std::vector<N> &v) { if (!v[0].l) return 0; v[0].l = nullptr; return *v[0].l; } // refused

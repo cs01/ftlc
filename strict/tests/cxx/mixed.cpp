@@ -39,7 +39,7 @@ int c14(std::list<int> &d) { int &r = d.front(); d.push_back(1); return r; } // 
 int c15(std::queue<S> &q) { const S &r = q.front(); q.pop(); return (int)r.size(); } // refused
 int c16(std::priority_queue<S> &q) { const S &r = q.top(); q.push("a"); return (int)r.size(); } // refused
 int c17(std::variant<int, S> &v) { S &r = std::get<S>(v); v = 1; return (int)r.size(); } // refused
-int c18() { std::tuple<S, int> t{S("a"), 1}; S &r = std::get<0>(t); t = std::tuple<S, int>{S("bbbbbbbbbbbbbbbbbbbbbbbb"), 2}; return (int)r.size(); } // accepted, refused by Safe C++
+int c18() { std::tuple<S, int> t{S("a"), 1}; S &r = std::get<0>(t); t = std::tuple<S, int>{S("bbbbbbbbbbbbbbbbbbbbbbbb"), 2}; return (int)r.size(); } // refused
 int c19() { std::function<std::string_view()> f = [] { S s = "a"; return std::string_view(s); }; return (int)f().size(); } // refused
 std::function<int()> c20() { int x = 1; return [&] { return x; }; } // refused
 int c21() { std::vector<std::function<int()>> f; { int x = 1; f.push_back([&] { return x; }); } return f[0](); } // refused

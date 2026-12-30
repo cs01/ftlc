@@ -137,6 +137,27 @@ struct CxxTypes {
         if (strict_dump) std::printf("class %s std=%d view=%d borrows=%d owner=%d lib=%d\n", c.name.c_str(), c.std, c.view, c.borrows, c.owner, bool(c.lib));
         return classes[sd] = std::move(c);
     }
+    // Whether it can be told what the views inside a library object of this type point to. A map or a set hashes and
+    // compares them in code nothing follows, and a tuple or a smart pointer has no rule for them.
+    bool followed(const Type* t, int depth = 0) {
+        t = pointee(t);
+        const CxxClass* k = cls(t);
+        if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 6 || (k->lib && k->lib->kind == 'n') || cxx_one_of(k->name, {"std::function", "std::hash", "std::less", "std::greater", "std::equal_to", "std::initializer_list"})) return true;
+        if (t->sd->fields.empty() && t->sd->bases.empty()) return true;
+        // An object that holds a borrow, on the heap: the rules for its class apply.
+        if (const CxxClass* q = cls(element_of(t)); (k->name == "std::unique_ptr" || k->name == "std::shared_ptr") && q && !q->std) return true;
+        const bool pair = k->name == "std::pair", one = pair || k->name == "std::expected";
+        if (!one && !cxx_one_of(k->name, {"std::optional", "std::unexpected", "std::vector", "std::array", "std::deque"})) return !cxx_lib_type_listed(StringView(k->name).substr(5)) && !k->lib;
+        bool ok = true;
+        each_bound(t->sd, [&](const Type* a) {
+            a = bare(a);
+            if (!borrows(a)) return;
+            const CxxClass* q = cls(a);
+            ok &= q && (q->view ? !(q->std && (q->name.contains("iter") || q->name.ends_with("reference_wrapper") || q->name.ends_with("initializer_list"))) : followed(a, depth + 1));
+        });
+        return ok;
+    }
+    static constexpr const char* not_followed = "this library class holds a borrow, and nothing follows it there: keep the view in a variable of its own, or hold copies";
     // A class that holds a reference or a view is one itself, marked so or not.
     bool view_class(const StructDef* sd, int depth = 0) {
         const CxxClass& k = cls(sd);
@@ -542,7 +563,20 @@ struct CxxFlow {
     void change(const CxxPlace& o, SrcLoc at, bool elements = true, const Var* except = nullptr) {
         if (o.path.empty()) st.in_range.erase(o.root);
         std::erase_if(st.some, [&](auto& x) { return x.first.within(o); });
-        end([&](const CxxLoan& l) { return l.place.held_by(o) && (elements || l.iter); }, CxxEnd::Changed, at, except);
+        end([&](const CxxLoan& l) { return (l.place.held_by(o) && (elements || l.iter)) || from_method(l.place, o); }, CxxEnd::Changed, at, except);
+    }
+    // What a method of an object returned may be in any field, and o is, or is part of, one of them.
+    static bool from_method(const CxxPlace& l, const CxxPlace& o) {
+        if (l.root != o.root) return false;
+        for (usize i = 0; i < min(l.path.size(), o.path.size()); ++i) {
+            if (l.path[i] == CxxPlace::elem && o.path[i] < CxxPlace::passes) return true;
+            if (!CxxPlace::meets(l.path[i], o.path[i])) return false;
+        }
+        return false;
+    }
+    // A new value for all of a tuple, whose fields are its elements.
+    void replaced(const CxxPlace& o, SrcLoc at, const Var* except = nullptr) {
+        end([&](const CxxLoan& l) { return l.place.path.size() > o.path.size() && l.place.within(o); }, CxxEnd::Changed, at, except);
     }
 
     // ---- Expressions
@@ -560,6 +594,7 @@ struct CxxFlow {
                 if (ty.shared_base(e)) return places(e->a, through, via);
                 library_field(e);
                 Vec<CxxPlace> r = places(e->a, through, via);
+                used_up(e->a, r);
                 // What a variant or function holds is destroyed when it is given another value, as an element is.
                 const bool held = library_storage(e->a->ty);
                 for (CxxPlace& x : r) x = x.step(held ? CxxPlace::elem : u32(e->ival));
@@ -622,9 +657,19 @@ struct CxxFlow {
         auto l = in->facts->field_lifetime.find(f->name);
         return l != in->facts->field_lifetime.end() && l->second != h.lifetime;
     }
+    // std::move(x).f, which is also what the front end makes of moving x member by member.
+    void used_up(const Expr* e, const Vec<CxxPlace>& at) {
+        e = strip(e);
+        if (reported_off || !(e->xvalue || (e->kind == ExprKind::Var && cxx_unit.xvalues.contains(CxxUnit::key(e->loc))))) return;
+        CxxLoans l;
+        for (const CxxPlace& x : at) l.push_back({{x, e->loc}});
+        moving(l, e->loc);
+    }
     CxxLoans load(const Expr* e) {
         CxxLoans out, through;
-        for (const CxxPlace& x : places(e, &through)) {
+        const Vec<CxxPlace> from = places(e, &through);
+        used_up(e, from);
+        for (const CxxPlace& x : from) {
             read(x, e->loc);
             if (auto it = st.held.find(x.root); it != st.held.end())
                 for (const CxxHeld& h : it->second) {
@@ -665,6 +710,7 @@ struct CxxFlow {
     CxxValue value(const Expr* e) {
         CxxValue r;
         if (!e) return r;
+        if (!cxx_unit.named.empty() && !reported_off) shares(e);
         const bool made = std::exchange(referring, false);
         if (made) reference_made(e);
         switch (e->kind) {
@@ -700,7 +746,11 @@ struct CxxFlow {
                     store(e->b, v.loans, e->loc);
                     return value_quiet(e->b);
                 }
-                if (const Expr* gone = cxx_destroyed(e)) return destroy_owner(e, gone), r;
+                if (const Expr* gone = cxx_destroyed(e)) {
+                    // pop_back() frees the element after it has made the vector shorter.
+                    if (gone->kind != ExprKind::Var && gone->kind != ExprKind::AddrOf) value(e->a);
+                    return destroy_owner(e, gone), r;
+                }
                 value(e->a);
                 referring = made;
                 return value(e->b);
@@ -775,7 +825,10 @@ struct CxxFlow {
     }
     void store(const Expr* to, const CxxLoans& l, SrcLoc at) {
         to = strip(to);
-        if (to->kind == ExprKind::Var && !copy_param(to->var)) return set(var_of(to), l);
+        if (to->kind == ExprKind::Var && !copy_param(to->var)) {
+            if (const CxxClass* k = ty.cls(to->ty); k && !k->view && !k->closure && !to->var->is_temp) change({var_of(to), {}}, at);
+            return set(var_of(to), l);
+        }
         // Its data word is all that a view borrows with, so a new one replaces what a loop's last round left there.
         if (to->kind == ExprKind::Member && !to->ival && strip(to->a)->kind == ExprKind::Var && !copy_of_ref(strip(to->a)->var))
             if (const CxxClass* k = ty.cls(to->a->ty); k && k->std && k->view && ty.built_in(CxxTypes::bare(to->a->ty)->sd)) return set(var_of(strip(to->a)), l);
@@ -856,7 +909,6 @@ struct CxxFlow {
             return r;
         }
         const CxxCallee& c = ty.callee(f, e);
-        if (c.std || !f->cls) shares(e);
         // The compiler's own helpers: the call that starts a coroutine, and what operations of the built-in library become.
         if (StringView w = interner().name(f->name); !f->cls && w.starts_with("__ftl_") && !w.starts_with("__ftl_own_std") && !c.std) {
             if (!w.starts_with("__ftl_co_")) return runtime_call(e, w);
@@ -865,6 +917,12 @@ struct CxxFlow {
             return r;
         }
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
+        if (c.member == "operator()" && f->cls && f->cls->sd->is_closure && ty.cls(f->cls)->borrows && n > self && !reported_off) {
+            const Expr* o = strip(e->args()[self]);
+            while (o->kind == ExprKind::AddrOf || o->kind == ExprKind::Comma) o = strip(o->kind == ExprKind::Comma ? o->b : o->a);
+            if (o->kind != ExprKind::Var || o->var->is_temp)
+                if (!keepable(CxxTypes::bare(f->cls), captured_by(e->args()[self]))) report(e->loc, kept_lambda);
+        }
         if (c.std && c.method && n > self && ty.built_in(f->cls->sd) && cxx_one_of(c.member, {"operator*", "operator->", "operator[]"})) iterator_read(e->args()[self], e->loc, c.member == "operator[]", true);
         if (c.std && n > self) unchecked(e, f, c, self, first, n), library_iterators(e, f, c, self, first, n);
         // An owner of a lock unlocks it when it is destroyed.
@@ -960,13 +1018,14 @@ struct CxxFlow {
                 if (c.effect == CxxEffect::Keeps) elements = false;
             } else if (me && obj && obj->owner && c.system && CxxTypes::const_twin(f)) writes = false;
             const bool moves = pt->kind == TypeKind::Ref && pt->rref && !pt->copy_in;
-            if (!me && c.std && !moves && (c.ctor || !(c.method || library_writes(c.member)))) writes = false;
+            if (!me && c.std && !moves && (c.ctor || !(c.method || library_writes(c.member) || (c.member.starts_with("__ranges_") && k && k->owner)))) writes = false;
             // A method of a class with a writable reference writes through it even when it is const.
             if (me && !c.std && !c.system && f->const_method && obj && obj->borrows && obj->writes && !obj->closure && !c.ctor)
                 for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc, true, a[i].via);
             if (!writes) continue;
             for (const CxxHeld& h : direct[i]) {
                 if (moves && h.loan.place.root->is_temp) continue;
+                if (k && k->name == "std::tuple") replaced(h.loan.place, e->loc, a[i].via);
                 change(h.loan.place, e->loc, elements, a[i].via);
                 if (!moves) frozen(h.loan, e->args()[i]->loc);
                 std::erase_if(st.fill, [&](auto& m) { return (m.first.path.size() > h.loan.place.path.size() && m.first.within(h.loan.place))
@@ -1028,6 +1087,7 @@ struct CxxFlow {
             }
         }
         filled(e, f, c, obj, a, direct, out, self, first, n);
+        if (c.method && !c.ctor && !c.dtor && n > self && moved_object(e->loc)) moving(direct[self], e->loc);
         // A container of views takes on what is put in it.
         if (c.method && obj && obj->borrows && !c.op_assign && !c.ctor && !f->const_method && !obj->closure && n > self)
             for (usize k = first; k < n; ++k) {
@@ -1126,6 +1186,21 @@ struct CxxFlow {
         for (const CxxHeld& h : l)
             if (is_local(h.loan.place.root) && h.loan.place.path.empty() && !h.loan.place.root->is_temp && !(copy_of_ref(h.loan.place.root) && !copy_param(h.loan.place.root)))
                 giving.push_back({h.loan.place, at});
+    }
+    // 'std::move(x).f()' and '*std::move(x)': the tree has x as the object, and not that it was moved.
+    bool moved_object(SrcLoc at) {
+        const auto& t = p.toks_;
+        usize i = cxx_token(t, p.user_start_, at);
+        if (!i) return false;
+        const auto word = [&](usize k, StringView s) { return k < t.size() && t[k].kind == Tok::Ident && interner().name(t[k].sym) == s; };
+        const auto moves = [&](usize k) {
+            if (word(k, "std") && t[k + 1].kind == Tok::ColonColon) k += 2;
+            return word(k, "move") && t[k + 1].kind == Tok::LParen;
+        };
+        if (t[i].kind == Tok::Star) return moves(i + 1);
+        if (moves(i)) return true;
+        if (t[i].kind == Tok::Dot) ++i;
+        return i > 3 && t[i - 1].kind == Tok::Dot && t[i - 2].kind == Tok::RParen && word(p.opener(i - 2) - 1, "move");
     }
     void given(usize from) {
         for (usize i = from; i < giving.size(); ++i) st.moved.try_emplace(giving[i].first, giving[i].second);
@@ -1331,13 +1406,22 @@ struct CxxFlow {
         const CxxClass* in = nullptr;
         if (const Field* f = field_of(x, &in)) {
             if (in->facts && in->facts->nullable_fields.contains(f->name)) return Maybe;
+            // The library makes empty ones without being asked, and nothing records which.
+            if (in->std && smart(k)) return Maybe;
             // A move may have emptied it before the destructor runs.
             return fn->method == S_dtor && fn->cls && smart(k) && x.path.size() == 2 && x.root == fn->params[0] ? Maybe : Full;
         }
         if (x.path.empty() && copy_param(x.root) && smart(k)) return nullable_param(x.root) ? Maybe : Assumed;
-        if (x.path.size() == 1 && x.path[0] == CxxPlace::target) return nullable_param(x.root) ? Maybe : Full;
-        return Full;
+        // The library calls a lambda with elements.
+        if (x.path.size() == 1 && x.path[0] == CxxPlace::target) return nullable_param(x.root) || (smart(k) && fn->cls && fn->cls->sd->is_closure) ? Maybe : Full;
+        return smart(k) && std::ranges::any_of(x.path, CxxPlace::any_elem) ? Maybe : Full;
     }
+    // Whether the only thing said against x is that it is an element.
+    bool element_only(const CxxPlace& x) {
+        const CxxClass* in = nullptr;
+        return !st.fill.contains(x) && (std::ranges::any_of(x.path, CxxPlace::any_elem) || (field_of(x, &in) && in->std));
+    }
+    bool took_element = false; // a move out of an element was refused in this function: what it left is not reported again
     // The same for a member of an object some container or pointer holds, whose place does not say its class.
     bool relied_member(const CxxPlace& x, const Expr* o, String* what, bool nullable = false) {
         if (!o || !std::ranges::any_of(x.path, CxxPlace::any_elem)) return false;
@@ -1368,6 +1452,8 @@ struct CxxFlow {
                                                          "pointer checked first, or declare it _Nullable");
                 continue;
             }
+            // Another name may be the same object.
+            if (!x.path.empty()) std::erase_if(st.fill, [&](auto& m) { return m.second <= Assumed && m.first.root != x.root && !m.first.path.empty() && m.first.path.back() == x.path.back(); });
             st.fill[x] = s;
         }
     }
@@ -1398,6 +1484,7 @@ struct CxxFlow {
         // An algorithm may call what it is given, or an operator of the elements.
         else if (c.std) lost = !c.ctor && !f->cls && !cxx_one_of(c.member, {"move", "forward", "as_const", "make_unique", "make_shared", "make_optional", "make_pair", "make_tuple", "tie", "swap", "exchange", "to_string",
                                     "get", "get_if", "holds_alternative", "static_pointer_cast", "dynamic_pointer_cast", "getline", "abs", "sqrt", "isnan", "stoi", "ssize", "size", "print", "println", "format"}) && !c.member.starts_with("operator");
+        else if (f->cls && f->cls->sd->is_closure && f->cls->sd->fields.empty()) lost = false;
         else if (!c.system) lost = !(c.method && f->const_method);
         if (lost) forget_checks();
         for (const Type* t : f->ty->params)
@@ -1500,7 +1587,13 @@ struct CxxFlow {
         const CxxClass* in = nullptr;
         const Field* f = field_of(x, &in);
         if (!i || !f) return true;
-        const auto member = [&](usize k) { return k > 0 && t[k].kind == Tok::Ident && t[k].sym == f->name && (t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow); };
+        // Or a member the pointer is part of: 'std::move(w.n)' moves w.n.p.
+        Vec<u32> named{f->name};
+        for (CxxPlace up = x; up.path.size() > 1;) {
+            up.path.pop_back();
+            if (const Field* g = field_of(up, &in)) named.push_back(g->name);
+        }
+        const auto member = [&](usize k) { return k > 0 && t[k].kind == Tok::Ident && std::ranges::contains(named, t[k].sym) && (t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow); };
         return member(i) || member(i + 1) || member(i + 2);
     }
     void take_from(const Type* pt, const CxxLoans& from, SrcLoc at, const Expr* source) {
@@ -1519,8 +1612,8 @@ struct CxxFlow {
                 continue;
             }
             const bool pair = field_of(x, &in) && in->std && x.from_caller() && !(x.root->ty->kind == TypeKind::Ref && x.root->ty->rref);
-            if ((pair || std::ranges::any_of(x.path, CxxPlace::any_elem)) && !x.root->is_temp && fill(x, k) < Maybe)
-                report(at, "this moves an element out of what still holds it, which leaves an empty pointer there: take it with "
+            if ((pair || std::ranges::any_of(x.path, CxxPlace::any_elem)) && !x.root->is_temp && (fill(x, k) < Maybe || element_only(x)))
+                took_element = true, report(at, "this moves an element out of what still holds it, which leaves an empty pointer there: take it with "
                            "std::exchange(x, std::make_unique<T>(...)), or hold std::optional elements");
             else if (x.from_caller() && x.path.size() > 1 && x.root->ty->kind == TypeKind::Ref && x.root->ty->rref && relied_field(x)
                      && !(fn->cls && CxxTypes::pointee(x.root->ty)->sd == fn->cls->sd && (fn->is_ctor || cxx_bare_name(interner().name(fn->name)).ends_with("operator="))))
@@ -1531,9 +1624,26 @@ struct CxxFlow {
             else st.fill[x] = Empty;
         }
     }
+    // Whether t is a function, or an object with a call operator, that takes a smart pointer by reference as one never empty.
+    bool takes_pointer(const Type* t) {
+        t = CxxTypes::pointee(t);
+        if (t->kind == TypeKind::Ptr) t = t->base;
+        const auto relies = [&](const Type* ft) { return std::ranges::any_of(ft->params, [&](const Type* q) { return q->kind == TypeKind::Ref && smart(ty.cls(q->base)); }); };
+        if (t->kind == TypeKind::Func) return relies(t);
+        const CxxClass* k = ty.cls(t);
+        return k && !k->std && !k->closure && std::ranges::any_of(t->sd->methods, [&](const Func* m) { return m && interner().name(m->name).contains("operator()") && relies(m->ty); });
+    }
     void filled(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, const Vec<CxxValue>& a, const Vec<CxxLoans>& direct, const CxxLoans& slot, usize self,
                 usize first, usize n) {
         const Type* rt = f->ty->base;
+        for (usize i = first; c.std && i < n; ++i)
+            if (const Type* pt = f->ty->params[i]; pt->kind == TypeKind::Ref && pt->rref && !pt->copy_in && unchecked_member(pt))
+                for (const CxxHeld& h : direct[i])
+                    if (!h.loan.place.root->is_temp && !h.loan.place.path.empty() && (h.loan.place.path.size() > 1 || !h.loan.place.from_caller()))
+                        report(e->args()[i]->loc, "this empties the pointers of part of an object that can still be used: take it with std::exchange, or move the whole object");
+        // The library may hand an element to any function it is given.
+        for (usize i = first; c.std && i < n; ++i)
+            if (takes_pointer(f->ty->params[i])) report(e->args()[i]->loc, "the library may call this function with a pointer that is empty, and its parameter is not _Nullable: use a lambda that checks it");
         const CxxLoans to = c.sret ? a[0].loans : CxxLoans();
         const CxxClass* made = c.sret ? ty.cls(CxxTypes::pointee(f->ty->params[0])) : nullptr;
         const bool mine = smart(obj) || fallible(obj);
@@ -1561,7 +1671,7 @@ struct CxxFlow {
             }
         } else if (c.std && mine && (c.member == "operator*" || c.member == "operator->")) {
             for (const CxxHeld& h : direct[self])
-                if (fill(h.loan.place, obj) >= Maybe || element_unknown(h.loan.place, obj, e->args()[self])) {
+                if (String what; (fill(h.loan.place, obj) >= Maybe && !(smart(obj) && (took_element || (!st.fill.contains(h.loan.place) && relied_member(h.loan.place, e->args()[self], &what))))) || element_unknown(h.loan.place, obj, e->args()[self])) {
                     report(e->loc, "dereferencing " + name(h.loan.place.root) + ", which may be empty here: check it first (if (p)), or give it a value");
                     st.fill[h.loan.place] = Full;
                 }
@@ -1806,7 +1916,8 @@ struct CxxFlow {
                 const Var* v = s->var;
                 if (!v) return;
                 if (!v->is_temp && is_local(v) && !scopes.empty()) scopes.back().push_back(v);
-                if (!s->expr) {
+                if (!ty.followed(v->ty) && !own_temp(v)) report(cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc, CxxTypes::not_followed);
+                if (!s->expr || (v->ty->is_struct() && s->expr->kind == ExprKind::Int)) {
                     st.held.erase(v);
                     if (!v->is_temp && v->name && is_local(v) && !v->ty->is_scalar() && ty.starts_unset(v->ty)) report(v->loc, name(v) + " starts as whatever was in memory: give it a value, as in 'std::array<int, 3> a{};'");
                     if (v->ty->is_scalar() && is_local(v) && !v->is_temp && v->name) st.unset[v] = {};
@@ -1814,6 +1925,11 @@ struct CxxFlow {
                 }
                 const bool ref = v->ty->kind == TypeKind::Ref;
                 if (ref && from_exception(s->expr)) return void(caught.insert(v));
+                listed(v);
+                if (ref && v->ty->base->kind == TypeKind::Bool)
+                    if (const Expr* z = strip(s->expr->kind == ExprKind::Assign ? s->expr->b : s->expr); z->kind == ExprKind::Add && strip(z->a)->kind == ExprKind::Member && CxxTypes::bare(strip(z->a)->a->ty)->is_vector())
+                        report(v->loc, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
+                if (ref && bound_temp(s->expr) && picks(v)) report(v->loc, "this refers to one of the arguments, a temporary that is gone after the statement: copy the value, without the '&'");
                 if (const CxxClass* k = ty.cls(v->ty); k && !v->is_temp && (k->name == "std::pair" || k->name == "std::tuple") && !v->ty->sd->bindings.empty())
                     for (auto& [b, x] : v->ty->sd->bindings)
                         if (const CxxClass* q = x.ty ? ty.cls(x.ty) : nullptr; q && q->std && q->view && q->name.contains("iterator"))
@@ -1828,6 +1944,11 @@ struct CxxFlow {
                 if (v->ty->is_struct() && !v->is_temp && v->name && names_itself(v)) report(v->loc, name(v) + " is named in its own initializer, where it is not built yet: use another name");
                 CxxValue x = value(s->expr);
                 if (const CxxClass* k = ty.cls(v->ty); k && !k->std && !k->closure && !v->is_temp && std::ranges::any_of(CxxTypes::bare(v->ty)->sd->fields, [](const Field& f) { return f.init || f.init_pos; })) forget_checks();
+                if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->closure && k->borrows && !v->is_temp && v->name && v->ty->kind != TypeKind::Ptr) {
+                    const Expr* from = strip(s->expr);
+                    while (from->kind == ExprKind::Assign || from->kind == ExprKind::AddrOf) from = strip(from->kind == ExprKind::Assign ? from->b : from->a);
+                    if (ref || (from->kind == ExprKind::Var && !from->var->is_temp && CxxTypes::bare(from->ty) == CxxTypes::bare(v->ty)) || !keepable(CxxTypes::pointee(v->ty), x.loans)) report(v->loc, kept_lambda);
+                }
                 // The lambda may read what it captured whenever it runs.
                 if (const CxxClass* k = ty.cls(v->ty); k && k->closure)
                     for (const CxxHeld& h : CxxLoans(x.loans)) read(h.loan.place, s->loc, true);
@@ -1910,6 +2031,7 @@ struct CxxFlow {
                     },
                     false);
             case StmtKind::Return: {
+                if (s->expr || ret) picks_own(s);
                 referring = s->expr && refers(fn->ty->base);
                 CxxValue v = value(s->expr);
                 if (s->expr) hand_out(v.loans, fn->ty->base, s->loc);
@@ -1987,6 +2109,85 @@ struct CxxFlow {
             default: return;
         }
     }
+    static constexpr const char* kept_lambda = "nothing follows what this lambda refers to while it is kept: capture by value, or write it where an algorithm calls it";
+    // The closure the front end makes of a coroutine's body, over the copies its frame keeps.
+    static bool coroutine_body(const Type* t) {
+        return t->is_struct() && t->sd && std::ranges::any_of(t->sd->methods, [](const Func* m) { return std::ranges::any_of(m->params, [](const Var* v) { return v && v->name && interner().name(v->name) == "__ftl_pr"; }); });
+    }
+    // What a lambda written where it is called refers to: the front end fills it first.
+    CxxLoans captured_by(const Expr* e) {
+        CxxLoans out;
+        cxx_each(e, [&](const Expr* x) { if (x->kind == ExprKind::Assign && x->a->kind == ExprKind::Member) cxx_add(out, value_quiet(x->b).loans); });
+        return out;
+    }
+    bool caller_changes(const Var* v) {
+        for (usize i = 0; i < fn->params.size() && i < fn->ty->params.size(); ++i)
+            if (fn->params[i] == v) return fn->cls && !fn->is_static && i + 1 == fn->hidden ? !fn->const_method : ty.param_writes(fn, i);
+        return true;
+    }
+    // Whether all a lambda refers to is this function's own variables, or the caller's as const.
+    bool keepable(const Type* t, const CxxLoans& to) {
+        if (coroutine_body(CxxTypes::bare(t))) return true;
+        for (const Field& x : CxxTypes::bare(t)->sd->fields) {
+            if (interner().name(x.name) == "this" && x.ty->kind == TypeKind::Ptr) {
+                if (!fn->const_method) return false;
+                continue;
+            }
+            // A capture by reference may be a pointer in the tree; one of a pointer has a variable of that type.
+            const Var* named = nullptr;
+            for (const Var* v : fn->params) named = v && v->name == x.name ? v : named;
+            for (auto& in : scopes)
+                for (const Var* v : in) named = v->name == x.name ? v : named;
+            const bool by_ref = x.ty->kind == TypeKind::Ref || (x.ty->kind == TypeKind::Ptr && named && named->ty->kind != TypeKind::Ptr);
+            if (!by_ref || x.ty->copy_in) {
+                if (ty.borrows(x.ty)) return false;
+            } else if (ty.borrows(x.ty->base) && !(ty.cls(x.ty->base) && ty.cls(x.ty->base)->closure)) return false;
+            else if (ty.writes(x.ty) && std::ranges::any_of(to, [&](const CxxHeld& h) { return h.loan.place.from_caller() && h.loan.writes && caller_changes(h.loan.place.root); })) return false;
+        }
+        return true;
+    }
+    // Where v is named in its declaration.
+    usize named_at(const Var* v) {
+        usize i = cxx_token(p.toks_, p.user_start_, v->loc);
+        for (usize end = i + 6; i && i < end; ++i)
+            if (p.toks_[i].kind == Tok::Ident && p.toks_[i].sym == v->name) return i;
+        return 0;
+    }
+    // Made by the front end for a library call, not by a structured binding.
+    bool own_temp(const Var* v) {
+        if (!v->is_temp) return false;
+        const usize i = cxx_token(p.toks_, p.user_start_, v->loc);
+        for (usize k = i; i && k < i + 5 && p.toks_[k].kind != Tok::Assign && p.toks_[k].kind != Tok::LParen && p.toks_[k].kind != Tok::Semi; ++k)
+            if (p.toks_[k].kind == Tok::LBrack) return false;
+        return true;
+    }
+    // 'for (std::string_view x : {...})'
+    void listed(const Var* v) {
+        const usize i = v->name && !v->is_temp ? named_at(v) : 0;
+        if (i && p.toks_[i + 1].kind == Tok::Colon && p.toks_[i + 2].kind == Tok::LBrace && (ty.borrows(v->ty) || p.toks_[i + 3].kind == Tok::StrLit))
+            report(v->loc, "nothing follows what the views in a braced list point to: loop over a std::array");
+    }
+    // 'return std::max(a, b);' refers to a or b, the function's own copies, even where the result is a copy of one.
+    void picks_own(const Stmt* s) {
+        const auto& t = p.toks_;
+        usize i = cxx_token(t, p.user_start_, s->loc);
+        if (!i || t[i].kind != Tok::KwReturn || !ty.borrows(ret ? CxxTypes::pointee(ret->ty) : fn->ty->base)) return;
+        for (++i; t[i].kind == Tok::Ident && t[i + 1].kind == Tok::ColonColon;) i += 2;
+        if (t[i].kind != Tok::Ident || t[i + 1].kind != Tok::LParen || !cxx_one_of(interner().name(t[i].sym), {"max", "min", "clamp"})) return;
+        const auto own = [&](const Var* v, u32 name) { return v && v->name == name && v->ty->kind != TypeKind::Ptr && (v->ty->kind != TypeKind::Ref || copy_param(v)); };
+        for (usize k = i + 2, e = p.closer(i + 1); k < e; ++k)
+            if (t[k].kind == Tok::Ident && t[k - 1].kind != Tok::Dot && t[k - 1].kind != Tok::Arrow && (std::ranges::any_of(fn->params, [&](const Var* v) { return own(v, t[k].sym); })
+                    || std::ranges::any_of(scopes, [&](auto& in) { return std::ranges::any_of(in, [&](const Var* v) { return own(v, t[k].sym); }); })))
+                return report(s->loc, "this result refers to a copy that ends with the function: compare the two and return one by name");
+    }
+    // 'const int &r = std::max(...)'
+    bool picks(const Var* v) {
+        const auto& t = p.toks_;
+        usize i = v->name && !v->is_temp ? named_at(v) : 0;
+        if (!i || t[++i].kind != Tok::Assign) return false;
+        for (++i; t[i].kind == Tok::Ident && t[i + 1].kind == Tok::ColonColon;) i += 2;
+        return t[i].kind == Tok::Ident && t[i + 1].kind == Tok::LParen && cxx_one_of(interner().name(t[i].sym), {"max", "min", "clamp"});
+    }
     Vec<Exits*> switches;
     SrcLoc in_case{};
     bool is_switch(const Exits* x) const { return std::ranges::contains(switches, x); }
@@ -2052,10 +2253,37 @@ struct CxxFlow {
             }
         }
     }
+    // Whether callers take the result to borrow from this parameter. Without annotations, a method's result borrows from its
+    // object, and a function's from the parameters of the result's type if there are any, else from all.
+    bool lent(const Var* v) {
+        const CxxFnFacts* f = cxx_unit.fn(fn->loc);
+        const Type* r = CxxTypes::pointee(ret ? ret->ty : fn->ty->base);
+        if ((fn->cls && fn->cls->sd->is_closure) || frame || fn->is_ctor || by_capture(v) || cxx_unit.in_unsafe(fn->loc)) return true;
+        // Every caller of a function only this file has sees what its body returns.
+        for (usize i = cxx_token(p.toks_, p.user_start_, fn->loc); !fn->cls && i > p.user_start_ && p.toks_[i].kind != Tok::Semi && p.toks_[i].kind != Tok::RBrace && p.toks_[i].kind != Tok::LBrace; --i)
+            if (p.toks_[i].kind == Tok::KwStatic) return true;
+        const StringView n = interner().name(fn->method ? fn->method : fn->name);
+        const bool method = fn->cls && !fn->is_static;
+        usize i = 0;
+        while (i < fn->params.size() && fn->params[i] != v) ++i;
+        if (i >= fn->params.size()) return true;
+        const bool self = method && i + 1 == fn->hidden;
+        if (f && (f->bound || !f->binds.empty())) {
+            if (self) return (f->bound & 1) || std::ranges::any_of(f->binds, [](auto& b) { return b.second == S_this; });
+            const usize k = i - fn->hidden;
+            return (f->bound >> min(k + 1, usize(63)) & 1) || (k < f->params.size() && std::ranges::any_of(f->binds, [&](auto& b) { return b.second == f->params[k]; }));
+        }
+        if (method && !n.starts_with("operator()")) return self;
+        const auto same = [&](usize k) { return CxxTypes::pointee(fn->ty->params[k]) == r; };
+        bool any = false;
+        for (usize k = fn->hidden; k < fn->ty->params.size(); ++k) any |= ty.borrows(fn->ty->params[k]) && same(k);
+        return !any || (i < fn->ty->params.size() && same(i));
+    }
     void returns(const CxxLoans& l, SrcLoc at) {
         use(l);
         for (const CxxHeld& h : l) {
             const Var* v = h.loan.place.root;
+            if (h.end == CxxEnd::Live && h.loan.place.from_caller() && !lent(v)) report(at, "callers do not know that the result borrows from " + name(v) + ": annotate that parameter [[clang::lifetimebound]]");
             if (h.end == CxxEnd::Live && is_local(v) && !h.loan.place.from_caller())
                 report(h.loan.at.line ? h.loan.at : at, "this returns a borrow of " + name(v) + ", which is destroyed when the function returns: return the value itself");
         }

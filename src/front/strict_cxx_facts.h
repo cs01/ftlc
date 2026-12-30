@@ -59,6 +59,7 @@ struct CxxUnit {
         StringView name;
         const Expr* obj;
         Vec<const Expr*> args;
+        u64 moved = 0; // which arguments were std::move(x), which the tree forgets
     };
     UnorderedMap<u64, Named> named; // by the place of the call
     UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show

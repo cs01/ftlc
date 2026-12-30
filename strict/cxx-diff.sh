@@ -2,6 +2,7 @@
 # Compares verdicts per line with Safe C++ on every .cpp file of a directory, and prints the lines that
 # --strict accepts and safec++ refuses. There must be none: --strict may refuse more, never less.
 # Write one case to a line, so that both compilers put their error on it.
+# A first line '// -std=c++23' names another version than C++20.
 # Usage: strict/cxx-diff.sh DIR [--both]     (--both: also what only --strict refuses, marked 'stricter')
 # SAFECXX names the reference compiler.
 set -u
@@ -14,16 +15,18 @@ out=$(mktemp -d) || exit 2
 trap 'rm -rf "$out"' EXIT
 export safecxx top out
 # The annotations are macros of safec.h for ftlc, and words of the language for safec++.
-printf '%s\0' "$dir"/*.cpp | xargs -0 -n 1 -P 6 bash -c 'b=$(basename "$1" .cpp); "$safecxx" -std=c++20 -ferror-limit=0 -c "$1" -o /dev/null >"$out/$b.safe" 2>&1; echo $? >"$out/$b.safe.rc"' _
+printf '%s\0' "$dir"/*.cpp | xargs -0 -n 1 -P 6 bash -c 'b=$(basename "$1" .cpp); std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$1"); "$safecxx" ${std:--std=c++20} -ferror-limit=0 -c "$1" -o /dev/null >"$out/$b.safe" 2>&1; echo $? >"$out/$b.safe.rc"' _
 podman run --rm --network none -v "$top:/w" -v "$dir:/cases:ro" -w /w -e FTLC_NOCACHE=1 ftlc-llvm bash -c '
 for f in /cases/*.cpp; do
   echo "@@$(basename "$f" .cpp)"
-  build/ftlc --strict -std=c++20 -ferror-limit=0 -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1
+  std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "$f") std=${std:--std=c++20}
+  build/ftlc --strict $std -ferror-limit=0 -fsyntax-only -I strict/include -include strict/include/safec.h "$f" 2>&1
   rc=$?; [ $rc -le 1 ] || echo "@died $rc"
-  build/ftlc -std=c++20 -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" 2>&1 | grep ": error" | sed "s/^/@plain /"
+  build/ftlc $std -ferror-limit=0 -fsyntax-only -include strict/include/safec.h "$f" 2>&1 | grep ": error" | sed "s/^/@plain /"
 done' >"$out/ours"
 bad=0 cases=0 refused=0
 for f in "$dir"/*.cpp; do
+  head -3 "$f" | grep -q "^// not valid C++" && continue
   b=$(basename "$f" .cpp)
   [ "$(cat "$out/$b.safe.rc")" -le 1 ] || { echo "$b: safec++ died"; bad=1; }
   ours=$(sed -n "/^@@$b\$/,/^@@/p" "$out/ours")
