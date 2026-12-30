@@ -287,6 +287,15 @@ struct CxxTypes {
         return r;
     }
     Vec<std::unique_ptr<CxxFnFacts>> both; // of functions with annotations and API notes
+    // The field at this offset and the class that declares it, which may be a base.
+    const Field* field_at(const StructDef* sd, u32 at, const CxxClass** in) {
+        for (const Field& f : sd->fields)
+            if (f.offset == at) return *in = &cls(sd), &f;
+        for (const BaseSpec& b : sd->bases)
+            if (at >= b.offset && b.ty && b.ty->sd)
+                if (const Field* f = field_at(b.ty->sd, at - b.offset, in)) return f;
+        return nullptr;
+    }
     // Whether another thread may take over a value of this type.
     bool sendable(const Type* t) {
         t = pointee(t);
@@ -810,7 +819,24 @@ struct CxxFlow {
         }
         return false;
     }
-    // A new value for all of a tuple, whose fields are its elements.
+    // std::get<I>(v) has checked which value the variant v holds. Whoever is given it to write to may change all of v.
+    void alternative(const Expr* check) {
+        const Expr* v = strip(check->a->a);
+        while (v->kind == ExprKind::Member || v->kind == ExprKind::Cast) v = strip(v->a);
+        if (!CxxTypes::is_const(v->ty))
+            for (const CxxPlace& x : places(v)) change(x, check->loc);
+    }
+    // '(..., a)' is what an assignment to all of the std::array a becomes, which gives each element a new value.
+    void all_assigned(const Expr* e) {
+        const Expr* a = strip(e->b);
+        if (!ty.is(a->ty, CxxIs::Array) || !a->is_lvalue()) return;
+        const Vec<CxxPlace> whole = places(a);
+        bool parts = false;
+        cxx_each(e->a, [&](const Expr* x) { parts |= x->kind == ExprKind::Member && ty.is(x->a->ty, CxxIs::Array) && x->a->is_lvalue() && places(x->a) == whole; });
+        for (const CxxPlace& x : whole)
+            if (parts) replaced(x, e->loc);
+    }
+    // A new value for all of an object whose elements are its fields.
     void replaced(const CxxPlace& o, SrcLoc at, const Var* except = nullptr) {
         end([&](const CxxLoan& l) { return l.place.held_by(o) || (l.place.path.size() > o.path.size() && l.place.within(o)); }, CxxEnd::Changed, at, except);
     }
@@ -1003,6 +1029,7 @@ struct CxxFlow {
                 }
                 value(e->a);
                 if (built_in_place(e)) copy_fill(built_at(e)->b->a, e->a->b);
+                all_assigned(e);
                 referring = made;
                 return value(e->b);
             case ExprKind::Cond: {
@@ -1015,6 +1042,7 @@ struct CxxFlow {
                 std::swap(st, f);
                 referring = made;
                 CxxValue y = value(e->third());
+                if (const Expr* o = e->third(); o->kind == ExprKind::Call && o->fn && ty.callee(o->fn, o).does(CxxAct::Selects)) alternative(e);
                 st.join(f, e->loc);
                 cxx_add(x.loans, y.loans);
                 return x;
@@ -1364,7 +1392,7 @@ struct CxxFlow {
             for (const CxxHeld& h : direct[i]) {
                 const CxxPlace& to = h.loan.place;
                 if (moves && to.root->is_temp) continue;
-                if (k && k->is(CxxIs::Tuple)) replaced(to, e->loc, a[i].via);
+                if (k && k->is(CxxIs::Inline)) replaced(to, e->loc, a[i].via);
                 change(to, e->loc, !(me && c.effect == CxxEffect::Keeps), a[i].via);
                 frozen(h.loan, e->args()[i]->loc);
                 std::erase_if(st.fill, [&](auto& m) { return (m.first.path.size() > to.path.size() && m.first.within(to))
@@ -1732,17 +1760,19 @@ struct CxxFlow {
     }
     bool copy_of_ref(const Var* v) const { return v->ty->kind == TypeKind::Ref || v->ty->kind == TypeKind::Ptr; }
     // For an object about to be given a new value: what it held does not matter.
-    CxxValue value_quiet(const Expr* e) {
+    // Looks at what e does, with no report and no change to what is known.
+    auto quietly(auto look) {
         CxxState keep = st;
         const bool was = reported_off;
         reported_off = true;
         const usize g = giving.size();
-        CxxValue v = value(strip(e));
+        auto v = look();
         giving.resize(min(g, giving.size()));
         reported_off = was;
         st = std::move(keep);
         return v;
     }
+    CxxValue value_quiet(const Expr* e) { return quietly([&] { return value(strip(e)); }); }
     bool reported_off = false;
 
     // ---- Smart pointers and optionals that may be empty
@@ -1761,9 +1791,7 @@ struct CxxFlow {
             if (s == CxxPlace::target) t = CxxTypes::pointee(t);
             else if (CxxPlace::any_elem(s) || !t->is_struct() || !t->sd) return nullptr;
             else {
-                *in = &ty.cls(t->sd);
-                for (const Field& y : t->sd->fields)
-                    if (y.offset == s) f = &y;
+                f = ty.field_at(t->sd, s, in);
                 if (!f) return nullptr;
                 t = CxxTypes::bare(f->ty);
             }
@@ -1816,11 +1844,11 @@ struct CxxFlow {
         o = strip(o);
         if (o->kind == ExprKind::AddrOf) o = strip(o->a);
         if (o->kind != ExprKind::Member) return false;
-        const CxxClass* in = ty.cls(o->a->ty);
-        if (!in || in->std || in->closure) return false;
-        for (const Field& y : CxxTypes::bare(o->a->ty)->sd->fields)
-            if (y.offset == o->ival && smart(ty.cls(y.ty)) && nullable == (in->facts && in->facts->nullable_fields.contains(y.name))) return *what = "member '" + String(interner().name(y.name)) + "'", true;
-        return false;
+        const CxxClass* in = nullptr;
+        const Type* of = CxxTypes::bare(o->a->ty);
+        const Field* y = of->is_struct() && of->sd ? ty.field_at(of->sd, u32(o->ival), &in) : nullptr;
+        if (!y || in->std || in->closure || !smart(ty.cls(y->ty)) || nullable != (in->facts && in->facts->nullable_fields.contains(y->name))) return false;
+        return *what = "member '" + String(interner().name(y->name)) + "'", true;
     }
     // Whether nothing says that what an element holds is there. The library checks a std::optional when it runs.
     bool element_unknown(const CxxPlace& x, const CxxClass* k, const Expr* o) {

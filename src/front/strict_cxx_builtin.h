@@ -215,6 +215,9 @@
         bool any = false;
         const Var* v = iterator_in(e->a, &any);
         if (v) st.in_range.erase(v);
+        // ++*p writes as *p = 1 does.
+        const CxxLoans through = e->a->ty->is_ptr() ? CxxLoans() : quietly([&] { CxxLoans l; places(e->a, &l); return l; });
+        for (const CxxHeld& h : through) frozen(h.loan, e->loc);
         if (const Expr* x = strip(e->a); x->kind == ExprKind::Var) st.sizes.drop({var_of(x), {}});
         if (!any && e->a->ty->is_ptr() && !(strip(e->a)->kind == ExprKind::Var && strip(e->a)->var->is_temp))
             report(e->loc, 55, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");

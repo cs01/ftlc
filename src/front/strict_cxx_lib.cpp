@@ -374,7 +374,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Terminated, ".c_str __ftl_str_cstr"},
     {CxxAct::Address, "to_address addressof"},
     {CxxAct::Makes, "make_unique make_shared allocate_shared make_optional make_pair make_tuple"},
-    {CxxAct::Selects, "get get_if"},
+    {CxxAct::Selects, "get get_if __ftl_bad_variant"},
     {CxxAct::UsesOnce, R"(sort stable_sort partial_sort nth_element for_each for_each_n find_if find_if_not count_if any_of all_of none_of
         transform accumulate reduce remove_if replace_if copy_if partition stable_partition generate generate_n min_element
         max_element minmax_element lower_bound upper_bound equal_range binary_search adjacent_find unique is_sorted mismatch
