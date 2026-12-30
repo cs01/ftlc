@@ -190,6 +190,8 @@ struct StrictTables {
     UnorderedSet<const Func*> plain_funcs; // declared so far with no annotation
     // What a body does with a string parameter: whether anything may keep it once
     // the call is over, and the parameters it is passed on to.
+    UnorderedSet<const Expr*> star_texts; // printed by '%.*s', so read for as long as a number says
+    UnorderedSet<const Expr*> asm_reads;  // '+' operands
     struct StringUse {
         bool kept = false;
         Vec<Pair<const Func*, u32>> passed;

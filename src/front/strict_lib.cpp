@@ -584,6 +584,14 @@ struct LibCheck {
 
 }
 
+// Declared by the C library, not by some other library's header.
+static bool lib_header(const Func* f) {
+    if (f->runtime) return true;
+    const char* file = nullptr;
+    u32 line = 0;
+    return diag_line_file(f->loc.line, &file, &line) && file && StringView(file).contains("/usr/include/");
+}
+
 // A call by name of a function of the C library, before the tree loses which one it was.
 void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const StringView n = interner().name(f->name);
@@ -608,6 +616,16 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
         && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
         return refuse(loc, "'" + name + "' may use memory the whole program shares, and nothing says that any thread may call it: declare it in "
                            "a types file, or call it from a small '__unsafe' function");
+    // Its header says nothing about a buffer it is given, and no rule here does.
+    if (OwnRules::library(n) == OwnLib::None && !OwnRules::compiler_knows(n) && !n.starts_with("__") && lib_header(f)
+        && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
+        for (usize i = 0; i < args.size() && i < f->ty->params.size(); ++i) {
+            const Type* t = f->ty->params[i];
+            const bool writes = t->is_ptr() && !t->const_pointee && !(t->pcv & Type::cv_const) && !(t->base->cv & Type::cv_const);
+            if (!writes || null_ptr_const(args[i]) || !(t->base->kind == TypeKind::Void || lib_text(t))) continue;
+            return refuse(loc, "nothing says how much memory '" + name + "' writes, so this call can't be checked: declare it with its sizes in a "
+                               "types file, or call it from a small '__unsafe' function that checks them");
+        }
     if (n.starts_with("strto") && args.size() > 1 && f->ty->params[1]->is_ptr() && f->ty->params[1]->base->is_ptr() && !null_at(1)) {
         // What the text was before it became a 'const char *'.
         auto fixed = [&](auto& self, const Expr* e) -> bool {

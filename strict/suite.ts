@@ -18,7 +18,7 @@ const suites = [
 ].filter(s => !only || s.id == only);
 
 // One compile whose verdicts a test states: a whole test file, or one part of a split-file test.
-type Unit = {id: string; suite: string; test: string; part: string; expected: Set<string>; text: (at: string) => string; flags: string; proven: boolean; own: boolean};
+type Unit = {id: string; suite: string; test: string; part: string; expected: Set<string>; text: (at: string) => string; flags: string; proven: boolean; own: boolean; unbounded: boolean};
 const units: Unit[] = [];
 const skipped = new Map<string, number>();
 const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
@@ -106,7 +106,9 @@ for (const s of suites) {
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
         expected: new Set([...expectedLines(own, prefixes), ...headers.flatMap(h => expectedLines(parts.get(h)!, prefixes, h))]),
         text: at => { const k = at.lastIndexOf(":"); return ((k < 0 ? own : parts.get(at.slice(0, k)))?.[+at.slice(k + 1) - 1] ?? "").trim(); },
-        flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r)});
+        flags: [dirs, defs, /safe-c-redeclared=false|-ffreestanding|%clang_cc1/.test(r) ? "--strict-redeclared=off" : ""].filter(Boolean).join(" "), own: /safe-c-ownership=true/.test(r) || /%clang(?!_cc1)/.test(r), proven: /-fsafe-c-bounds=proven/.test(r),
+        // The driver turns bounds safety on by itself, cc1 only where the test says so.
+        unbounded: s.id != "cxx" && /%clang_cc1/.test(r) && !/-fbounds-safety/.test(r)});
     }
   }
 }
@@ -127,7 +129,7 @@ units.forEach((u, i) => {
   const S = `/t/${u.test.split("/").slice(0, -1).join("/")}`, T = `/tmp/s/${i}`;
   if (u.part) script.push(`split /t/${u.test} ${T}`);
   const src = u.part ? `${T}/${u.part}` : `/t/${u.test}`;
-  const bounds = u.proven ? "" : "--strict-bounds=runtime";
+  const bounds = u.proven ? "" : u.unbounded ? "--strict-bounds=off" : "--strict-bounds=runtime";
   script.push(`one ${i} ${src} ${bounds} ${u.own ? "" : "--strict-own=off"} -I ${S} -I ${S}/Inputs ${u.flags.replaceAll("@T@", T).replaceAll("@S@", S)} &`);
   if (i % 8 == 7) script.push("wait");
 });

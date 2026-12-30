@@ -1508,6 +1508,11 @@ struct Parser::StrictBounds {
     }
 
     Val eval(const Expr* e) {
+        Val v = value_of(e);
+        if (e && !p.strict_.star_texts.empty() && p.strict_.star_texts.contains(e) && v.p.kind == Ptr::Wide && !v.p.literal) flat(e->loc, "{}", String(strict_star_text));
+        return v;
+    }
+    Val value_of(const Expr* e) {
         Val v;
         if (!e) return v;
         ++visits[e];
@@ -2664,11 +2669,40 @@ struct Parser::StrictBounds {
     };
     Vec<Later> deferred;
 
+    bool reads_member(const Expr* e, u32 sym) const {
+        return e && ((e->kind == ExprKind::Member && name_of(e).sym == sym) || reads_member(e->a, sym) || reads_member(e->b, sym) || reads_member(e->third(), sym));
+    }
+    // Whether the variable the struct is reached from is set between two parts.
+    bool rebased(const Vec<const Expr*>& parts, const Expr* base, u32 from, u32 to) const {
+        const Var* v = base ? starts_from(base, true) : nullptr;
+        for (u32 k = from + 1; v && k < to; ++k)
+            if (parts[k]->a->kind == ExprKind::Var && parts[k]->a->var == v) return true;
+        return false;
+    }
+    // A pointer and its count are set by two statements with none between them.
+    void between(const Vec<const Expr*>& parts, const Vec<Named>& names) {
+        const auto part = [&](u32 i) { return group(names[i]).size() > 1; };
+        for (u32 i = 0; i < parts.size(); ++i) {
+            const Group g = group(names[i]);
+            if (g.size() < 2) continue;
+            for (u32 j = i + 1; j < parts.size(); ++j) {
+                if (j == i + 1 || names[j].sd != names[i].sd || names[j].sym == names[i].sym) continue;
+                if (names[j].sd ? !contains(g.syms, names[j].sym) : names[j].var == names[i].var || !contains(g.vars, names[j].var)) continue;
+                for (u32 k = i + 1; k < j; ++k)
+                    if (!part(k) && !p.strict_in_unsafe(parts[k]) && separating.insert(parts[k]).second)
+                        deferred.push_back({parts[k]->loc, "this stands between a pointer and its count, which are set together: move it before or "
+                                                           "after them, or use '_Set'"});
+            }
+        }
+    }
+    UnorderedSet<const Expr*> separating;
+
     void add_run(Vec<const Expr*> parts) {
         if (parts.empty()) return;
         const u32 r = u32(runs.size());
         Vec<Named> names;
         for (const Expr* e : parts) names.push_back(name_of(e->a));
+        between(parts, names);
         for (u32 i = 0; i < parts.size(); ++i) {
             const Group g = group(names[i]);
             const bool hidden = p.strict_in_unsafe(parts[i]);
@@ -2677,6 +2711,8 @@ struct Parser::StrictBounds {
                 // The count of a trailing array describes memory that already exists.
                 const Expr* owner = names[i].base && names[i].base->kind == ExprKind::Deref ? names[i].base->a : nullptr;
                 const bool fresh_base = owner && i > 0 && parts[i - 1]->kind == ExprKind::Assign && same(parts[i - 1]->a, owner);
+                // At run time Safe C checks that the length only shrinks.
+                if (owner && !fresh_base && !proven && parts[i]->kind == ExprKind::Assign && !reads_member(parts[i]->b, names[i].sym)) continue;
                 if (owner && !fresh_base)
                     deferred.push_back({parts[i]->loc, what + " is the length of the array at the end of its struct, so it can only be set right "
                                                               "after the pointer to the struct is"});
@@ -2698,6 +2734,7 @@ struct Parser::StrictBounds {
             for (u32 k = 0; k < parts.size(); ++k) {
                 if (!same_object(names[k], names[i])) continue;
                 if (names[k].sd ? !contains(g.syms, names[k].sym) : !contains(g.vars, names[k].var)) continue;
+                if (rebased(parts, names[i].base, min(i, k), max(i, k))) continue;
                 if (names[k].sd) twice |= contains(syms, names[k].sym), syms.push_back(names[k].sym);
                 else twice |= contains(vars, names[k].var), vars.push_back(names[k].var);
                 last = max(last, k);
@@ -2856,6 +2893,10 @@ struct Parser::StrictBounds {
                 flat(loc, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
                           "declare it with the annotation the parameter has", text(bare(a)->a), callee);
                 quiet = was;
+                continue;
+            }
+            if (c.system && (c.name == "strncmp" || c.name == "strncasecmp") && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) {
+                flat(loc, "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", callee, text(a));
                 continue;
             }
             if (s.kind == Ptr::Terminated && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) as_string(e, c, where, i, vals[where[i]].p, loc);
@@ -3160,8 +3201,7 @@ struct Parser::StrictBounds {
         if (d && !d->type.levels.empty() && read(d->type.levels[0], a->a->ty).kind != Ptr::None) return false;
         if (auto it = var_kinds.find(var); it != var_kinds.end() && it->second == Ptr::Terminated) return false;
         const Said s = said(pt, 1, t->base);
-        // One element is all a run-time check would leave of it.
-        return s.kind == Ptr::Terminated || s.kind == Ptr::Unsafe || (s.kind == Ptr::Single && proven);
+        return s.kind == Ptr::Terminated || s.kind == Ptr::Unsafe || s.kind == Ptr::Single;
     }
 
     Val result(const Expr* e, const Callee& c, const Vec<Val>& vals, const Vec<u32>& where, const Vec<Lin>& numbers, const Scope& in) {
@@ -3193,6 +3233,9 @@ struct Parser::StrictBounds {
         // The C library's own headers don't say it, the standard does: these return a string or null.
         static constexpr StringView strings[] = {"getenv", "strdup", "strndup", "strerror", "strsignal", "setlocale", "ctime", "asctime", "gai_strerror"};
         if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && among(c.name, strings)) s.kind = Ptr::Terminated;
+        // From inside the string they were given to the same terminator.
+        static constexpr StringView inside[] = {"strchr", "strrchr", "strstr", "strpbrk"};
+        if (c.system && s.kind == Ptr::Single && !where.empty() && among(c.name, inside) && vals[where[0]].p.kind == Ptr::Terminated) s.kind = Ptr::Terminated;
         v.p = declared(s, t, in, 0);
         v.p.type = rt, v.p.level = 0;
         if (c.pointer) return v;
@@ -3583,11 +3626,11 @@ bool Parser::strict_declared_outside(u32 line) const {
 }
 
 void Parser::strict_bounds_function(Func* f, Stmt* body) {
-    if (f->body_errors || diag_line_in_system_header(f->loc.line)) return;
+    if (diag_line_in_system_header(f->loc.line)) return;
     StrictBounds b{*this, f};
     b.quiet = strict_unsafe(f);
     b.proven = !strict_flag(f, Ann::BoundsUnproven) && !strict_flag(f, Ann::NoBoundsChecks)
-        && (!strict_bounds_runtime || strict_flag(f, Ann::BoundsProven));
+        && (!strict_bounds_runtime || strict_flag(f, Ann::BoundsProven)) && !f->body_errors; // what a refused line set is not known
     b.function(body);
 }
 

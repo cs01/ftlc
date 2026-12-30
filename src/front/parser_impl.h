@@ -2171,6 +2171,10 @@ class Parser : TokenCursor, ParseState, SoftState {
     struct StrictBounds;
     Pair<int, int> strict_alloc_size(const Func* f);
     void strict_told_early(int errors_before);
+    bool strict_counts_itself(const Type* t);
+    bool strict_cast_to_noreturn(SrcLoc loc);
+    bool strict_mentions_field(const Expr* e, u32 field) const;
+    static const char* const strict_star_text;
     void strict_tags_function(Func* f, Stmt* body);
     void strict_init_function(Func* f, Stmt* body);
     void strict_kept_address(const Expr* l, const Expr* r, SrcLoc loc);

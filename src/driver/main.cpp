@@ -263,7 +263,7 @@ struct Options {
     bool reactor = false;
     bool strip = false;
     bool c_before_c23 = false;
-    bool strict = false, strict_dump = false, strict_bounds_runtime = false, strict_own = true, strict_redeclared = true;
+    bool strict = false, strict_dump = false, strict_bounds_runtime = false, strict_bounds_off = false, strict_own = true, strict_redeclared = true;
     bool gnu89_inline = false;
     bool compile_only = false;
     bool syntax_only = false;
@@ -946,7 +946,8 @@ Options parse_args(int argc, char** argv) {
         }
         else if (a.starts_with("--strict-bounds=")) {
             const String mode = a.substr(16);
-            if (mode != "proven" && mode != "runtime") option_error("'%s': expected 'proven' or 'runtime'", a.c_str());
+            if (mode != "proven" && mode != "runtime" && mode != "off") option_error("'%s': expected 'proven', 'runtime' or 'off'", a.c_str());
+            o.strict_bounds_off = mode == "off";
             o.strict_bounds_runtime = mode == "runtime";
         }
         else if (a.starts_with("-j") && (a.size() > 2 || i + 1 < argc)) {
@@ -3177,6 +3178,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::strict_rules = opt.strict && !opt.strict_dump;
     Ftl::strict_bounds_runtime = opt.strict_bounds_runtime;
     Ftl::strict_ownership = opt.strict_own;
+    Ftl::strict_bounds_off = opt.strict_bounds_off;
     Ftl::strict_redeclared = opt.strict_redeclared;
     Ftl::c_stdc_version = opt.c_stdc_version;
     Ftl::gnu89_inline = opt.gnu89_inline;

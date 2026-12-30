@@ -575,6 +575,8 @@ bool Parser::strict_asm(String& tmpl, const Vec<AsmOperand>& outs, const Vec<Asm
                        "in C, or put it inside '__unsafe' if you have checked it yourself", why);
             return false;
         }
+    for (const AsmOperand& o : outs)
+        if (o.con.starts_with('+')) strict_.asm_reads.insert(o.e);
     // This target may have no assembler for it. When only checking, a statement
     // that may change its operands and any memory stands for it.
     if (strict_check_only && !target_is_x64) tmpl.clear(), clobbers.push_back("memory");
@@ -612,6 +614,8 @@ struct Parser::StrictBan {
     UnorderedMap<const StructDef*, UnionOwner> union_owners;
     Vec<u32> nocopy; // tags of structs annotated annotate("safec_nocopy")
     bool nocopy_read = false;
+    Vec<u32> noreturn; // typedefs of functions that never return
+    bool noreturn_read = false;
     UnorderedSet<const Expr*> lists; // initializers already checked
 };
 
@@ -1279,6 +1283,10 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
         // A cast is the only way past the compiler's own check of the two types.
         if (written && !c_types_compatible(fb, tb))
             return refuse(how + " can treat memory as the wrong type: write the function with the parameters and result the pointer's type has");
+        if (written && !cxx() && strict_cast_to_noreturn(loc))
+            if (const Func* g = strict_named(bare); !g || !(g->attrs & FnAttr::NoReturn))
+                return refuse("this function may return, and code that calls it through a 'noreturn' type would run on into whatever comes next: "
+                              "point to a function declared 'noreturn'");
         return false;
     }
 
@@ -1377,6 +1385,37 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
     return false;
 }
 
+bool Parser::strict_mentions_field(const Expr* e, u32 field) const {
+    if (!e) return false;
+    if (e->kind == ExprKind::Var) return strict_field_of(e->var).second == field;
+    return strict_mentions_field(e->a, field) || strict_mentions_field(e->b, field);
+}
+
+// Whether the cast whose '(' is at loc names a typedef declared 'noreturn'.
+bool Parser::strict_cast_to_noreturn(SrcLoc loc) {
+    StrictBan& ban = strict_ban();
+    if (!exchange(ban.noreturn_read, true))
+        for (const LexResult::StrictRec& r : lx_.strict_recs) {
+            if (r.args.empty() || r.args[0].kind != Tok::Ident || plain(interner().name(r.args[0].sym)) != "noreturn") continue;
+            usize k = min<usize>(r.at, toks_.size());
+            u32 name = 0;
+            while (k-- > user_start_ && toks_[k].kind != Tok::Semi && toks_[k].kind != Tok::RBrace) {
+                if (toks_[k].kind == Tok::Ident && (toks_[k + 1].kind == Tok::LParen || (toks_[k + 1].kind == Tok::RParen && toks_[k - 1].kind == Tok::Star)))
+                    name = toks_[k].sym;
+                if (toks_[k].kind == Tok::KwTypedef && name) ban.noreturn.push_back(name);
+            }
+        }
+    if (ban.noreturn.empty()) return false;
+    usize k = pos_;
+    while (k-- > user_start_)
+        if (toks_[k].line == loc.line && toks_[k].col == loc.col) break;
+    for (int d = 0; ++k < pos_ && d >= 0;) {
+        if (toks_[k].kind == Tok::Ident && contains(ban.noreturn, toks_[k].sym)) return true;
+        d += (toks_[k].kind == Tok::LParen) - (toks_[k].kind == Tok::RParen);
+    }
+    return false;
+}
+
 // A call through a pointer knows only the pointer's type, so a function may be
 // stored only in one that makes the same promises.
 void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
@@ -1469,6 +1508,12 @@ bool Parser::strict_nocopy(const Type* t) {
 
 // ---- Calls
 
+// A struct whose last array is as long as a field of it says.
+bool Parser::strict_counts_itself(const Type* t) {
+    const auto it = strict_ban().flexible.find(t->sd);
+    return it != strict_ban().flexible.end() && it->second.count;
+}
+
 // What the pointer an argument was made from points to; an array counts as its elements.
 static Type* original_pointee(const Expr* e) {
     while (e->kind == ExprKind::Cast && (e->a->ty->is_ptr() || e->a->ty->kind == TypeKind::Array)) e = e->a;
@@ -1508,7 +1553,23 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         if (p->kind == ExprKind::AddrOf || p->ty->kind == TypeKind::Array || string_literal_type(p))
             return refuse(args[0], "'" + name + "' is given the address of a variable, which the allocator didn't make: free only what it returned");
     }
+    strict_own().any_decl(f, [&](const OwnFnDecl& d) {
+        if (d.takes.empty() || usize(d.takes_arg) >= args.size()) return false;
+        const Expr* given = args[usize(d.takes_arg)];
+        const Expr* p = given;
+        while (p->kind == ExprKind::Cast && p->a->ty->is_ptr()) p = p->a;
+        if (p->kind != ExprKind::AddrOf && p->ty->kind != TypeKind::Array && !string_literal_type(p)) return false;
+        refuse(given, "'" + name + "' frees what it is given, and this is the address of a variable, which no allocator made");
+        return true;
+    });
     const auto& ps = f->ty->params;
+    // Its count says how long its own array is, so other bytes there would let accesses past the end.
+    for (usize i = 0; !one_of(n, {"free", "realloc", "reallocf"}) && i < args.size() && i < ps.size(); ++i) {
+        Type* t = ps[i]->is_ptr() && !ps[i]->const_pointee && !(ps[i]->pcv & Type::cv_const) ? original_pointee(args[i]) : nullptr;
+        if (t && t->sd && !null_ptr_const(args[i]) && strict_counts_itself(t) && !same_type(Types::unqual(ps[i]->base), t))
+            refuse(args[i], "'" + Types::display(t) + "' keeps the length of its own array, which '" + name + "' could change: set the length only "
+                            "right after the memory is allocated, and copy into the array");
+    }
     auto holds = [&](const Expr* e) -> Type* {
         Type* t = original_pointee(e);
         return t && !strict_plain(t, true) && !(t->kind == TypeKind::Struct && !t->sd->complete) ? t : nullptr;
@@ -1627,6 +1688,9 @@ bool Parser::strict_va_list(const Expr* fmt) {
     return uses <= 1;
 }
 
+const char* const Parser::strict_star_text = "'%.*s' reads as many characters as its number says, and nothing checks that this buffer has them: print "
+                                     "a string, or write the characters with 'fwrite'";
+
 void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc) {
     if (fmt >= args.size() || !strict_refuses(loc)) return;
     if (first == SIZE_MAX && !scan && !cxx() && !strict_va_list(args[fmt]))
@@ -1660,7 +1724,19 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
         if (f[i] != '%') continue;
         if (++i < f.size() && f[i] == '%') continue;
         if (!scan) {
-            for (; i < f.size() && !(std::isalpha(u8(f[i])) && !std::strchr("hlLqjzt", f[i])); ++i) {}
+            bool star = false;
+            for (; i < f.size() && !(std::isalpha(u8(f[i])) && !std::strchr("hlLqjzt", f[i])); ++i)
+                if (f[i] == '*') star = f[i - 1] == '.', ++next;
+            const Expr* text = star && i < f.size() && f[i] == 's' && next < args.size() ? args[next] : nullptr;
+            ++next;
+            if (text && strip(text)->kind != ExprKind::Str) {
+                const Expr* from = strip(text);
+                const Var* v = from->kind == ExprKind::Var && from->ty->kind == TypeKind::Array ? from->var : nullptr;
+                const StrictDecl* d = v ? strict_ann(v) : nullptr;
+                if (v && !(d && (d->type.array.has(Ann::NullTerminated) || (!d->type.levels.empty() && d->type.levels[0].has(Ann::NullTerminated)))))
+                    error(text->loc.line ? text->loc : loc, "{}", strict_star_text);
+                else strict_.star_texts.insert(from);
+            }
             if (i < f.size() && f[i] == 'n')
                 error(loc, "{}", "'%n' writes through an argument and nothing checks where: use the function's result, which is the same count");
             continue;
@@ -1798,6 +1874,19 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
     if (!count || from->kind != ExprKind::AddrOf || from->a->kind != ExprKind::Member) return;
     const Expr* by = count->exprs.empty() ? nullptr : count->exprs[0];
     while (by && by->kind == ExprKind::Cast) by = by->a;
+    const auto [counted_in, count_name] = by && by->kind == ExprKind::Var ? strict_field_of(by->var) : decltype(strict_field_of(by->var)){};
+    // The count becomes 0, which is the smallest of '__counted_by(n)' and not of '__counted_by(4 - n)'.
+    for (usize i = 0; counted_in && i < counted_in->fields.size(); ++i) {
+        const StrictDecl* d = counted_in->fields[i].name ? strict_ann(counted_in, counted_in->fields[i]) : nullptr;
+        for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull})
+            if (const StrictNote* c = d && !d->type.levels.empty() ? d->type.levels[0].get(a) : nullptr; c && !c->exprs.empty()) {
+                const Expr* x = c->exprs[0];
+                while (x->kind == ExprKind::Cast) x = x->a;
+                if (x->kind != ExprKind::Var && strict_mentions_field(x, count_name))
+                    return error(n.loc, "'_Take' sets the count to 0, and '{}' is also counted by it: take both pointers out before the count changes",
+                                 interner().name(counted_in->fields[i].name));
+            }
+    }
     // '*(&s->p)' doesn't name the field that the count is beside.
     usize k = at;
     while (k < toks_.size() && !(toks_[k].kind == Tok::Ident && toks_[k].sym == interner().intern("__typeof__")) && k < at + 8) ++k;

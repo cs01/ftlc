@@ -91,6 +91,7 @@ struct Parser::StrictInit {
         switch (e->kind) {
             case ExprKind::Var: return read(e);
             case ExprKind::AddrOf:
+                if (p.strict_.asm_reads.contains(e->a)) eval(e->a);
                 if (e->a->kind == ExprKind::Var) return given(e->a->var);
                 break;
             case ExprKind::Cast:
@@ -98,6 +99,7 @@ struct Parser::StrictInit {
                 break;
             case ExprKind::Assign:
                 if (e->a->kind != ExprKind::Var) break;
+                if (p.strict_.asm_reads.contains(e->a)) eval(e->a);
                 eval(e->b);
                 return given(e->a->var);
             case ExprKind::LogNot:
