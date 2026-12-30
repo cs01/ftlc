@@ -42,6 +42,7 @@
     CxxLoans elements(const Expr* o, SrcLoc at) {
         CxxLoans l = borrow(o, at);
         for (CxxHeld& h : l) read(h.loan.place, at), h.loan.place = h.loan.place.step(CxxPlace::elem);
+        cxx_once(l);
         return l;
     }
     CxxValue owner_word(const Expr* e, const Expr* o) {

@@ -431,8 +431,16 @@ struct CxxPlace {
     bool operator<(const CxxPlace& o) const { return root != o.root ? root < o.root : path < o.path; }
     CxxPlace step(u32 s) const {
         CxxPlace r = *this;
-        if (r.path.size() < 8) r.path.push_back(s);
+        if (r.path.size() < 8 && !(s == elem && inner_elem())) r.path.push_back(s);
         return r;
+    }
+    // Three elements deep, a place also stands for everything deeper: what a call returned from inside
+    // what a call returned would otherwise be a new place each time a loop goes round.
+    bool inner_elem() const { return path.size() >= 3 && std::all_of(path.end() - 3, path.end(), any_elem); }
+    bool cut_short() const { return path.size() >= 8 || inner_elem(); }
+    // Whether it may be part of o, given that what is past the end of a place cut short is not known.
+    bool maybe_within(const CxxPlace& o) const {
+        return within(o) || (cut_short() && root == o.root && path.size() < o.path.size() && std::equal(path.begin(), path.end(), o.path.begin(), meets));
     }
     // The element a range-for visits in this pass, and those of the passes before it, which are other elements.
     static constexpr u32 passes = 0xC0000000u;
@@ -448,7 +456,7 @@ struct CxxPlace {
     }
     // Whether it is storage that o manages, not part of o itself.
     bool held_by(const CxxPlace& o) const {
-        return within(o) && std::any_of(path.begin() + isize(o.path.size()), path.end(), any_elem);
+        return maybe_within(o) && (cut_short() || std::any_of(path.begin() + isize(o.path.size()), path.end(), any_elem));
     }
     bool from_caller() const { return !path.empty() && path[0] == target; }
 };
@@ -481,6 +489,13 @@ static void cxx_add(CxxLoans& to, const CxxLoans& from) {
         if (!std::ranges::contains(to, h) && to.size() < 64) to.push_back(h);
 }
 
+// Two borrows that were different can be the same once both have ended. Left twice, each round of a loop adds one more.
+static void cxx_once(CxxLoans& l) {
+    for (usize i = 1; i < l.size();)
+        if (std::find(l.begin(), l.begin() + isize(i), l[i]) != l.begin() + isize(i)) l.erase(l.begin() + isize(i));
+        else ++i;
+}
+
 struct CxxUnset {
     bool maybe = false;
     SrcLoc at{}; // the branch that leaves it unset
@@ -498,7 +513,11 @@ struct CxxState {
         auto keys = [](auto& a, auto& b) {
             return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](auto& x, auto& y) { return x.first == y.first; });
         };
-        return dead == o.dead && held == o.held && fill == o.fill && in_range == o.in_range && some == o.some && keys(moved, o.moved) && keys(unset, o.unset);
+        // Which borrow was found first says nothing: compared in order, two rounds that only swap them never settle.
+        const auto loans = [](auto& x, auto& y) {
+            return x.first == y.first && x.second.size() == y.second.size() && std::ranges::all_of(x.second, [&](const CxxHeld& h) { return std::ranges::contains(y.second, h); });
+        };
+        return dead == o.dead && held.size() == o.held.size() && std::equal(held.begin(), held.end(), o.held.begin(), loans) && fill == o.fill && in_range == o.in_range && some == o.some && keys(moved, o.moved) && keys(unset, o.unset);
     }
     void join(const CxxState& o, SrcLoc branch = {}) {
         if (o.dead) return;
@@ -574,15 +593,18 @@ struct CxxFlow {
         }
     }
     void end(const std::function<bool(const CxxLoan&)>& which, CxxEnd how, SrcLoc at, const Var* except = nullptr) {
-        for (auto& [v, l] : st.held)
-            if (v != except)
-                for (CxxHeld& h : l)
-                    if (h.end == CxxEnd::Live && which(h.loan)) h.end = how, h.why = at;
+        for (auto& [v, l] : st.held) {
+            if (v == except) continue;
+            bool any = false;
+            for (CxxHeld& h : l)
+                if (h.end == CxxEnd::Live && which(h.loan)) h.end = how, h.why = at, any = true;
+            if (any) cxx_once(l);
+        }
     }
     // A write that may free or move what o manages.
     void change(const CxxPlace& o, SrcLoc at, bool elements = true, const Var* except = nullptr) {
         if (o.path.empty()) st.in_range.erase(o.root);
-        std::erase_if(st.some, [&](auto& x) { return x.first.within(o); });
+        std::erase_if(st.some, [&](auto& x) { return x.first.maybe_within(o); });
         end([&](const CxxLoan& l) { return (l.place.held_by(o) && (elements || l.iter)) || from_method(l.place, o); }, CxxEnd::Changed, at, except);
     }
     // What a method of an object returned may be in any field, and o is, or is part of, one of them.
@@ -596,7 +618,7 @@ struct CxxFlow {
     }
     // A new value for all of a tuple, whose fields are its elements.
     void replaced(const CxxPlace& o, SrcLoc at, const Var* except = nullptr) {
-        end([&](const CxxLoan& l) { return l.place.path.size() > o.path.size() && l.place.within(o); }, CxxEnd::Changed, at, except);
+        end([&](const CxxLoan& l) { return l.place.held_by(o) || (l.place.path.size() > o.path.size() && l.place.within(o)); }, CxxEnd::Changed, at, except);
     }
 
     // ---- Expressions
@@ -832,6 +854,7 @@ struct CxxFlow {
 
     static CxxLoans& read_only(CxxLoans& l) {
         for (CxxHeld& h : l) h.loan.writes = false;
+        cxx_once(l);
         return l;
     }
     void set(const Var* v, CxxLoans l) {
@@ -1774,10 +1797,12 @@ struct CxxFlow {
             frozen(h.loan, at);
         }
         // Said once, where the reference is made.
-        for (auto& [v, held] : st.held)
+        for (auto& [v, held] : st.held) {
             for (CxxHeld& h : held)
                 if (std::ranges::contains(told, h)) h.loan.frozen = 3;
                 else if (h.loan.frozen && std::ranges::contains(l, h)) h.loan.frozen = 0;
+            cxx_once(held);
+        }
     }
     void frozen(const CxxLoan& l, SrcLoc at) {
         if (l.frozen == 1)
@@ -1872,7 +1897,11 @@ struct CxxFlow {
     }
     void rename(u32 from, u32 to) {
         for (auto& [v, l] : st.held)
-            for (CxxHeld& h : l) std::ranges::replace(h.loan.place.path, from, to);
+            if (std::ranges::any_of(l, [&](const CxxHeld& h) { return std::ranges::contains(h.loan.place.path, from); })) {
+                CxxLoans renamed;
+                for (CxxHeld h : l) std::ranges::replace(h.loan.place.path, from, to), cxx_add(renamed, {h});
+                l = std::move(renamed);
+            }
     }
     void loop(const Stmt* s, const std::function<void(CxxState&)>& test, const std::function<void()>& step, bool body_first) {
         Exits x;
@@ -2003,12 +2032,15 @@ struct CxxFlow {
                     if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || k->name == "std::optional") && k->borrows)
                         report(v->loc, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");
                 if (auto it = pass_of.find(v); it != pass_of.end())
-                    if (auto l = st.held.find(v); l != st.held.end())
+                    if (auto l = st.held.find(v); l != st.held.end()) {
                         for (CxxHeld& h : l->second) {
                             Vec<u32>& path = h.loan.place.path;
+                            if (h.loan.place.cut_short()) continue; // it stands for elements of other passes too
                             if (!path.empty() && path.back() == CxxPlace::elem) path.back() = CxxPlace::pass(it->second);
                             else path.push_back(CxxPlace::pass(it->second));
                         }
+                        cxx_once(l->second);
+                    }
                 st.unset.erase(v);
                 full();
                 return;
@@ -2124,6 +2156,7 @@ struct CxxFlow {
                 for (auto& [v, l] : thrown.held)
                     for (CxxHeld& h : l)
                         if (h.end == CxxEnd::Live && !h.loan.place.from_caller() && !earlier.contains(CxxUnit::key(h.loan.at))) h.end = CxxEnd::Handler;
+                for (auto& [v, l] : thrown.held) cxx_once(l);
                 Vec<const Stmt*> handlers(s->list().begin(), s->list().end());
                 if (s->init) handlers.push_back(s->init);
                 for (const Stmt* h : handlers) {
