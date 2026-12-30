@@ -1428,7 +1428,6 @@ struct CxxFlow {
                 bool dflt = false;
                 st.dead = true;
                 walk_cases(s->body, entry, dflt);
-                for (const Stmt* y : s->list()) walk_cases(y, entry, dflt);
                 loops.pop_back(), switches.pop_back();
                 st.join(x.brk, s->loc);
                 if (!dflt) st.join(entry, s->loc);

@@ -252,6 +252,28 @@ struct CxxRules {
         }
     }
 
+    // Where parameter i of the function is written: facts know it for annotated functions, the tokens for the others.
+    SrcLoc param_loc(const CxxFnFacts* facts, usize i) {
+        if (facts) return i < facts->param_locs.size() ? facts->param_locs[i] : fn->loc;
+        const auto& t = p.toks_;
+        usize k = p.user_start_; // library tokens before it can have the same line and column
+        while (k < t.size() && !(t[k].loc().line == fn->loc.line && t[k].loc().col == fn->loc.col)) ++k;
+        while (k < t.size() && t[k].kind != Tok::LParen && t[k].kind != Tok::Semi) ++k;
+        if (k >= t.size() || t[k].kind != Tok::LParen) return fn->loc;
+        SrcLoc at = fn->loc;
+        int depth = 0, angles = 0;
+        for (++k; k < t.size(); ++k) {
+            const Tok w = t[k].kind;
+            if (!depth && !angles && (w == Tok::Comma || w == Tok::RParen)) {
+                if (!i-- || w == Tok::RParen) return at;
+                continue;
+            }
+            depth += (w == Tok::LParen || w == Tok::LBrace || w == Tok::LBrack) - (w == Tok::RParen || w == Tok::RBrace || w == Tok::RBrack);
+            angles += w == Tok::Lt ? 1 : w == Tok::Gt ? -1 : w == Tok::Shr && angles ? -min(angles, 2) : 0;
+            if (w == Tok::Ident && !depth && !angles) at = t[k].loc();
+        }
+        return fn->loc;
+    }
     void callables(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, usize self, usize first, usize n) {
         const bool wraps = obj && obj->name == "std::function" && (c.ctor || c.op_assign);
         for (usize i = first; i < n; ++i) {
@@ -336,7 +358,7 @@ struct CxxRules {
         }
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* t = fn->ty->params[i];
-            const SrcLoc at = facts && i - fn->hidden < facts->param_locs.size() ? facts->param_locs[i - fn->hidden] : fn->loc;
+            const SrcLoc at = param_loc(facts, i - fn->hidden);
             if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.shareable(t)))
                 report(at, "the coroutine could write through this later, while its caller has a reference to the same object: take it by value or by const reference");
             else if (task && ty.borrows(t) && !ty.sendable(t))
@@ -421,7 +443,7 @@ struct CxxRules {
             const Type* t = CxxTypes::pointee(pt);
             const CxxClass* k = ty.cls(t);
             if ((t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func) || (k && k->view && !k->closure && !k->name.starts_with("std::pmr")))
-                report(facts && i - fn->hidden < facts->param_locs.size() ? facts->param_locs[i - fn->hidden] : fn->loc,
+                report(param_loc(facts, i - fn->hidden),
                        "through this parameter the function could make the caller's view point at something shorter-lived: return the new view");
         }
     }
