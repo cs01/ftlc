@@ -753,6 +753,9 @@ struct CxxFlow {
             } else if (me && obj && obj->owner && c.system && CxxTypes::const_twin(f)) writes = false;
             const bool moves = pt->kind == TypeKind::Ref && pt->rref && !pt->copy_in;
             if (!me && c.std && !moves && (c.ctor || !(c.method || library_writes(c.member)))) writes = false;
+            // A method of a class with a writable reference writes through it even when it is const.
+            if (me && !c.std && !c.system && f->const_method && obj && obj->borrows && obj->writes && !obj->closure && !c.ctor)
+                for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc, true, a[i].via);
             if (!writes) continue;
             for (const CxxHeld& h : direct[i]) {
                 if (moves && h.loan.place.root->is_temp) continue;
@@ -769,7 +772,7 @@ struct CxxFlow {
                 for (const CxxHeld& h : inner[i])
                     if (h.loan.writes) change(h.loan.place, e->loc, true, a[i].via);
         }
-        if (c.std && n > self) library_overlap(e, f, c, direct, self, c.method ? first : self + 1, n);
+        if (c.std && n > self) library_overlap(e, f, c, direct, inner, self, c.method ? first : self + 1, n);
         else overlap(e, f, c, direct, inner, self, n);
 
         // Moved by the call, not before its other arguments are read.
@@ -972,9 +975,14 @@ struct CxxFlow {
     void freed_by_call(const CxxLoan& l) {
         report(l.at, "this borrows from " + name(l.place.root) + ", and a call that takes both can free what it borrows: pass a copy, or make the calls apart");
     }
-    void library_overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, usize self, usize first, usize n) {
+    void library_overlap(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize first, usize n) {
         const bool swaps = c.member == "swap" || c.member == "exchange";
         if (!swaps && !(c.method && !f->const_method && (c.effect == CxxEffect::Keeps || c.effect == CxxEffect::Invalidates) && !c.ctor)) return;
+        if (const usize x = first - c.method; swaps && x + 1 < n && ty.borrows(CxxTypes::pointee(f->ty->params[x])) && ty.writes(CxxTypes::pointee(f->ty->params[x])))
+            for (const CxxHeld& p : inner[x])
+                for (const CxxHeld& q : inner[x + 1])
+                    if (overlaps(p.loan.place, q.loan.place))
+                        report(e->loc, "both of these may point to the same memory, and code given both could free what one points to through the other: keep them apart, or store indices");
         for (usize i = first; i < n; ++i)
             for (const CxxHeld& x : direct[self])
                 for (const CxxHeld& y : direct[i]) {
