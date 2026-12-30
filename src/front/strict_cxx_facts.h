@@ -44,6 +44,13 @@ struct CxxUnit {
     // function bodies, and its lines are counted from 1 like the unit's.
     UnorderedSet<u64> sites;
     UnorderedSet<u64> signs; // of + and -, written in the unit
+    // Uses of a class as a range, checked once its begin() and end() are parsed.
+    struct Range {
+        SrcLoc at;
+        const StructDef* sd;
+        bool loop;
+    };
+    Vec<Range> ranges;
     UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
     UnorderedSet<String> own_std; // the classes the unit's own standard headers declare

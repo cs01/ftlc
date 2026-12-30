@@ -95,10 +95,10 @@ struct CxxTypes {
         bool arg_const = false;
         for (auto& [n, a] : sd->bindings)
             if (a.ty) {
-                if (c.std || c.owner) c.borrows |= borrows(a.ty);
+                if (c.std || c.owner) c.borrows |= borrows(a.ty), c.writes |= writes(a.ty);
                 arg_const |= is_const(a.ty);
             }
-        if (arg_const) c.writes = false;
+        if (arg_const && c.view) c.writes = false;
         if (!c.std && !c.owner)
             for (const Field& f : sd->fields)
                 {
@@ -660,11 +660,14 @@ struct CxxFlow {
                     if (h.loan.writes) change(h.loan.place, e->loc);
                 for (const CxxHeld& h : a[i].loans)
                     if (auto it = st.held.find(h.loan.place.root); it != st.held.end()) use(CxxLoans(it->second));
-                for (usize j = first; c.std && j < n; ++j)
-                    for (const CxxHeld& x : j == i ? CxxLoans() : a[j].loans)
+                for (usize j = first; c.std && j < n; ++j) {
+                    CxxLoans read = inner[j];
+                    if (j != i) cxx_add(read, a[j].loans);
+                    for (const CxxHeld& x : read)
                         for (const CxxHeld& y : inner[i])
-                            if (y.loan.writes && !k_scalar(y.loan.place) && x.loan.place.within(y.loan.place))
+                            if (y.loan.writes && !k_scalar(y.loan.place) && (j == i || !std::ranges::contains(a[j].loans, x) ? x.loan.place.held_by(y.loan.place) : x.loan.place.within(y.loan.place)))
                                 report(e->args()[i]->loc, "this lambda can change " + name(x.loan.place.root) + ", which the algorithm is still reading: collect the changes and make them after the call");
+                }
                 continue;
             }
             bool writes = me ? !f->const_method : ty.param_writes(f, i), elements = true;
@@ -889,7 +892,7 @@ struct CxxFlow {
             const Type* pt = f->ty->params[i];
             const bool w = (c.method && i == self) ? !f->const_method : ty.param_writes(f, i);
             for (const CxxHeld& h : direct[i]) fn(h.loan, w && !(pt->kind == TypeKind::Ref && pt->rref));
-            for (const CxxHeld& h : inner[i]) fn(h.loan, h.loan.writes && w);
+            for (const CxxHeld& h : inner[i]) fn(h.loan, h.loan.writes && (w || (!(c.method && i == self) && ty.writes(CxxTypes::pointee(pt)))));
         };
         for (usize i = self; i < n; ++i)
             for (usize j = i + 1; j < n; ++j) {
@@ -899,7 +902,7 @@ struct CxxFlow {
                 each(i, [&](const CxxLoan& x, bool wx) {
                     // A pair of iterators is one range.
                     each(j, [&](const CxxLoan& y, bool wy) { 
-                        if (!(wx || wy) || (x.iter && y.iter) || !overlaps(x.place, y.place)) return;
+                        if (!(wx || wy) || (x.iter && y.iter && !c.ctor) || !overlaps(x.place, y.place)) return;
                         bad = true;
                         if (wx && y.place.held_by(x.place)) freed.push_back({y});
                         if (wy && x.place.held_by(y.place)) freed.push_back({x});
