@@ -133,6 +133,16 @@ bool Parser::strict_cxx_unused() {
     return any;
 }
 
+// A function made from a template is placed at the start of its declaration, not at its name, where its annotations are kept.
+void Parser::strict_cxx_instance(usize pattern, SrcLoc loc) {
+    for (usize i = pattern; i < toks_.size() && toks_[i].kind != Tok::Eof && toks_[i].kind != Tok::Semi && toks_[i].kind != Tok::LBrace; ++i)
+        if (auto it = cxx_unit.fn_at.find(CxxUnit::key(toks_[i].loc())); it != cxx_unit.fn_at.end()) {
+            const u32 facts = it->second;
+            cxx_unit.fn_at.try_emplace(CxxUnit::key(loc), facts);
+            return;
+        }
+}
+
 void Parser::strict_cxx_function(Func* f, Stmt* body) {
     if (soft_depth > 0 || !f || !body) return;
     if (strict_dump && !diag_line_in_system_header(f->loc.line)) strict_cxx_dump(f, body);

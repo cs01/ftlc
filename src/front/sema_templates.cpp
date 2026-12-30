@@ -6860,6 +6860,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     f->ns = td->ns;
     f->ty = ty;
     f->loc = loc;
+    if (strict_cxx && !td->runtime) strict_cxx_instance(td->pos, loc);
     f->hidden = ty->base->is_aggregate() ? 1 : 0;
     f->runtime = td->runtime;
     if (td->runtime && !prog_.rt_fn_attrs.empty())

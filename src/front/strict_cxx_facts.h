@@ -64,6 +64,7 @@ struct CxxUnit {
         u64 moved = 0; // which arguments were std::move(x), which the tree forgets
     };
     UnorderedMap<u64, Named> named; // by the place of the call
+    UnorderedSet<u64> writable; // where a built-in string or vector is named to call a method that hands out writable elements
     UnorderedSet<u64> taken; // where a variable is named in std::move() or a cast to T&&, which the tree may not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
     // Verdicts of the rules run at each member access and braced list, once a class is complete. Working them out each time doubled the check's time on a large unit.
@@ -96,6 +97,7 @@ StringView cxx_public_function(StringView name);
 // What the runtime function a string or vector operation became does with each argument (strict_cxx_lib.cpp), or empty.
 bool cxx_builtin_known(StringView cls, StringView member);
 StringView cxx_runtime_effects(StringView name);
+bool cxx_lib_writable_form(StringView member);
 bool cxx_lib_uses_once(StringView name);
 bool cxx_lib_type_listed(StringView name);
 bool cxx_lib_function_listed(StringView name);

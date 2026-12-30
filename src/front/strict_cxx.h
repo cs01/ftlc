@@ -35,6 +35,7 @@
     void strict_cxx_function_type(const Type* sig, SrcLoc loc);
     void strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc);
     void strict_cxx_format(const Vec<Expr*>& args, usize fmt, SrcLoc loc);
+    void strict_cxx_instance(usize pattern, SrcLoc loc);
     void strict_cxx_moved(const Expr* v);
     void strict_cxx_taken(const Expr* x, SrcLoc loc);
     void strict_cxx_function_try(SrcLoc loc);
