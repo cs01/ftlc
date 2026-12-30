@@ -97,7 +97,7 @@ static bool covered_by_unsafe(const Vec<Token>& t, const Vec<LexResult::StrictRe
 // Whether the parser's current code is checked: written by the user, not in a
 // system header, not tried speculatively, and not inside __unsafe.
 bool Parser::strict_refuses(SrcLoc loc) const {
-    return strict_rules && !soft_depth && !in_runtime() && !diag_line_in_system_header(loc.line)
+    return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && !diag_line_in_system_header(loc.line)
         && !covered_by_unsafe(toks_, lx_.strict_recs, user_start_, pos_, true);
 }
 
@@ -139,7 +139,9 @@ static bool unsafe_ahead(const Vec<Token>& t, usize k) {
 
 void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next) {
     const Vec<Token>& t = lx.tokens;
-    if (diag_line_in_system_header(t[a].line)) return;
+    // Safe C++ believes what a trusted header's attributes say, so they are kept too.
+    const bool trusted = diag_line_in_system_header(t[a].line);
+    if (trusted && !strict_cxx) return;
     for (usize k = a; k < b;) {
         usize e = k;
         for (int d = 0; e < b && !(d == 0 && t[e].kind == Tok::Comma); ++e) d += nesting(t[e].kind);
@@ -157,6 +159,7 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
         rec.at = u32(w), rec.kind = u8(Ann::Count), rec.used = true, rec.loc = loc;
         rec.args.insert(rec.args.end(), t.begin() + isize(at), t.begin() + isize(e));
         lx.strict_recs.push_back(std::move(rec));
+        if (trusted) continue;
 
         // Another way to write __unsafe.
         if (n == "suppress" && at + 2 < e && t[at + 2].kind == Tok::StrLit && lx.strings[usize(t[at + 2].ival)].starts_with("safe-c")) {

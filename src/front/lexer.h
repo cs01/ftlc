@@ -433,6 +433,8 @@ extern bool x87_long_double;
 extern bool c_before_c23;
 // --strict: refuse code that is not proven memory safe (front/strict.cpp).
 extern bool strict_safe;
+// --strict on C++ input: Safe C++'s rules (front/strict_cxx.cpp). Safe C's are off then: strict_safe and strict_rules are false.
+extern bool strict_cxx;
 // --strict-bounds=runtime: only functions annotated __bounds_proven prove every index.
 extern bool strict_bounds_runtime;
 // --strict-dump: print what was recorded for each annotated declaration.

@@ -1,7 +1,9 @@
 // Scores `ftlc --strict` against every Safe C and Safe C++ test that states its
 // verdicts with -verify: Sema, Frontend and CIR for C, SemaCXX for C++.
 // check.ts is the quick loop on the Sema tests; this is the whole picture.
-// Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx] [--filter RE] [--show NAME]
+// Usage: bun strict/suite.ts [--suite sema|frontend|cir|cxx] [--filter RE] [--show NAME] [--plain]
+// --plain compiles without --strict: what fails then is FTLC's own C++ support, not a rule.
+// build/strict-messages.tsv gets every error, with whether its line was expected.
 import {readdirSync, readFileSync, writeFileSync} from "fs";
 import {spawnSync} from "child_process";
 import {join, resolve} from "path";
@@ -9,7 +11,7 @@ import {join, resolve} from "path";
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
 const top = resolve(import.meta.dir, "..");
 const root = resolve(process.env.SAFEC_TESTS_ROOT ?? `${process.env.HOME}/git/safe-c-release-0.5.26/src/clang/test`);
-const only = arg("--suite"), filter = new RegExp(arg("--filter", ".")), show = arg("--show");
+const only = arg("--suite"), filter = new RegExp(arg("--filter", ".")), show = arg("--show"), plain = process.argv.includes("--plain");
 const suites = [
   {id: "sema", dir: "Sema", re: /^safe-c-.*\.c$/},
   {id: "frontend", dir: "Frontend", re: /^safe-c-.*\.c$/},
@@ -18,18 +20,21 @@ const suites = [
 ].filter(s => !only || s.id == only);
 
 // One compile whose verdicts a test states: a whole test file, or one part of a split-file test.
-type Unit = {id: string; suite: string; test: string; part: string; expected: Set<number>; flags: string; proven: boolean};
+type Unit = {id: string; suite: string; test: string; part: string; expected: Set<number>; flags: string; why: Map<number, string>; proven: boolean};
 const units: Unit[] = [];
 const skipped = new Map<string, number>();
 const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
 
-function expectedLines(lines: string[]): Set<number> {
+// The expected lines, and the text each wants.
+function expectedLines(lines: string[], why = new Map<number, string>()): Set<number> {
   const e = new Set<number>();
   lines.forEach((l, i) => {
     for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+)?(?:\s+\d+\+?)?\s*\{\{/g)) {
       if (/\s0\+\s*\{\{$/.test(m[0])) continue; // "0+" is optional
       const at = m[1];
-      e.add(!at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1));
+      const n = !at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1);
+      const text = l.slice(m.index! + m[0].length).split("}}")[0];
+      e.add(n); why.set(n, (why.has(n) ? why.get(n) + " ## " : "") + text);
     }
   });
   return e;
@@ -69,9 +74,10 @@ for (const s of suites) {
       const part = input == "%s" ? "" : input.slice(3);
       if (seen.has(part)) continue;
       seen.add(part);
-      const dirs = [...r.matchAll(/(?:-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `-I ${x[1] == "%t" ? "@T@" : "@S@"}${x[2] ?? ""}`).join(" ");
+      const dirs = [...r.matchAll(/(-I|-isystem|-iquote)\s*(%t|%S)(\/[\w./+-]+)?/g)].map(x => `${x[1]} ${x[2] == "%t" ? "@T@" : "@S@"}${x[3] ?? ""}`).join(" ");
+      const why = new Map<number, string>();
       units.push({id: `${s.id}:${rel}${part ? "#" + part : ""}`, suite: s.id, test: rel, part,
-        expected: expectedLines(part ? parts.get(part)! : lines), flags: dirs, proven: /-fsafe-c-bounds=proven/.test(r)});
+        expected: expectedLines(part ? parts.get(part)! : lines, why), why, flags: dirs, proven: /-fsafe-c-bounds=proven/.test(r)});
     }
   }
 }
@@ -83,7 +89,7 @@ split() { # test file, directory
 }
 one() { # index, source, flags...
   i=$1; src=$2; shift 2
-  FTLC_NOCACHE=1 timeout 20 build/ftlc --strict -fsyntax-only -I strict/include "$@" -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
+  FTLC_NOCACHE=1 timeout 20 build/ftlc ${plain ? "" : "--strict"} -fsyntax-only -I strict/include "$@" -include strict/include/safec.h --diagnostics-format=json "$src" > /tmp/o/$i 2>&1
   echo $? > /tmp/o/$i.rc
 }
 `];
@@ -98,7 +104,9 @@ units.forEach((u, i) => {
 });
 script.push("wait", `for i in $(seq 0 ${units.length - 1}); do echo "@@$i $(cat /tmp/o/$i.rc)"; cat /tmp/o/$i; done`);
 const hasBoundsFlag = /strict-bounds/.test(readFileSync(join(top, "src/driver/main.cpp"), "utf8"));
-const r = spawnSync("podman", ["run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-v", `${root}:/t:ro`, "ftlc-llvm", "bash", "-s"],
+const r = spawnSync("podman", ["run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-v", `${root}:/t:ro`,
+  // Where %S/../../../safe-cxx-std leads from inside the container.
+  "-v", `${resolve(root, "../../safe-cxx-std")}:/safe-cxx-std:ro`, "ftlc-llvm", "bash", "-s"],
   {encoding: "utf8", maxBuffer: 1 << 29, input: hasBoundsFlag ? script.join("\n") : script.join("\n").replaceAll("--strict-bounds=runtime", "")});
 if (r.status !== 0) console.error(r.stderr.slice(0, 2000));
 const results = new Map<number, {rc: number; lines: string[]}>();
@@ -108,7 +116,7 @@ for (const p of (r.stdout ?? "").split(/^@@/m).slice(1)) {
 }
 
 const tot = new Map<string, {units: number; exact: number; caught: number; missed: number; extra: number; crashed: number}>();
-const rows: string[] = [];
+const rows: string[] = [], said: string[] = [];
 units.forEach((u, i) => {
   const res = results.get(i) ?? {rc: 99, lines: []};
   const file = (u.part || u.test).split("/").pop()!;
@@ -129,6 +137,8 @@ units.forEach((u, i) => {
   t.units++; t.caught += c; t.missed += m; t.extra += e;
   if (res.rc > 1) t.crashed++;
   if (!m && !e && res.rc <= 1) t.exact++;
+  for (const x of msgs) said.push(`${u.expected.has(+x.split(":")[0]) ? "expected" : "extra"}\t${u.id}\t${x}`);
+  for (const x of u.expected) said.push(`${got.has(x) ? "caughtline" : "missed"}\t${u.id}\t${x}: ${u.why.get(x) ?? ""}`);
   rows.push(`${u.id}\t${res.rc}\t${c}\t${m}\t${e}`);
   if (show && u.id.includes(show)) {
     console.log(`${u.id}: rc ${res.rc}; missed lines ${[...u.expected].filter(x => !got.has(x)).join(" ")}`);
@@ -136,6 +146,7 @@ units.forEach((u, i) => {
   }
 });
 writeFileSync(join(top, "build/strict-suite.tsv"), "unit\trc\tcaught\tmissed\textra\n" + rows.join("\n") + "\n");
+writeFileSync(join(top, "build/strict-messages.tsv"), said.join("\n") + "\n");
 console.log("suite     units  exact  refused lines caught  wrongly refused  crashes");
 const sum = {units: 0, exact: 0, caught: 0, missed: 0, extra: 0, crashed: 0};
 for (const [k, t] of tot) {

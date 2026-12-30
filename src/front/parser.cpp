@@ -29,8 +29,10 @@ Program Parser::run() {
         else top_level();
     }
     // An annotation after the last declaration belongs to no declaration's tokens.
-    for (LexResult::StrictRec& r : lx_.strict_recs) strict_unattached(r);
-    strict_ban_end();
+    if (!strict_cxx) {
+        for (LexResult::StrictRec& r : lx_.strict_recs) strict_unattached(r);
+        strict_ban_end();
+    }
     lib_prefix_ = false;
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
@@ -928,14 +930,14 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         kept.clear();
         return more;
     };
-    if (strict_safe)
+    if (strict_safe || strict_cxx)
         for (usize i = from; i < t.size(); ++i)
             if (t[i].kind == Tok::Ident && ann_token(t[i].sym) != Ann::Count) {
                 if (t[i].sym >= special.size()) special.resize(t[i].sym + 1, 0);
                 special[t[i].sym] = 1;
             }
     // The lexer's marks do not list the annotation tokens.
-    bool marked = !strict_safe && lx.marks.covers(from, t.size());
+    bool marked = !strict_safe && !strict_cxx && lx.marks.covers(from, t.size());
     const usize marks_from = lx.marks.begin, unit_size = t.size() - from;
     const u32 *mark = lx.marks.at.data(), *mark_end = mark + lx.marks.at.size();
     for (usize i = from; i < t.size();) {
@@ -990,7 +992,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             continue;
         }
         // What Safe C's own '__unsafe' expands to.
-        if (strict_safe && t[i].kind == Tok::LBrack && i + 9 < t.size() && t[i + 1].kind == Tok::LBrack && t[i + 2].kind == Tok::Ident
+        if ((strict_safe || strict_cxx) && t[i].kind == Tok::LBrack && i + 9 < t.size() && t[i + 1].kind == Tok::LBrack && t[i + 2].kind == Tok::Ident
             && t[i + 3].kind == Tok::ColonColon && t[i + 4].kind == Tok::Ident && t[i + 5].kind == Tok::LParen && t[i + 6].kind == Tok::StrLit
             && interner().name(t[i + 2].sym) == "clang" && interner().name(t[i + 4].sym) == "suppress" && lx.strings[t[i + 6].str] == "safe-c"
             && t[i + 8].kind == Tok::RBrack && t[i + 9].kind == Tok::RBrack) {
@@ -1000,7 +1002,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             i += 10;
             continue;
         }
-        if (strict_safe && t[i].kind == Tok::Ident && (t[i].sym == sym_attr || t[i].sym == sym_attr2) && i + 5 < t.size()
+        if ((strict_safe || strict_cxx) && t[i].kind == Tok::Ident && (t[i].sym == sym_attr || t[i].sym == sym_attr2) && i + 5 < t.size()
             && t[i + 1].kind == Tok::LParen && t[i + 2].kind == Tok::LParen && t[i + 3].kind == Tok::Ident)
             if (Ann a = ann_attribute(t[i + 3].sym); a != Ann::Count) {
                 usize c = i + 3;
@@ -1013,7 +1015,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     continue;
                 }
             }
-        if (Ann a = strict_safe && t[i].kind == Tok::Ident ? ann_token(t[i].sym) : Ann::Count; a != Ann::Count) {
+        if (Ann a = (strict_safe || strict_cxx) && t[i].kind == Tok::Ident ? ann_token(t[i].sym) : Ann::Count; a != Ann::Count) {
             LexResult::StrictRec rec;
             rec.at = u32(w), rec.kind = u8(a), rec.loc = t[i].loc();
             if (ann_info(a).args != AnnArgs::None) {
@@ -1035,7 +1037,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             Token at = t[i];
             usize c = i + 1;
             for (int d = 0; c < t.size() && (d += (t[c].kind == Tok::LParen) - (t[c].kind == Tok::RParen)) > 0;) ++c;
-            if (strict_rules && i + 3 < t.size()) strict_attributes(lx, from, w, i + 3, c - 1, c + 1);
+            if ((strict_rules || strict_cxx) && i + 3 < t.size()) strict_attributes(lx, from, w, i + 3, c - 1, c + 1);
             mark_fallthrough(i + 3, c + 1);
             mark_musttail(i + 3, c + 1);
             if (cxx && (at.sym == sym_alignas || at.sym == sym_alignas2)) {
@@ -1299,7 +1301,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                         }
                     }
                 }
-                if (strict_rules) strict_asm_label(lx, from, w, i, j + 1, names_register);
+                if (strict_rules || strict_cxx) strict_asm_label(lx, from, w, i, j + 1, names_register);
                 i = j + 1;
                 continue;
             }
@@ -1337,7 +1339,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 if (!rest) i += flush_kept(i, false);
                 continue;
             }
-            if (strict_rules && j + 1 < t.size()) strict_attributes(lx, from, w, i + 2, j, j + 2);
+            if ((strict_rules || strict_cxx) && j + 1 < t.size()) strict_attributes(lx, from, w, i + 2, j, j + 2);
             if (j + 1 < t.size() && cxx && warn_on(Warn::Attributes)) unknown_attribute_namespaces(t, i + 2, j);
             if (j + 1 < t.size()) {
                 if (Token& c = t[i + 2]; c.kind == Tok::Ident && t[i + 3 + (t[i + 3].kind == Tok::Ident)].kind == Tok::Colon)

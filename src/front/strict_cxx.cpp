@@ -1,0 +1,79 @@
+// MIT License, see LICENSE
+// --strict on C++ input: Safe C++'s rules. This file holds the entry points and
+// what the rule files share.
+
+#include "front/parser_impl.h"
+
+namespace Ftl {
+
+// ---- The tree of a function as text (--strict-dump), for working on the checks
+
+struct CxxDump {
+    String out;
+    UnorderedMap<const Var*, int> ids;
+
+    static StringView kind_name(ExprKind k) {
+        static constexpr StringView n[] = {
+            "Int", "Float", "Str", "Var", "FuncRef", "Neg", "BitNot", "LogNot", "Deref", "AddrOf", "Add", "Sub", "Mul", "Div", "Rem",
+            "Shl", "Shr", "BitAnd", "BitOr", "BitXor", "Eq", "Ne", "Lt", "Le", "Gt", "Ge", "LogAnd", "LogOr", "Assign", "Cond", "Call",
+            "Cast", "Comma", "Member", "PreInc", "PostInc", "Syscall", "Sqrt", "Fma", "FRound", "InitList", "Desig", "StmtExpr", "Ovf"};
+        return n[usize(k)];
+    }
+    String var(const Var* v) {
+        if (!v) return "<none>";
+        String s = v->name ? String(interner().name(v->name)) : String("$");
+        if (!v->name || v->is_temp) s += "#" + std::to_string(ids.try_emplace(v, int(ids.size())).first->second);
+        if (v->is_temp) s += v->is_temp == 1 ? "~" : "~~";
+        return s;
+    }
+    void expr(const Expr* e) {
+        if (!e) return void(out += "()");
+        if (e->kind == ExprKind::Var) return void(out += var(e->var));
+        if (e->kind == ExprKind::Int) return void(out += std::to_string(e->ival));
+        if (e->kind == ExprKind::Str) return void(out += "Str");
+        if (e->kind == ExprKind::FuncRef) return void(out += "&" + String(interner().name(e->fn->name)));
+        out += "(";
+        out += kind_name(e->kind);
+        if (e->moved) out += "!moved";
+        if (e->xvalue) out += "!x";
+        if (e->kind == ExprKind::Member)
+            out += e->fn ? String("") : String("");
+        if (e->kind == ExprKind::Member) out += "+" + std::to_string(e->ival);
+        if (e->kind == ExprKind::Cast || e->kind == ExprKind::Deref) out += "<" + Types::display(e->ty) + ">";
+        if (e->kind == ExprKind::Call && e->fn) out += " " + Types::signature(e->fn);
+        for (const Expr* x : {e->a, e->b}) if (x) out += " ", expr(x);
+        if (e->third()) out += " ", expr(e->third());
+        for (const Expr* x : e->args()) out += " ", expr(x);
+        if (const Stmt* s = e->body_stmt()) out += " {", stmt(s, 0), out += "}";
+        out += ")";
+    }
+    void stmt(const Stmt* s, int in) {
+        if (!s) return;
+        static constexpr StringView n[] = {"Block", "Expr", "Decl", "If", "While", "DoWhile", "For", "Return", "Break", "Continue",
+                                           "Switch", "Case", "Empty", "Try", "Goto", "Label"};
+        out += "\n" + String(usize(in), ' ') + std::to_string(file_line(s->loc.line)) + " " + String(n[usize(s->kind)]) + " ";
+        if (s->kind == StmtKind::Decl) out += var(s->var) + ": " + (s->var ? Types::display(s->var->ty) : "") + " = ";
+        if (s->expr) expr(s->expr);
+        if (s->step_expr()) out += " step ", expr(s->step_expr());
+        if (s->init) stmt(s->init, in + 2);
+        if (s->body) stmt(s->body, in + 2);
+        if (s->else_stmt()) out += "\n" + String(usize(in), ' ') + "else", stmt(s->else_stmt(), in + 2);
+        for (const Stmt* x : s->list()) stmt(x, in + 2);
+    }
+};
+
+void Parser::strict_cxx_dump(const Func* f, const Stmt* body) const {
+    CxxDump d;
+    d.out = "== " + Types::signature(f);
+    for (const Var* p : f->params) d.out += " " + d.var(p) + ":" + Types::display(p->ty);
+    d.stmt(body, 0);
+    d.out += "\n";
+    std::fwrite(d.out.data(), 1, d.out.size(), stdout);
+}
+
+void Parser::strict_cxx_function(Func* f, Stmt* body) {
+    if (soft_depth > 0 || !f || !body) return;
+    if (strict_dump && !diag_line_in_system_header(f->loc.line)) strict_cxx_dump(f, body);
+}
+
+}

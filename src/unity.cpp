@@ -55,6 +55,7 @@
 #include "front/strict_null.cpp"
 #include "front/strict_bounds.cpp"
 #include "front/strict_own.cpp"
+#include "front/strict_cxx.cpp"
 #include "ir/print.cpp"
 #include "ir/cfg.cpp"
 #if !defined(FTL_OS_LINUX)
