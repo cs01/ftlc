@@ -251,6 +251,10 @@ struct CxxTypes {
             if (const StructDef* sd = whole_object(arg, pointee(param)->sd)) return &cls(sd);
         return k;
     }
+    // Text the C library can read up to its terminator, which a view or an array of char need not have. Casts are already off a.
+    bool ends_in_zero(const Expr* a) {
+        return a->kind == ExprKind::Str || a->kind == ExprKind::Int || a->ty->nullp || (a->kind == ExprKind::Call && a->fn && (interner().name(a->fn->name) == "__ftl_str_cstr" || callee(a->fn, a).member == "c_str"));
+    }
     const CxxCallee& callee(const Func* f, const Expr* call = nullptr) {
         const StructDef* on = called_on(f, call);
         auto [it, made] = callees.try_emplace({f, on});
@@ -768,7 +772,23 @@ struct CxxFlow {
         st = keep;
         set_fill(l, k, s, to->loc, "assigning a value that may be null to");
     }
+    // printf's arguments go through temporaries, so whether text ends in a zero is noted where one is filled; every value it is given has to.
+    UnorderedMap<const Var*, bool> text_temps;
+    bool ends_in_zero(const Expr* e) {
+        e = strip(e);
+        while (e->kind == ExprKind::Comma) e = strip(e->b);
+        if (e->kind == ExprKind::Cond) return ends_in_zero(e->b) && ends_in_zero(e->c);
+        if (e->kind == ExprKind::AddrOf) e = strip(e->a);
+        if (e->kind != ExprKind::Var) return ty.ends_in_zero(e);
+        auto it = text_temps.find(e->var);
+        return it != text_temps.end() && it->second;
+    }
+
     CxxValue assign(const Expr* e) {
+        if (e->a->kind == ExprKind::Var && e->a->var->is_temp && e->a->ty->is_ptr()) {
+            const bool ends = ends_in_zero(e->b);
+            text_temps.try_emplace(e->a->var, true).first->second &= ends;
+        }
         if (const Expr* o = cxx_owner_word(strip(e->a))) return owner_store(e, o);
         referring = refers(e->a->ty) || (e->a->kind == ExprKind::Var && (refers(e->a->var->ty) || (e->a->var->is_temp && e->a->var->ty->is_ptr() && strip(e->b)->kind == ExprKind::Member))) || (e->a->kind == ExprKind::Member && e->a->ty->is_ptr() && ty.cls(e->a->a->ty) && ty.cls(e->a->a->ty)->closure);
         CxxValue v = value(e->b);

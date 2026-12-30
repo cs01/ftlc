@@ -262,7 +262,7 @@ class priority_queue {
     if (n > 0) __ftl_heap_take_top<T>(c.begin(), n, c.begin() + n, comp);
     c.pop_back();
   }
-  const T& top() const { return c.front(); }
+  const T& top() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)c.size()); return c.front(); }
   bool empty() const { return c.empty(); }
   unsigned long size() const { return c.size(); }
   void swap(priority_queue& o) noexcept(is_nothrow_swappable_v<Container> && is_nothrow_swappable_v<Compare>) {

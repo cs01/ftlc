@@ -20,6 +20,14 @@ for f in strict/tests/cxx/*.cpp; do
   for l in $(comm -23 <(echo "$want") <(echo "$got")); do echo "$f:$l: accepted, must be refused"; bad=1; done
   for l in $(comm -13 <(echo "$want") <(echo "$got")); do echo "$f:$l: refused, must be accepted"; bad=1; done
 done
-[ $lines -gt 0 ] && [ $good -gt 0 ] || { echo "no cases found"; exit 1; }
-[ $bad = 0 ] && echo "ok: $lines refused lines, $good accepted lines"
+# Indexes are left to checks made as the program runs, so those have to be in the build.
+checks=$(grep -c "^        case .*: return" strict/tests/cxx/checked-access.cpp) set=
+if build/ftlc -std=c++20 --strict -I strict/include -include strict/include/safec.h strict/tests/cxx/checked-access.cpp -o /tmp/checked >/dev/null 2>&1 && [ "$(/tmp/checked)" = "read 0" ]; then
+  for ((n = 1; n <= checks; ++n)); do
+    set="$set x"
+    /tmp/checked $set 2>&1 | grep -q "index out of range" || { echo "checked-access.cpp: case $n read out of range"; bad=1; }
+  done
+else echo "checked-access.cpp: does not build and run"; bad=1; fi
+[ $checks -gt 0 ] && [ $lines -gt 0 ] && [ $good -gt 0 ] || { echo "no cases found"; exit 1; }
+[ $bad = 0 ] && echo "ok: $lines refused lines, $good accepted lines, $checks run-time checks"
 exit $bad'

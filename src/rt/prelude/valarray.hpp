@@ -90,8 +90,8 @@ template <class T> struct __ftl_va_buf {
   T* data() { return __p; }
   const T* data() const { return __p; }
   unsigned long size() const { return __n; }
-  T& operator[](unsigned long i) { return __p[i]; }
-  const T& operator[](unsigned long i) const { return __p[i]; }
+  T& operator[](unsigned long i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)__n); return __p[i]; }
+  const T& operator[](unsigned long i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)__n); return __p[i]; }
   T* begin() { return __p; }
   T* end() { return __p + __n; }
   const T* begin() const { return __p; }
@@ -123,8 +123,8 @@ template <class T> class valarray {
   unsigned long size() const { return __v.size(); }
   void resize(unsigned long n, T x = T()) { __v.assign(n, x); }
   void swap(valarray& o) noexcept { __v.swap(o.__v); }
-  T& operator[](unsigned long i) { return __v[i]; }
-  const T& operator[](unsigned long i) const { return __v[i]; }
+  T& operator[](unsigned long i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)__v.size()); return __v[i]; }
+  const T& operator[](unsigned long i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)__v.size()); return __v[i]; }
   valarray operator[](slice s) const { return valarray(__ref(s)); }
   __ftl_va_ref<T> operator[](slice s) { return __ref(s); }
   valarray operator[](const gslice& g) const { return valarray(__ref(g)); }

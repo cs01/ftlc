@@ -430,7 +430,7 @@ bool cxx_builtin_known(StringView cls, StringView member) {
 
 // What each runtime function does with its arguments, by letters.
 // n: an object given a new value, o: one changed, f: one destroyed, p: elements written or destroyed,
-// r: only read, t: text only read, by address and then length, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
+// r: only read, t: text only read, by address and then length, z: text only read up to its terminator, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
 // into the arguments; 0: a count of zero empties the object; *: all the others are read.
 static constexpr StringView cxx_runtime_table = R"(
 str_set nt
@@ -506,7 +506,12 @@ fmt_f64 .
 fmt_f32 .
 fmt_f64_plain .
 put_char .
-put_fmt_str t...
+put_str t.
+put_fmt_str z...
+put_fmt_cstr z
+fprint_s rz.
+fprint_open .
+fprint_close .r
 put_fmt_char .
 put_fmt_int .
 put_fmt_i32 .

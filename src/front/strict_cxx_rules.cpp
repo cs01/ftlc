@@ -169,15 +169,13 @@ struct CxxRules {
             return report(e->loc, "'" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.member == "close") return report(e->loc, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
-            // The C library reads text up to its terminator, which a view or an array of char need not have.
             if (ty.built_in_call(f) && written())
                 for (usize i = 0; i < n; ++i) {
                     const Type* pt = f->ty->params[i];
                     if (pt->kind != TypeKind::Ptr || pt->base->kind != TypeKind::Char) continue;
                     const Expr* a = strip(e->args()[i]);
                     if (a->kind == ExprKind::AddrOf) a = strip(a->a);
-                    const bool ends = a->kind == ExprKind::Str || a->kind == ExprKind::Int || a->ty->nullp || (a->kind == ExprKind::Call && a->fn && (interner().name(a->fn->name) == "__ftl_str_cstr" || ty.callee(a->fn, a).member == "c_str"));
-                    if (!ends) return report(e->args()[i]->loc, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
+                    if (!ty.ends_in_zero(a)) return report(e->args()[i]->loc, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
                 }
             if (posix(c.member))
                 for (usize i = 0; i < n; ++i)

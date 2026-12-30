@@ -1120,14 +1120,14 @@ public:
   bool empty() const noexcept { return __b == __e; }
   T* data() noexcept { return __b; }
   const T* data() const noexcept { return __b; }
-  T& operator[](unsigned long i) { return __b[i]; }
-  const T& operator[](unsigned long i) const { return __b[i]; }
+  T& operator[](unsigned long i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)size()); return __b[i]; }
+  const T& operator[](unsigned long i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)size()); return __b[i]; }
   T& at(unsigned long i) { return __b[__ftl_check_index((long)i, (long)size(), 0)]; }
   const T& at(unsigned long i) const { return __b[__ftl_check_index((long)i, (long)size(), 0)]; }
-  T& front() { return *__b; }
-  const T& front() const { return *__b; }
-  T& back() { return __e[-1]; }
-  const T& back() const { return __e[-1]; }
+  T& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return *__b; }
+  const T& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return *__b; }
+  T& back() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return __e[-1]; }
+  const T& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return __e[-1]; }
   void reserve(unsigned long n) {
     if (n > max_size()) throw length_error("vector::reserve");
     if (n <= capacity()) return;
@@ -1540,8 +1540,8 @@ public:
   const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
   const_reverse_iterator crbegin() const noexcept { return rbegin(); }
   const_reverse_iterator crend() const noexcept { return rend(); }
-  C& operator[](unsigned long i) { return data()[i]; }
-  const C& operator[](unsigned long i) const { return data()[i]; }
+  C& operator[](unsigned long i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)(__n + 1)); return data()[i]; }
+  const C& operator[](unsigned long i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)(__n + 1)); return data()[i]; }
   C& at(unsigned long i) {
     if (i >= __n) __ftl_sv_range("basic_string::at: __n (which is %lu) >= this->size() (which is %lu)", i, __n);
     return data()[i];
@@ -1550,10 +1550,10 @@ public:
     if (i >= __n) __ftl_sv_range("basic_string::at: __n (which is %lu) >= this->size() (which is %lu)", i, __n);
     return data()[i];
   }
-  C& front() { return data()[0]; }
-  const C& front() const { return data()[0]; }
-  C& back() { return data()[__n - 1]; }
-  const C& back() const { return data()[__n - 1]; }
+  C& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return data()[0]; }
+  const C& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return data()[0]; }
+  C& back() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return data()[__n - 1]; }
+  const C& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return data()[__n - 1]; }
   void reserve(unsigned long n) {
     if (n <= capacity()) return;
     C* nb = __create(n, capacity());

@@ -1438,17 +1438,17 @@ template <class T, unsigned long N> class inplace_vector {
     if (n > N) throw bad_alloc();
   }
   static void shrink_to_fit() noexcept {}
-  T& operator[](size_type i) { return __e[i]; }
-  const T& operator[](size_type i) const { return __e[i]; }
+  T& operator[](size_type i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)__n); return __e[i]; }
+  const T& operator[](size_type i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)__n); return __e[i]; }
   const T& at(size_type i) const {
     if (i >= __n) __ftl_sv_range("inplace_vector::at: __n (which is %lu) >= size() (which is %lu)", i, __n);
     return __e[i];
   }
   T& at(size_type i) { return const_cast<T&>(static_cast<const inplace_vector*>(this)->at(i)); }
-  T& front() { return __e[0]; }
-  const T& front() const { return __e[0]; }
-  T& back() { return __e[__n - 1]; }
-  const T& back() const { return __e[__n - 1]; }
+  T& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return __e[0]; }
+  const T& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return __e[0]; }
+  T& back() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return __e[__n - 1]; }
+  const T& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)__n); return __e[__n - 1]; }
   T* data() noexcept { return __e; }
   const T* data() const noexcept { return __e; }
   template <class... A> T& unchecked_emplace_back(A&&... a) {

@@ -555,6 +555,8 @@
             if (d == '.' || (strip(args[i])->ty->is_arith() && a[i].empty())) continue;
             if (d == 't' && !sized_text(args[i], i + 1 < args.size() ? args[i + 1] : nullptr))
                 report(e->loc, "nothing checks where the text at this raw pointer ends: use a std::string_view");
+            if (d == 'z' && !ends_in_zero(args[i]))
+                report(e->loc, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
             for (const CxxHeld& h : a[i]) read(h.loan.place, args[i]->loc, true);
             if (d == 'r' || d == 't') cxx_add(read_from, content(a[i]));
             for (usize k = 0; k < i; ++k)
