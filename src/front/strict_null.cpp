@@ -142,12 +142,12 @@ struct NullFlow {
         failed = true;
         return !trial && told.insert(u64{loc.line} << 32 | loc.col).second;
     }
-    void report(SrcLoc loc, const char* msg) {
-        if (fresh(loc)) out.error(Plugin::Node::pos(loc), msg);
+    void report(SrcLoc loc, SafeC code, const char* msg) {
+        if (fresh(loc)) out.error(Plugin::Node::pos(loc), with_code(msg, code));
     }
     template <class T, class... Ts>
-    void report(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (fresh(loc)) out.error(Plugin::Node::pos(loc), fmt_args(fmt.text, {FmtArg(a), FmtArg(as)...}));
+    void report(SrcLoc loc, SafeC code, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
+        if (fresh(loc)) out.error(Plugin::Node::pos(loc), with_code(fmt_args(fmt.text, {FmtArg(a), FmtArg(as)...}), code));
     }
 
     String text(const Expr* e) const {
@@ -327,12 +327,12 @@ struct NullFlow {
             };
             for (usize i = 0; i < ft->params.size(); ++i)
                 if (ft->params[i]->is_ptr() && param(want, i) == MayBeNull && param(have, i) == NonNull)
-                    report(loc, "parameter {} of this function can't be null, but the pointer's type lets a caller pass null; "
+                    report(loc, SafeC::FunctionType, "parameter {} of this function can't be null, but the pointer's type lets a caller pass null; "
                                 "declare the parameter '_Nullable' and test it, or drop '_Nullable' from the pointer's type",
                            i + 1);
             if (ft->base->is_ptr() && written(have ? &have->ret : nullptr, 0) == MayBeNull
                 && written(want ? &want->ret : nullptr, 0) == NonNull)
-                report(loc, "this function may return null, but the pointer's type says its result is never null; "
+                report(loc, SafeC::FunctionType, "this function may return null, but the pointer's type says its result is never null; "
                             "declare the result '_Nullable' in the pointer's type");
         });
     }
@@ -478,7 +478,7 @@ struct NullFlow {
     // ---- Values
 
     void deref(const Expr* ptr, const NullValue& v, SrcLoc loc) {
-        if (v.null == MayBeNull) report(loc, "{} may be null here; test it before reading or writing through it", named(ptr));
+        if (v.null == MayBeNull) report(loc, SafeC::MayBeNull, "{} may be null here; test it before reading or writing through it", named(ptr));
     }
 
     NullValue load(const Expr* e, u32 at) {
@@ -508,7 +508,7 @@ struct NullFlow {
     }
     void arithmetic(const Expr* ptr, const NullValue& v, SrcLoc loc) {
         if (v.null == MayBeNull && v.plain_var)
-            report(loc, "{} may be null here; test it before moving it", named(ptr));
+            report(loc, SafeC::MayBeNull, "{} may be null here; test it before moving it", named(ptr));
     }
 
     static NullValue truth() {
@@ -621,7 +621,7 @@ struct NullFlow {
         if (ptr) {
             const u8 want = takes_anything(lv) ? u8(Unchecked) : declared(lv);
             if (v.null == MayBeNull && want == NonNull)
-                report(e->b->loc.line ? e->b->loc : e->loc,
+                report(e->b->loc.line ? e->b->loc : e->loc, SafeC::MayBeNull,
                        "null may be stored in {}, which is nonnull; test the value first, or declare {} '_Nullable'",
                        named(lv), named(lv));
             types(lv, 0, [&](const StrictType* t, int) { check_function_type(e->b, t, lv->ty, e->loc); });
@@ -721,14 +721,14 @@ struct NullFlow {
                 const NullValue v = leaf.next();
                 if (!el->is_ptr()) continue;
                 if (v.null == MayBeNull && written(ann, 0) == NonNull && !(whole && !cst))
-                    report(x->loc.line ? x->loc : list->loc,
+                    report(x->loc.line ? x->loc : list->loc, SafeC::MayBeNull,
                            "null in an array of nonnull pointers; declare the elements '_Nullable', or leave null out");
                 check_function_type(x, ann, el, x->loc);
             }
             bool missing = i64(xs.size()) < t->count;
             for (usize i = 0; i < xs.size(); ++i) missing |= left_out(list, i);
             if (missing && el->is_ptr() && cst && written(ann, 0) == NonNull)
-                report(list->loc, "elements left out of this list are null, in an array of nonnull pointers; "
+                report(list->loc, SafeC::MayBeNull, "elements left out of this list are null, in an array of nonnull pointers; "
                                   "declare the elements '_Nullable', or give each one a value");
             return;
         }
@@ -759,7 +759,7 @@ struct NullFlow {
                 continue;
             }
             if (v.null == MayBeNull && written(type, 0) == NonNull && !whole)
-                report(x->loc.line ? x->loc : list->loc,
+                report(x->loc.line ? x->loc : list->loc, SafeC::MayBeNull,
                        "null given to '{}', a nonnull member; give it a value, or declare it '_Nullable'",
                        interner().name(fd.name));
             check_function_type(x, type, fd.ty, x->loc);
@@ -825,7 +825,7 @@ struct NullFlow {
         if (c.pointer) {
             const Expr* fp = args[fn->fp_id];
             if (vals[fn->fp_id].null == MayBeNull)
-                report(e->loc, "{} may be null here; test it before calling through it", named(fp));
+                report(e->loc, SafeC::MayBeNull, "{} may be null here; test it before calling through it", named(fp));
             types(fp, 0, [&](const StrictType* t, int) {
                 if (t && t->fn && !c.through) c.through = t->fn;
             });
@@ -850,7 +850,7 @@ struct NullFlow {
                 const StrictDecl* d = notes.of(var);
                 const u8 n = st->at(x) ? st->at(x) : written(d ? &d->type : nullptr, 0);
                 if (n == MayBeNull)
-                    report(loc, "'{}' may be null here, and the function may read it as nonnull through this address; "
+                    report(loc, SafeC::MayBeNull, "'{}' may be null here, and the function may read it as nonnull through this address; "
                                 "test it first, or declare what the parameter points to '_Nullable'",
                            interner().name(var->name));
             }
@@ -893,7 +893,7 @@ struct NullFlow {
                 return notes.tables().null_args.push_back({c.fn, u32(i), loc, what});
             }
         }
-        report(loc, "{} may be null here, and parameter {} can't be; test it first", what, i + 1);
+        report(loc, SafeC::MayBeNull, "{} may be null here, and parameter {} can't be; test it first", what, i + 1);
     }
 
     // ---- Steps
@@ -999,7 +999,7 @@ struct NullFlow {
     NullValue move_out(const Expr* e, const Expr* lv, u32 at) {
         const NullValue v = load(lv, at);
         if (declared(lv) != MayBeNull)
-            report(e->loc, "'_Take' leaves null behind, so {} must be declared '_Nullable'", named(lv));
+            report(e->loc, SafeC::MayBeNull, "'_Take' leaves null behind, so {} must be declared '_Nullable'", named(lv));
         store_forgets(lv, at);
         if (followed(at)) st->set(at, contains(st->given_out, at) ? v.null : MayBeNull);
         // What '_Take' gives has the declared type of the place: a test of the place before it says nothing.
@@ -1064,7 +1064,7 @@ struct NullFlow {
         const SrcLoc loc = e->loc.line ? e->loc : at;
         const StrictType* want = notes.result(in.fn);
         if (v.null == MayBeNull && written(want, 0) == NonNull)
-            report(loc, "{} may be null here, and this function's result can't be; "
+            report(loc, SafeC::MayBeNull, "{} may be null here, and this function's result can't be; "
                         "test it first, or declare the result '_Nullable'", named(e));
         check_function_type(e, want, t, loc);
     }
@@ -1073,9 +1073,11 @@ struct NullFlow {
         if (v.null == MayBeNull && written(global->ann, 0) == NonNull) {
             const SrcLoc at = e && e->loc.line ? e->loc : global->loc;
             if (global->var)
-                report(at, "'{}' is nonnull and starts out null; give it a value, or declare it '_Nullable'", interner().name(global->var->name));
+                report(at, SafeC::MayBeNull,
+                       "'{}' is nonnull and starts out null; give it a value, or declare it '_Nullable'", interner().name(global->var->name));
             else // a compound literal: no variable, and what its type was annotated with is not kept
-                report(at, "this compound literal is a pointer that starts out null; declare a '_Nullable' variable and use its address");
+                report(at, SafeC::LengthUnknown,
+                       "this compound literal is a pointer that starts out null; declare a '_Nullable' variable and use its address");
         }
         if (e) check_function_type(e, global->ann, global->type, global->loc);
     }
@@ -1184,7 +1186,7 @@ struct NullFlow {
 // What --strict runs on every body, in the form a plugin's 'analyze' has.
 static void null_analyze(const Plugin::FunctionIn& in, Plugin::Diags& out) {
     NullFlow n{in, *in.annotations, out};
-    if (!n.run()) out.error(Plugin::Node::pos(in.fn->loc), "this function is too complicated to check for null pointers; split it up");
+    if (!n.run()) out.error(Plugin::Node::pos(in.fn->loc), with_code("this function is too complicated to check for null pointers; split it up", SafeC::NoOwnershipRule));
     const Func* f = in.fn;
     const Vec<const Var*> tested = n.tested();
     u64 takes = 0;
@@ -1217,7 +1219,7 @@ void Parser::strict_null_end() {
     for (const StrictTables::NullArg& a : strict_.null_args) {
         auto it = strict_.takes_null.find(a.fn);
         if (it == strict_.takes_null.end() || !(it->second >> a.param & 1))
-            error(a.loc, "{} may be null here, and parameter {} can't be; test it first", a.what, a.param + 1);
+            strict_error(a.loc, SafeC::MayBeNull, "{} may be null here, and parameter {} can't be; test it first", a.what, a.param + 1);
     }
     strict_.null_args.clear();
 }

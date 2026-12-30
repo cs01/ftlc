@@ -82,10 +82,11 @@ struct Parser::StrictInit {
         if (!settled || quiet || !told.insert(e->var).second) return;
         const String name(interner().name(e->var->name));
         if (k.has == Maybe && k.branch.line && k.depth == depth)
-            error(k.branch, "'{}' has no value on one side of this condition, and it is read after it: give it a value where it is declared", name);
+            strict_error(k.branch, SafeC::ReadBeforeSet,
+                         "'{}' has no value on one side of this condition, and it is read after it: give it a value where it is declared", name);
         else
-            error(e->loc, "'{}' {} read here: give it a value where it is declared", name,
-                  k.has == Maybe ? "may have no value when it is" : "has no value when it is");
+            strict_error(e->loc, SafeC::ReadBeforeSet, "'{}' {} read here: give it a value where it is declared", name,
+                         k.has == Maybe ? "may have no value when it is" : "has no value when it is");
     }
 
     void eval(const Expr* e) {
@@ -304,7 +305,7 @@ struct Parser::StrictInit {
             st = start, stmt(body);
             return;
         }
-        error(f->loc, "this function is too complicated to check that its variables have values; split it up");
+        strict_error(f->loc, SafeC::NoOwnershipRule, "this function is too complicated to check that its variables have values; split it up");
     }
 };
 
@@ -341,8 +342,9 @@ void Parser::strict_kept_address(const Expr* l, const Expr* r, SrcLoc loc) {
     if (!array && (r->kind != ExprKind::AddrOf || !r->ty->is_ptr())) return;
     const Var* v = init_local(array ? r : r->a);
     if (!v || v->is_temp || init_local(l)) return;
-    error(loc, "this keeps the address of local '{}' where it lasts longer than '{}' does: return the value, or allocate the object",
-          interner().name(v->name), interner().name(v->name));
+    strict_error(loc, SafeC::OutlivesReferent,
+                 "this keeps the address of local '{}' where it lasts longer than '{}' does: return the value, or allocate the object",
+                 interner().name(v->name), interner().name(v->name));
 }
 
 }

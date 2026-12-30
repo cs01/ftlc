@@ -28,8 +28,8 @@ struct LibCheck {
     UnorderedSet<const void*> seen{};
     UnorderedSet<const Var*> counts{};
 
-    void refuse(SrcLoc loc, const String& text) {
-        if (!unsafe && loc.line && !diag_line_in_system_header(loc.line)) error(loc, "{}", text);
+    void refuse(SrcLoc loc, SafeC code, const String& text) {
+        if (!unsafe && loc.line && !diag_line_in_system_header(loc.line)) strict_error(loc, code, "{}", text);
     }
     bool library(const Func* g) const { return g && !g->cls && !g->dispatcher && (g->runtime || !r.mine(g)); }
 
@@ -85,8 +85,9 @@ struct LibCheck {
         if (e->kind != ExprKind::Member) return;
         for (const Expr* m = e; m->kind == ExprKind::Member; m = m->a)
             if (m->ty->is_struct() && counts_another(m))
-                return refuse(e->loc, said(m) + " holds the count of another field, which this change would not be checked against: set the "
-                                              "whole struct at once, or keep the count in a field of its own");
+                return refuse(e->loc, SafeC::CountChanged,
+                              said(m) + " holds the count of another field, which this change would not be checked against: set the "
+                              "whole struct at once, or keep the count in a field of its own");
     }
     void changed(const Expr* e, bool address) {
         while (e->kind == ExprKind::Cast) e = e->a;
@@ -96,11 +97,13 @@ struct LibCheck {
         const Field* x = field(e);
         for (const auto& t : p.strict_ban().tags)
             if (x && t.in == e->a->ty->sd && t.field == x->name)
-                return refuse(e->loc, said(e) + " is the tag of a union, and changing it this way would leave the union holding another "
-                                              "member's bytes: assign it by name, together with the member");
+                return refuse(e->loc, SafeC::UnionMember,
+                              said(e) + " is the tag of a union, and changing it this way would leave the union holding another "
+                              "member's bytes: assign it by name, together with the member");
         if (address && e->ty->is_integer() && counts_another(e))
-            refuse(e->loc, said(e) + " is the count of another field, and a write through its address would not be checked: use a local "
-                                   "variable and assign the field from it");
+            refuse(e->loc, SafeC::CountChanged,
+                   said(e) + " is the count of another field, and a write through its address would not be checked: use a local "
+                   "variable and assign the field from it");
     }
 
     // '__real__ z' as a place: only its value has a rule.
@@ -148,8 +151,9 @@ struct LibCheck {
         Reads y;
         reads(a, y);
         if (y.memory || (y.variable && x.pointer_set))
-            refuse(loc, "C does not say which side of this runs first, and one reads a pointer that the other may change or free: do it in "
-                        "two statements");
+            refuse(loc, SafeC::OrderOfEvaluation,
+                   "C does not say which side of this runs first, and one reads a pointer that the other may change or free: do it in "
+                   "two statements");
     }
 
     // ---- Locks
@@ -202,7 +206,8 @@ struct LibCheck {
     void refuse_kept(const Expr* of, SrcLoc loc) {
         String name;
         if (guard(of, name) && told.insert(u64{loc.line} << 32 | loc.col).second)
-            refuse(loc, "'" + name + "' is guarded by a lock, and a pointer to it kept here could be used without the lock: pass '&" + name
+            refuse(loc, SafeC::Guarded,
+                   "'" + name + "' is guarded by a lock, and a pointer to it kept here could be used without the lock: pass '&" + name
                                + "' directly to the function that needs it");
     }
     static bool borrows(OwnT t) {
@@ -225,14 +230,15 @@ struct LibCheck {
             if (first && borrows(r.param(g, k)) && !(k == 0 && kind == OwnLib::InsideSecond)) {
                 first = false;
                 if (by)
-                    refuse(args[i]->loc, "'" + name + "' is guarded by a lock, and this call returns a pointer that may be into it, which would "
-                                             "outlive the lock: copy the value out while the lock is held");
+                    refuse(args[i]->loc, SafeC::Guarded,
+                           "'" + name + "' is guarded by a lock, and this call returns a pointer that may be into it, which would "
+                           "outlive the lock: copy the value out while the lock is held");
             }
             if (!by || !gives) continue;
             for (const Expr* l : gives->exprs)
                 for (const Expr* m : by->get(Ann::GuardedBy)->exprs)
                     if (const Var *a = lock(l), *b = lock(m); a && a == b)
-                        return refuse(args[i]->loc, "'" + name + "' is guarded by a lock that '" + String(OwnRules::name(g))
+                        return refuse(args[i]->loc, SafeC::Guarded, "'" + name + "' is guarded by a lock that '" + String(OwnRules::name(g))
                                                         + "' gives back, so it could use this pointer after unlocking: pass a copy of the value");
         }
     }
@@ -266,8 +272,9 @@ struct LibCheck {
         if (allocates) return;
         while (e->kind == ExprKind::Cast && e->a->ty->is_ptr()) e = e->a;
         if (e->kind == ExprKind::Add || e->kind == ExprKind::Sub)
-            refuse(e->loc.line ? e->loc : f->loc, "this returns a pointer into a buffer as a pointer to one 'char', so its caller can't read the rest: return an index, "
-                           "or say how long it is with '__counted_by(n)' or '__null_terminated'");
+            refuse(e->loc.line ? e->loc : f->loc, SafeC::LengthUnknown,
+                   "this returns a pointer into a buffer as a pointer to one 'char', so its caller can't read the rest: return an index, "
+                   "or say how long it is with '__counted_by(n)' or '__null_terminated'");
     }
     void expr(const Expr* e, bool used) {
         if (!e || !seen.insert(e).second) return;
@@ -306,8 +313,9 @@ struct LibCheck {
             case ExprKind::AddrOf:
                 kept_guarded(e);
                 if (e->a->kind == ExprKind::Var && !e->a->var->global && !e->a->var->is_temp && counts.contains(e->a->var))
-                    refuse(e->loc.line ? e->loc : e->a->loc, "'" + String(OwnRules::name(e->a->var)) + "' is the count of another pointer, and a write through its address "
-                                       "would not be checked: use another variable and assign this one from it");
+                    refuse(e->loc.line ? e->loc : e->a->loc, SafeC::CountChanged,
+                           "'" + String(OwnRules::name(e->a->var)) + "' is the count of another pointer, and a write through its address "
+                           "would not be checked: use another variable and assign this one from it");
                 return changed(e->a, true);
             case ExprKind::PreInc:
             case ExprKind::PostInc: return changed(e->a, false);
@@ -318,7 +326,7 @@ struct LibCheck {
                 read_only(e->b, e->a->ty);
                 kept_text(e);
                 if (!unsafe && e->a->kind == ExprKind::Var && !e->a->var->is_temp && !e->a->var->global && e->a->ty->atomic && e->a->ty->is_ptr())
-                    r.later.push_back({e->a->var->loc.line ? e->a->var->loc : e->loc,
+                    r.later.push_back({e->a->var->loc.line ? e->a->var->loc : e->loc, SafeC::NoOwnershipRule,
                                        "a pointer in an '_Atomic' has no ownership rule: keep an index, or guard the pointer with a lock"});
                 length(e);
                 return;
@@ -328,8 +336,9 @@ struct LibCheck {
                 return;
             case ExprKind::Member:
                 if (e->a->ty->atomic && e->a->ty->is_struct())
-                    refuse(e->loc, "a member of an '_Atomic' struct is read or written without the atomic operation: load the whole struct, change "
-                                   "the copy, and store it");
+                    refuse(e->loc, SafeC::AtomicBypassed,
+                           "a member of an '_Atomic' struct is read or written without the atomic operation: load the whole struct, change "
+                           "the copy, and store it");
                 return;
             case ExprKind::Add:
             case ExprKind::Sub:
@@ -353,8 +362,9 @@ struct LibCheck {
         }
     }
     void sync(SrcLoc loc, const Type* t) {
-        refuse(loc, "'" + Types::display(t) + "' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without "
-                    "the atomic operations or the lock: use its fields one by one");
+        refuse(loc, SafeC::AtomicBypassed,
+               "'" + Types::display(t) + "' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without "
+               "the atomic operations or the lock: use its fields one by one");
     }
     static bool copies(const Expr* e) {
         while (e->kind == ExprKind::Cast || e->kind == ExprKind::Comma) e = e->kind == ExprKind::Cast ? e->a : e->b;
@@ -371,8 +381,9 @@ struct LibCheck {
     }
     void read_only(const Expr* e, const Type* to) {
         if (to->is_ptr() && !OwnRules::to_const({to, nullptr, 0}) && argument_string(e))
-            refuse(e->loc.line ? e->loc : f->loc, "main's argument strings are read only, since any thread may be handed one: make this pointer's type "
-                                                 "'const char *', or change a copy");
+            refuse(e->loc.line ? e->loc : f->loc, SafeC::SharedMutable,
+                   "main's argument strings are read only, since any thread may be handed one: make this pointer's type "
+                   "'const char *', or change a copy");
     }
     bool frees(const Func* g) const {
         return g && (r.library(OwnRules::name(g)) == OwnLib::Frees || r.any_decl(g, [](const OwnFnDecl& d) { return !d.takes.empty(); }));
@@ -382,12 +393,14 @@ struct LibCheck {
             const Var* v = f->params[i];
             const Type* t = v->ty;
             const SrcLoc loc = v->loc.line ? v->loc : f->loc;
-            if (v->restrict_ptr) refuse(loc, "'restrict' promises that no other pointer reaches this memory, and nothing checks it: leave it out");
+            if (v->restrict_ptr) refuse(loc, SafeC::Restrict,
+                                        "'restrict' promises that no other pointer reaches this memory, and nothing checks it: leave it out");
             while (t->is_ptr()) t = t->base;
             for (; t->kind == TypeKind::Array; t = t->base)
                 if (t->vla()) {
-                    refuse(loc, "a parameter whose row length is another parameter is not checked: pass one row at a time, or a flat array with "
-                                "'__counted_by(rows * cols)'");
+                    refuse(loc, SafeC::LengthUnknown,
+                           "a parameter whose row length is another parameter is not checked: pass one row at a time, or a flat array with "
+                           "'__counted_by(rows * cols)'");
                     break;
                 }
         }
@@ -404,12 +417,13 @@ struct LibCheck {
                 const Expr* c = n && n->kind == Ann::CountedBy ? n->exprs[0] : nullptr;
                 while (c && c->kind == ExprKind::Cast) c = c->a;
                 if (i != 1 || !c || c->kind != ExprKind::Var || c->var->name != f->params[0]->name)
-                    refuse(loc, "the only count 'main' is given is 'argc'");
+                    refuse(loc, SafeC::LengthUnknown, "the only count 'main' is given is 'argc'");
             }
             const bool said = counted(d->type.levels[0]) || (d->type.levels.size() > 1 && d->type.levels[1].set);
             if (i && said && v->ty->is_ptr() && lib_text(v->ty->base) && !OwnRules::to_const({v->ty->base, nullptr, 0}))
-                refuse(loc, "the strings in '" + String(OwnRules::name(v)) + "' are read only, since any thread may be handed one: write "
-                                "'const char' in its type");
+                refuse(loc, SafeC::SharedMutable,
+                       "the strings in '" + String(OwnRules::name(v)) + "' are read only, since any thread may be handed one: write "
+                       "'const char' in its type");
         }
     }
     // An array whose length is known only when it runs is not zeroed.
@@ -419,8 +433,9 @@ struct LibCheck {
             const Type* e = t;
             while (e->kind == TypeKind::Array) e = e->base;
             if (!p.strict_plain(const_cast<Type*>(e), true))
-                refuse(v->loc, "a variable-length array is not zeroed, and '" + Types::display(e) + "' holds pointers, so reading one before it is "
-                               "set reads whatever was there: use a constant length, or 'calloc'");
+                refuse(v->loc, SafeC::NotZeroed,
+                       "a variable-length array is not zeroed, and '" + Types::display(e) + "' holds pointers, so reading one before it is "
+                       "set reads whatever was there: use a constant length, or 'calloc'");
         }
     }
     // A string a function made, kept as a plain 'char *', which may be written past its end.
@@ -437,7 +452,8 @@ struct LibCheck {
         if (n != "strdup" && n != "strndup" && n != "realpath") return;
         // What it says it owns is lost in a block that says '__unsafe' as well.
         if (p.strict_unsafe(f)) return;
-        r.later.push_back({v->loc.line ? v->loc : e->loc, "'" + String(OwnRules::name(v)) + "' is '_Owned', but as a local 'char *' it is a buffer with bounds, and '"
+        r.later.push_back({v->loc.line ? v->loc : e->loc, SafeC::MayLeak,
+                           "'" + String(OwnRules::name(v)) + "' is '_Owned', but as a local 'char *' it is a buffer with bounds, and '"
                                                   + String(n) + "' makes a string: declare it '__null_terminated' too"});
     }
     static const Type* run_length(const Type* t) {
@@ -448,8 +464,9 @@ struct LibCheck {
     }
     void length(const Expr* e) {
         if (e->a->kind != ExprKind::Var || e->a->var->is_temp || !run_length(e->a->ty)) return;
-        refuse(e->a->var->loc.line ? e->a->var->loc : e->loc, "the array length in this pointer's type is known only at run time, and is not checked "
-                                                              "against what it points to: point to the first element, with a count");
+        refuse(e->a->var->loc.line ? e->a->var->loc : e->loc, SafeC::LengthUnknown,
+               "the array length in this pointer's type is known only at run time, and is not checked "
+               "against what it points to: point to the first element, with a count");
     }
     bool is_main = false;
     // Only the parser knows a lane index that is constant: the tree has it as an offset.
@@ -466,7 +483,8 @@ struct LibCheck {
         if (at->kind == ExprKind::AddrOf && (off < 0 || off + i64(e->ty->size) > i64(at->a->ty->size))) bad_lane(e);
     }
     void bad_lane(const Expr* e) {
-        refuse(e->loc, "the lane index of a vector is not checked: use a constant below its number of lanes, or store the vector into an array first");
+        refuse(e->loc, SafeC::LengthUnknown,
+               "the lane index of a vector is not checked: use a constant below its number of lanes, or store the vector into an array first");
     }
     void library_variable(const Expr* e) {
         const Var* v = e->var;
@@ -477,8 +495,9 @@ struct LibCheck {
         if (t->atomic || (t->cv & Type::cv_const) || v->is_const || (v->cv & Var::obj_const)) return;
         const StringView n = OwnRules::name(v);
         if (n.starts_with("__ftl") || n == "stdin" || n == "stdout" || n == "stderr") return;
-        refuse(e->loc, "'" + String(n) + "' is a variable of the C library that any thread may change, so two threads could race on it: use it "
-                           "only inside '__unsafe', while one thread runs");
+        refuse(e->loc, SafeC::SharedMutable,
+               "'" + String(n) + "' is a variable of the C library that any thread may change, so two threads could race on it: use it "
+               "only inside '__unsafe', while one thread runs");
     }
     void call(const Expr* e, bool used) {
         const Func* g = e->fn;
@@ -504,8 +523,9 @@ struct LibCheck {
         const StringView n = OwnRules::plain(OwnRules::name(g));
         if (n != "fgets" && n != "getcwd" && n != "fgets_unlocked") return;
         if (!args.empty() && Parser::null_ptr_const(args[0])) return;
-        refuse(e->loc, "the result of '" + String(n) + "' is a string inside a buffer that can still be changed: only test it, and read the "
-                           "buffer itself");
+        refuse(e->loc, SafeC::Terminator,
+               "the result of '" + String(n) + "' is a string inside a buffer that can still be changed: only test it, and read the "
+               "buffer itself");
     }
     bool allocates = false;
 };
@@ -524,9 +544,10 @@ static bool lib_header(const Func* f) {
 void Parser::strict_unruled(SrcLoc loc, StringView op) {
     if (!strict_rules || cxx() || soft_depth || in_runtime() || !fn_ || strict_unsafe(fn_) || diag_line_in_system_header(loc.line)) return;
     if (op == "a variable-length array")
-        return strict_own().later.push_back({loc, "a variable-length array has no ownership rule: give the array a constant size, or use 'malloc'"});
+        return strict_own().later.push_back({loc, SafeC::NoOwnershipRule,
+                                             "a variable-length array has no ownership rule: give the array a constant size, or use 'malloc'"});
     const bool believed = op == "__builtin_assume" || op == "__builtin_unreachable" || op == "unreachable";
-    strict_own().later.push_back({loc, "'" + String(op) + (believed
+    strict_own().later.push_back({loc, believed ? SafeC::TrustedPromise : SafeC::NoOwnershipRule, "'" + String(op) + (believed
         ? "' is believed, and nothing checks it: call 'abort()' where the program must not get to"
         : "' has no ownership rule: use it in a small function annotated '__unsafe'")});
 }
@@ -549,9 +570,9 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
     const StringView n = interner().name(f->name);
     OwnRules& r = strict_own();
     if ((!f->runtime && r.mine(f)) || f->is_static || (f->attrs & FnAttr::Internal)) return;
-    auto refuse = [&](SrcLoc l, const String& text) {
+    auto refuse = [&](SrcLoc l, SafeC code, const String& text) {
         if (!l.line) l = loc;
-        if (strict_refuses(l)) error(l, "{}", text);
+        if (strict_refuses(l)) strict_error(l, code, "{}", text);
     };
     const String name(n);
     auto null_at = [&](usize i) { return i < args.size() && null_ptr_const(args[i]); };
@@ -559,16 +580,18 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
     if (known && known->ban != Libc::Ban::None) {
         if ((n == "realpath" || n == "setlocale" || n == "accept" || n == "accept4") && null_at(1)) return;
         if (n == "recvfrom" && null_at(4)) return;
-        return refuse(loc, "'" + name + "' " + String(Libc::reasons[usize(known->ban)].why) + ": " + String(Libc::reasons[usize(known->ban)].instead));
+        return refuse(loc, Libc::reasons[usize(known->ban)].code, "'" + name + "' " + String(Libc::reasons[usize(known->ban)].why) + ": " + String(Libc::reasons[usize(known->ban)].instead));
     }
     auto is_ptr = [](const Type* t) { return t->is_ptr() || t->kind == TypeKind::Ref; };
     if (!f->runtime && !f->hidden && !f->ty->variadic && !is_ptr(f->ty->base) && none_of(f->ty->params, is_ptr) && !(f->attrs & FnAttr::Const)
         && !OwnRules::compiler_knows(n) && !Libc::has(n, Libc::AnyThread)
         && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
-        return refuse(loc, "'" + name + "' may use memory the whole program shares, and nothing says that any thread may call it: declare it in "
-                           "a types file, or call it from a small '__unsafe' function");
+        return refuse(loc, SafeC::UncheckedCall,
+                      "'" + name + "' may use memory the whole program shares, and nothing says that any thread may call it: declare it in "
+                      "a types file, or call it from a small '__unsafe' function");
     if (n == "fcntl" && args.size() > 2 && args[2]->ty->is_ptr())
-        return refuse(loc, "nothing says how much memory 'fcntl' accesses with this command: call it from a small '__unsafe' function that checks it");
+        return refuse(loc, SafeC::UncheckedCall,
+                      "nothing says how much memory 'fcntl' accesses with this command: call it from a small '__unsafe' function that checks it");
     // Its header says nothing about a buffer it is given, and no rule here does.
     if (OwnRules::library(n) == OwnLib::None && !OwnRules::compiler_knows(n) && !n.starts_with("__") && lib_header(f)
         && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
@@ -576,8 +599,9 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
             const Type* t = f->ty->params[i];
             const bool writes = t->is_ptr() && !t->const_pointee && !(t->pcv & Type::cv_const) && !(t->base->cv & Type::cv_const);
             if (!writes || null_ptr_const(args[i]) || !(t->base->kind == TypeKind::Void || lib_text(t))) continue;
-            return refuse(loc, "nothing says how much memory '" + name + "' writes, so this call can't be checked: declare it with its sizes in a "
-                               "types file, or call it from a small '__unsafe' function that checks them");
+            return refuse(loc, SafeC::UncheckedCall,
+                          "nothing says how much memory '" + name + "' writes, so this call can't be checked: declare it with its sizes in a "
+                          "types file, or call it from a small '__unsafe' function that checks them");
         }
     if (n.starts_with("strto") && args.size() > 1 && f->ty->params[1]->is_ptr() && f->ty->params[1]->base->is_ptr() && !null_at(1)) {
         // What the text was before it became a 'const char *'.
@@ -594,14 +618,14 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
                                : t->kind == TypeKind::Array && (t->base->cv & Type::cv_const);
         };
         if (fixed(fixed, args[0]))
-            refuse(loc, "'" + name + "' would set a pointer that can write to text that must not change: pass NULL for the end");
+            refuse(loc, SafeC::ConstRemoved, "'" + name + "' would set a pointer that can write to text that must not change: pass NULL for the end");
     }
     if (one_of(n, {"frexp", "frexpf", "frexpl", "modf", "modff", "modfl", "remquo", "remquof", "remquol"}) && !args.empty())
         strict_out_argument(args.back(), n);
     if (one_of(n, {"free", "realloc", "reallocf"}) && !args.empty())
         if (const Type* t = original_pointee(args[0]);
             t && t->kind == TypeKind::Struct && one_of(interner().name(t->sd->name), {"__ftl_FILE", "_IO_FILE", "__dirstream", "__ftl_DIR"}))
-            refuse(loc, "a '" + Types::display(t) + "' is closed, not freed: call 'fclose', 'pclose' or 'closedir'");
+            refuse(loc, SafeC::WrongDeallocator, "a '" + Types::display(t) + "' is closed, not freed: call 'fclose', 'pclose' or 'closedir'");
     // A struct the library's own header leaves incomplete, as FILE, is its business.
     auto named_here = [&](u32 tag) {
         if (one_of(interner().name(tag), {"FILE", "_IO_FILE", "__ftl_FILE", "DIR", "__dirstream"})) return false;
@@ -613,14 +637,16 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
         for (const Expr* a : args)
             if (const Type* t = a->ty->is_ptr() || a->ty->kind == TypeKind::Array ? original_pointee(a) : nullptr;
                 t && t->kind == TypeKind::Struct && !t->sd->complete && named_here(t->sd->name))
-                refuse(a->loc, "'" + Types::display(t) + "' is not complete here, so nothing says how much memory this points to");
+                refuse(a->loc, SafeC::LengthUnknown,
+                       "'" + Types::display(t) + "' is not complete here, so nothing says how much memory this points to");
     if (n != "free")
         for (usize i = 0; i < args.size() && i < f->ty->params.size(); ++i) {
             const Type* t = original_pointee(args[i]);
             while (t && t->kind == TypeKind::Array) t = t->base;
             if (t && t->atomic && f->ty->params[i]->is_ptr() && !f->ty->params[i]->base->atomic)
-                refuse(args[i]->loc, "a pointer to an '_Atomic' object used as a plain pointer makes accesses other threads race with: keep "
-                                     "the '_Atomic' type, and assign it");
+                refuse(args[i]->loc, SafeC::AtomicBypassed,
+                       "a pointer to an '_Atomic' object used as a plain pointer makes accesses other threads race with: keep "
+                       "the '_Atomic' type, and assign it");
         }
 }
 
@@ -631,8 +657,9 @@ void Parser::strict_out_argument(const Expr* a, StringView name) {
     const Var* v = e->kind == ExprKind::AddrOf && e->a->kind == ExprKind::Var ? e->a->var : nullptr;
     if (v && !v->global && v->ty->is_arith()) return;
     if (strict_refuses(a->loc))
-        error(a->loc, "'{}' writes through this pointer unchecked: pass '&variable' of a plain local variable, and copy the value where it "
-              "belongs after the call", String(name));
+        strict_error(a->loc, SafeC::UncheckedCall,
+                     "'{}' writes through this pointer unchecked: pass '&variable' of a plain local variable, and copy the value where it "
+                     "belongs after the call", String(name));
 }
 
 // A definition with the name of a library function replaces it for the whole program.
@@ -646,16 +673,18 @@ void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
     const bool by_prefix = std::ranges::any_of(std::initializer_list<StringView>{"_Z", "__cxa_", "__gxx_", "_Unwind_", "__assert", "__stack_chk",
                                                                             "__chk_fail", "pthread_"}, [&](StringView x) { return n.starts_with(x); });
     if (by_name || by_prefix)
-        return error(loc, "'{}' is the C library's, and code that calls it relies on what that one does: use another name, or define it "
-                     "'__unsafe'", String(n));
+        return strict_error(loc, SafeC::TrustedPromise,
+                            "'{}' is the C library's, and code that calls it relies on what that one does: use another name, or define it "
+                            "'__unsafe'", String(n));
     r.any_decl(f, [&](const OwnFnDecl& d) {
         if (!d.system || OwnRules::legacy_file(d.loc)) return false;
         const char* file;
         u32 line;
         map_line(d.loc.line, &file, &line, false);
         const StringView path(file);
-        error(loc, "'{}' is declared in a system header ('{}'), and code that calls it relies on what the library's does: use another name, "
-              "or define it '__unsafe'", String(n), String(path.substr(path.rfind('/') + 1)));
+        strict_error(loc, SafeC::TrustedPromise,
+                     "'{}' is declared in a system header ('{}'), and code that calls it relies on what the library's does: use another name, "
+                     "or define it '__unsafe'", String(n), String(path.substr(path.rfind('/') + 1)));
         return true;
     });
 }
@@ -698,7 +727,8 @@ void Parser::strict_library_global(const Var* v, const Expr* init, SrcLoc loc) {
     for (u32 k = loc.line; init && k <= toks_[pos_].line; ++k)
         ok |= diag_source_line_has(k, "MUTEX_INIT") || diag_source_line_has(k, "PTHREAD_MUTEX_INITIALIZER");
     if (!ok)
-        error(loc, "'{}' is a lock, and a lock that is not initialized may lock nothing: write '= MUTEX_INIT'", String(interner().name(v->name)));
+        strict_error(loc, SafeC::LockUnknown,
+                     "'{}' is a lock, and a lock that is not initialized may lock nothing: write '= MUTEX_INIT'", String(interner().name(v->name)));
 }
 
 // ---- Types files
@@ -720,8 +750,9 @@ void Parser::strict_restated_body(Type* st, u32 name) {
     strict_struct_end(now, false);
     strict_struct_notes(now, pos_, pos_);
     if (!strict_adopt(st, now, String(interner().name(name)), loc))
-        error(loc, "this describes 'struct {}' differently from the library, whose fields have other names, types or places: copy its "
-              "definition and add only annotations", String(interner().name(name)));
+        strict_error(loc, SafeC::TrustedPromise,
+                     "this describes 'struct {}' differently from the library, whose fields have other names, types or places: copy its "
+                     "definition and add only annotations", String(interner().name(name)));
 }
 Type* Parser::strict_restated_typedef(u32 name, Type* t, SrcLoc loc) {
     if (cxx() || soft_depth || in_runtime() || diag_line_in_system_header(loc.line)) return t;
@@ -733,8 +764,9 @@ Type* Parser::strict_restated_typedef(u32 name, Type* t, SrcLoc loc) {
     auto unnamed = [](const StructDef* sd) { return !sd->name || interner().name(sd->name).starts_with("__anon"); };
     if (!now || !unnamed(now)) return t;
     if (!t->is_struct() || !unnamed(was->sd) || !strict_adopt(was, t, String(interner().name(name)), loc))
-        error(loc, "this describes '{}' differently from the library, whose fields have other names, types or places: copy its definition "
-              "and add only annotations", String(interner().name(name)));
+        strict_error(loc, SafeC::TrustedPromise,
+                     "this describes '{}' differently from the library, whose fields have other names, types or places: copy its definition "
+                     "and add only annotations", String(interner().name(name)));
     return was;
 }
 // Moves what the restatement says of each field to the library's struct. False if they are not laid out alike.
@@ -742,8 +774,9 @@ bool Parser::strict_adopt(Type* was, Type* now, const String& name, SrcLoc loc) 
     StructDef *a = was->sd, *b = now->sd;
     OwnRules& r = strict_own();
     if (!r.types_file(loc)) {
-        error(loc, "this restatement of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a header "
-              "that starts with '#pragma clang safe_c types'", name);
+        strict_error(loc, SafeC::TrustedPromise,
+                     "this restatement of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a header "
+                     "that starts with '#pragma clang safe_c types'", name);
         return true;
     }
     auto alike = [](const Type* x, const Type* y) {

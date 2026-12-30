@@ -150,15 +150,15 @@ struct OwnFlow {
     // What the pointer v points to.
     OwnT pointee(OwnV v) const { return ins(v).addr ? ins(v).ty : OwnRules::to(ins(v).ty); }
 
-    void fail(String m) {
+    void fail(SafeC code, String m) {
         if (failed) return;
-        failed = true, message = std::move(m), fail_at = cur ? ins(cur).loc : edge_at;
+        failed = true, message = with_code(m, code), fail_at = cur ? ins(cur).loc : edge_at;
         if (!fail_at.line) fail_at = b.loc;
     }
     // Safe C tells this at the return when it checks ownership, else at the end of the body.
-    void fail_at_end(String m) {
+    void fail_at_end(SafeC code, String m) {
         if (failed) return;
-        fail(std::move(m));
+        fail(code, std::move(m));
         if (locks_only && b.end.line) fail_at = b.end;
     }
     bool in_unsafe() const { return unsafe_fn || (cur && ins(cur).unsafe); }
@@ -260,10 +260,10 @@ struct OwnFlow {
     }
     const OwnNode* live(OwnV v, StringView what) {
         const OwnNode* n = node(v);
-        if (!n) return fail(name_of(v) + " may be unset here; give it a value on every path first"), nullptr;
+        if (!n) return fail(SafeC::ReadBeforeSet, name_of(v) + " may be unset here; give it a value on every path first"), nullptr;
         if (n->k != OwnNode::Dead) return n;
         if (!failed) split_at = n->joined_at;
-        fail(ended(v, what, n->why.empty() ? StringView("it ended") : StringView(n->why)));
+        fail(SafeC::UseAfterEnd, ended(v, what, n->why.empty() ? StringView("it ended") : StringView(n->why)));
         return nullptr;
     }
     static OwnNode dead(String why) {
@@ -422,10 +422,11 @@ struct OwnFlow {
         const OwnNode* n = node(a);
         if (!n || !holds(*n)) return false;
         if (n->awaits)
-            return fail(name_of(a) + " still owns its memory " + String(when) + " if 'realloc' failed; keep the result in another variable, "
+            return fail(SafeC::MayLeak,
+                        name_of(a) + " still owns its memory " + String(when) + " if 'realloc' failed; keep the result in another variable, "
                         "and where that is null free " + name_of(a)), true;
         const Var_* x = var(a);
-        fail(name_of(a) + (n->k == OwnNode::Dead ? " may still own memory " : " still owns memory ") + String(when)
+        fail(SafeC::MayLeak, name_of(a) + (n->k == OwnNode::Dead ? " may still own memory " : " still owns memory ") + String(when)
              + (n->k == OwnNode::Dead ? ", since not every path frees it" : "") + "; free it first, or give it away"
              + (x && x->inferred ? " (it is an owner, since what it starts with is one)" : ""));
         return true;
@@ -439,9 +440,10 @@ struct OwnFlow {
             const bool result = !variable && val_ && val_->k == OwnVal::Owner && !(val_->took && v < users.size() && users[v].empty());
             if (variable) return void(lost(v, "when the function returns"));
             if (result && n->awaits)
-                return fail("if 'realloc' fails, the block it was given is still allocated and nothing holds it; put the block in an "
+                return fail(SafeC::MayLeak, "if 'realloc' fails, the block it was given is still allocated and nothing holds it; put the block in an "
                             "'_Owned' variable first, and free that where the result is null");
-            if (result) return fail("this call's result owns memory that is never freed; keep it in an '_Owned' variable, and free it");
+            if (result) return fail(SafeC::MayLeak,
+                                    "this call's result owns memory that is never freed; keep it in an '_Owned' variable, and free it");
         }
     }
     const Plugin::Block& block_of(u32 step) const { return b.blocks[ins(step).block]; }
@@ -498,13 +500,16 @@ struct OwnFlow {
     void mutate(OwnV v, const String& why, bool keep_blocks = false) {
         const OwnNode* n = live(v, "change");
         if (!n) return;
-        if (n->k == OwnNode::Static) return fail("this points to static data, which owns nothing, so nothing in it can be freed or moved");
+        if (n->k == OwnNode::Static) return fail(SafeC::NotTheOwner,
+                                                 "this points to static data, which owns nothing, so nothing in it can be freed or moved");
         if (n->k == OwnNode::Borrow && !n->capable)
-            return fail("this pointer is 'const' or was made from one that is, so what its object owns can't be changed through it; "
+            return fail(SafeC::NotTheOwner,
+                        "this pointer is 'const' or was made from one that is, so what its object owns can't be changed through it; "
                         "take a pointer that is not 'const'");
         const OwnV root = root_of(*s, v);
         if (!keep_blocks && is(root, OwnOp::Arg) && r.named_pool(f, u32(ins(root).k)))
-            return fail("'" + param_name(u32(ins(root).k)) + "' is the pool of an '_In_pool_of' parameter, so callers rely on its blocks "
+            return fail(SafeC::PoolEnded,
+                        "'" + param_name(u32(ins(root).k)) + "' is the pool of an '_In_pool_of' parameter, so callers rely on its blocks "
                         "staying alive across this call, and this may free some; only allocate from it here");
         const Vec<OwnV> anc = ancestors(*s, v);
         kill_if(
@@ -607,7 +612,8 @@ struct OwnFlow {
         if (need.empty() || failed) return;
         const OwnHome h = field_home(at, ins(at).field);
         if (!h)
-            return fail("'" + OwnRules::field_name(ins(at).sd, need[0]) + "' points into the pool '" + OwnRules::field_name(ins(at).sd, ins(at).field)
+            return fail(SafeC::PoolLifetime,
+                        "'" + OwnRules::field_name(ins(at).sd, need[0]) + "' points into the pool '" + OwnRules::field_name(ins(at).sd, ins(at).field)
                         + "' owns, and is set to null with it; reach the struct through a variable");
         for (u32 i = op + 1; i < block_end(op) && !need.empty(); ++i) {
             const OwnIns& q = ins(i);
@@ -624,7 +630,7 @@ struct OwnFlow {
         if (need.empty()) return;
         OwnHome d = h;
         d.field = need[0];
-        fail(field_name(d) + " points into the pool " + field_name(h) + " held, which " + String(what) + "; set " + field_name(d)
+        fail(SafeC::PoolLifetime, field_name(d) + " points into the pool " + field_name(h) + " held, which " + String(what) + "; set " + field_name(d)
              + " to null right after, before any call, branch or return");
     }
     String home_name(const OwnHome& h) const {
@@ -653,7 +659,7 @@ struct OwnFlow {
     void move_owner(OwnV v, const String& why) {
         const OwnNode* n = live(v, why);
         if (!n) return;
-        if (n->k != OwnNode::Own) return fail("this is not an owner");
+        if (n->k != OwnNode::Own) return fail(SafeC::NotTheOwner, "this is not an owner");
         const String w = why + here();
         kill_descendants(v, w);
         put(v, dead(w));
@@ -681,7 +687,7 @@ struct OwnFlow {
     bool base(OwnV v, StringView what, OwnV& out) {
         out = 0;
         const OwnVal* x = val(v);
-        if (!x) return fail(String(what) + ": --strict has no rule for where this pointer comes from"), false;
+        if (!x) return fail(SafeC::NoOwnershipRule, String(what) + ": --strict has no rule for where this pointer comes from"), false;
         switch (x->k) {
             case OwnVal::Pointer:
             case OwnVal::Address: return out = x->of, live(out, what) != nullptr;
@@ -689,11 +695,11 @@ struct OwnFlow {
             case OwnVal::Local: return out = x->of, true;
             case OwnVal::Raw:
                 if (in_unsafe()) return true;
-                return fail("an '_Unchecked' pointer is followed only inside '__unsafe'"), false;
+                return fail(SafeC::UncheckedPointer, "an '_Unchecked' pointer is followed only inside '__unsafe'"), false;
             case OwnVal::View:
-            case OwnVal::ViewAt: return fail("a '_View' struct is used field by field"), false;
+            case OwnVal::ViewAt: return fail(SafeC::ViewUse, "a '_View' struct is used field by field"), false;
             case OwnVal::Owner:
-                if (!node(v)) return fail("this owner was already moved; it can't be used again"), false;
+                if (!node(v)) return fail(SafeC::UseAfterEnd, "this owner was already moved; it can't be used again"), false;
                 return out = v, live(v, what) != nullptr;
             default: return true;
         }
@@ -718,14 +724,16 @@ struct OwnFlow {
         if (!n || n->k != OwnNode::Own || !n->made || n->null || contains(n->made->closers, family)) return false;
         const OwnMaker& m = *n->made;
         if (m.unsaid)
-            fail("several functions free this library's struct; say on the declaration which one does, as in '_Owned_by(\"" + name + "\")'");
+            fail(SafeC::WrongDeallocator,
+                 "several functions free this library's struct; say on the declaration which one does, as in '_Owned_by(\"" + name + "\")'");
         else if (m.closers.empty())
-            fail("this comes from different allocators on different paths, which different functions free; free it on each path");
+            fail(SafeC::WrongDeallocator,
+                 "this comes from different allocators on different paths, which different functions free; free it on each path");
         else if (m.name.empty())
-            fail("this is declared as freed by '" + m.closers[0] + "', not '" + name + "'"
+            fail(SafeC::WrongDeallocator, "this is declared as freed by '" + m.closers[0] + "', not '" + name + "'"
                  + (family == "free" ? "" : "; if '" + name + "' frees it, declare it '_Owned_by(\"" + name + "\")'"));
         else
-            fail("this was made by '" + m.name + "', so '" + m.closers[0] + "' must free it, not '" + name + "'");
+            fail(SafeC::WrongDeallocator, "this was made by '" + m.name + "', so '" + m.closers[0] + "' must free it, not '" + name + "'");
         return true;
     }
     UnorderedMap<String, const Func*> by_name;
@@ -798,26 +806,29 @@ struct OwnFlow {
             const String usual = library_closer(library || !dest ? at : dest);
             if (m.unsaid || (m.family != "free" && (usual.empty() || m.family == usual))) return false;
             if (m.family != "free")
-                fail("only '" + m.family + "' may free this, but " + where + (usual == "?" ? " does not say so" : " is freed by '" + usual + "'")
+                fail(SafeC::WrongDeallocator,
+                     "only '" + m.family + "' may free this, but " + where + (usual == "?" ? " does not say so" : " is freed by '" + usual + "'")
                      + "; annotate it '_Owned_by(\"" + m.family + "\")'");
             else
-                fail("'malloc' made this library's struct, but " + where + " is read as one the library made; free it in this function");
+                fail(SafeC::WrongDeallocator,
+                     "'malloc' made this library's struct, but " + where + " is read as one the library made; free it in this function");
             return true;
         }
         if (need.empty()) need = OwnRules::freed_by(dest);
         if (m.family == need) return false;
         if (m.closers.empty()) return made_for_another(arg, need, need);
-        fail((m.name.empty() ? "this is declared as freed by '" + m.family + "'" : "this was made by '" + m.name + "', so '" + m.closers[0] + "' must free it")
+        fail(SafeC::WrongDeallocator,
+             (m.name.empty() ? "this is declared as freed by '" + m.family + "'" : "this was made by '" + m.name + "', so '" + m.closers[0] + "' must free it")
              + ", but " + where + " is freed by '" + need + "'" + (m.family == "free" ? "" : "; annotate it '_Owned_by(\"" + m.family + "\")'"));
         return true;
     }
     void take_owner(OwnV v, const String& why) {
         const OwnVal* x = val(v);
-        if (!x) return fail("--strict has no rule for where this pointer comes from, so it can't be " + why);
+        if (!x) return fail(SafeC::NoOwnershipRule, "--strict has no rule for where this pointer comes from, so it can't be " + why);
         if (x->k == OwnVal::Null) return;
         if (x->k == OwnVal::Owner) {
             const OwnNode* n = node(v);
-            if (!n || n->k != OwnNode::Own) return fail("this can't be " + why + ": it was already moved");
+            if (!n || n->k != OwnNode::Own) return fail(SafeC::UseAfterEnd, "this can't be " + why + ": it was already moved");
             return move_owner(v, why);
         }
         if (x->k == OwnVal::OwnerOf) {
@@ -826,11 +837,14 @@ struct OwnFlow {
             return;
         }
         if (joined.contains(v))
-            return fail("this can't be " + why + ": an owner picked with '?:' is borrowed, not moved; pick it in an 'if' and an 'else'");
+            return fail(SafeC::NotTheOwner,
+                        "this can't be " + why + ": an owner picked with '?:' is borrowed, not moved; pick it in an 'if' and an 'else'");
         if (x->k == OwnVal::Pointer && in_block(x->of))
-            return fail("this can't be " + why + ": it is a block of a pool, and other blocks may still point to it; a pool's blocks are "
+            return fail(SafeC::NotTheOwner,
+                        "this can't be " + why + ": it is a block of a pool, and other blocks may still point to it; a pool's blocks are "
                         "freed together, by destroying the pool");
-        fail("this can't be " + why + ": it is a borrow, not an owner; move a field out with '_Take(...)', or pass an '_Owned' variable");
+        fail(SafeC::NotTheOwner,
+             "this can't be " + why + ": it is a borrow, not an owner; move a field out with '_Take(...)', or pass an '_Owned' variable");
     }
 
     // ---- Addresses
@@ -929,11 +943,11 @@ struct OwnFlow {
     }
     void to_unchecked(OwnV v) {
         const OwnVal* x = val(v);
-        if (!x) return fail("--strict has no rule for where this pointer comes from");
+        if (!x) return fail(SafeC::NoOwnershipRule, "--strict has no rule for where this pointer comes from");
         if (x->k == OwnVal::Raw) return;
-        if (x->k == OwnVal::Owner) return fail("this owner would be lost; keep it in an '_Owned' variable");
+        if (x->k == OwnVal::Owner) return fail(SafeC::MayLeak, "this owner would be lost; keep it in an '_Owned' variable");
         if (x->k == OwnVal::Function || (x->k == OwnVal::Local && var(x->of) && var(x->of)->pointer))
-            return fail("this can't be kept as an '_Unchecked' pointer");
+            return fail(SafeC::UncheckedPointer, "this can't be kept as an '_Unchecked' pointer");
         OwnV at;
         base(v, "copied", at);
     }
@@ -991,40 +1005,45 @@ struct OwnFlow {
     void untested(OwnV slot, OwnV res, const String& what) {
         const OwnNode* n = node(slot);
         if (n && n->untested && !untested_use_ok(res))
-            fail(what + " may be null after the call to " + n->untested_by + ", which may free it; test it before using it");
+            fail(SafeC::MayBeNull, what + " may be null after the call to " + n->untested_by + ", which may free it; test it before using it");
     }
     void owner_out_argument(OwnV a, OwnT pt, const String& name) {
         const OwnVal* x = val(a);
         if (x && x->k == OwnVal::Local) {
             const Var_& v = *var(x->of);
             if (!v.pointer || !v.v)
-                return fail("an owner out argument of '" + name + "' is '&x' for an '_Owned' pointer variable x");
+                return fail(SafeC::OwnerOutArgument, "an owner out argument of '" + name + "' is '&x' for an '_Owned' pointer variable x");
             const OwnNode* n = node(x->of);
             if (v.owned && n && n->untested && !OwnRules::nullable(OwnRules::to(pt)))
-                return fail(name_of(x->of) + " may be null after the call to " + n->untested_by + ", and '" + name
+                return fail(SafeC::MayBeNull, name_of(x->of) + " may be null after the call to " + n->untested_by + ", and '" + name
                             + "' takes a nonnull owner; test it first");
             if (v.owned) return;
-            return fail(name_of(x->of) + " is a borrow, so '" + name + "' could free what it points to; pass the address of the '_Owned' "
+            return fail(SafeC::NotTheOwner,
+                        name_of(x->of) + " is a borrow, so '" + name + "' could free what it points to; pass the address of the '_Owned' "
                         "variable that owns it");
         }
         if (owner_out_value(a)) {
             const Var_& v = *var(ins(a).in[0]);
             const bool mine = OwnRules::nullable(OwnRules::to(v.ty)), theirs = OwnRules::nullable(OwnRules::to(pt));
             if (!mine && theirs)
-                return fail("'" + v.name + "' leaves its caller a nonnull owner, and '" + name + "' may leave null in it");
-            if (mine && !theirs) return fail("'*" + v.name + "' may be null, and '" + name + "' takes a nonnull owner");
+                return fail(SafeC::MayBeNull, "'" + v.name + "' leaves its caller a nonnull owner, and '" + name + "' may leave null in it");
+            if (mine && !theirs) return fail(SafeC::MayBeNull, "'*" + v.name + "' may be null, and '" + name + "' takes a nonnull owner");
             return;
         }
         if (is(a, OwnOp::Field))
-            return fail("the address of a field is passed as an owner out argument of '" + name + "'; pass the struct that holds it");
+            return fail(SafeC::OwnerOutArgument,
+                        "the address of a field is passed as an owner out argument of '" + name + "'; pass the struct that holds it");
         if (x && x->k == OwnVal::Static)
-            return fail("the address of a global is passed as an owner out argument of '" + name + "'; keep the owner in a local variable");
-        fail("an owner out argument of '" + name + "' is '&x' for an '_Owned' variable x, or an owner out parameter passed on");
+            return fail(SafeC::OwnerOutArgument,
+                        "the address of a global is passed as an owner out argument of '" + name + "'; keep the owner in a local variable");
+        fail(SafeC::OwnerOutArgument,
+             "an owner out argument of '" + name + "' is '&x' for an '_Owned' variable x, or an owner out parameter passed on");
     }
     // Is v a function that promises exactly what the type 'formal' does?
     void function_argument(OwnV v, OwnT formal) {
         Vec<String> want, has;
-        if (!r.marks(formal, want)) return fail("this function pointer's type has a parameter or result that --strict has no ownership rule for");
+        if (!r.marks(formal, want)) return fail(SafeC::NoOwnershipRule,
+                                                "this function pointer's type has a parameter or result that --strict has no ownership rule for");
         const OwnV a = bare(v);
         OwnT got;
         if (is(a, OwnOp::Load) && OwnRules::fn_ptr(ins(a).ty)) {
@@ -1032,16 +1051,20 @@ struct OwnFlow {
         } else {
             const Func* g = named_function(a);
             if (!g || (!r.has_body(g) && (!r.ours(g) || OwnRules::library(OwnRules::name(g)) != OwnLib::None)))
-                return fail("only a function of this program may be passed, by name or from a parameter; write a small function that calls this one");
+                return fail(SafeC::FunctionType,
+                            "only a function of this program may be passed, by name or from a parameter; write a small function that calls this one");
             got = {ins(a).ty.t, p.strict_ann(g) ? &p.strict_ann(g)->type : nullptr, 0};
-            if (!OwnRules::same(g->ty, formal.t->base)) return fail("this function's type differs from what the function pointer expects");
+            if (!OwnRules::same(g->ty, formal.t->base)) return fail(SafeC::FunctionType,
+                                                                    "this function's type differs from what the function pointer expects");
             if (!function_marks(g, has) || has != want)
-                return fail("this function's parameters or result are annotated differently from the function pointer's; write the same in both");
+                return fail(SafeC::FunctionType,
+                            "this function's parameters or result are annotated differently from the function pointer's; write the same in both");
             return;
         }
-        if (!OwnRules::same(got.t, formal.t)) return fail("this function's type differs from what the function pointer expects");
+        if (!OwnRules::same(got.t, formal.t)) return fail(SafeC::FunctionType, "this function's type differs from what the function pointer expects");
         if (!r.marks(got, has) || has != want)
-            fail("this function's parameters or result are annotated differently from the function pointer's; write the same in both");
+            fail(SafeC::FunctionType,
+                 "this function's parameters or result are annotated differently from the function pointer's; write the same in both");
     }
     bool function_marks(const Func* g, Vec<String>& out) const {
         StrictType t;
@@ -1083,7 +1106,8 @@ struct OwnFlow {
         for (i32 i : OwnRules::view_pointers(view_in(v))) {
             const OwnV k = view_field(v, i);
             if (!k || !node(k))
-                return fail("'" + (var(v) ? var(v)->name : String("this")) + "." + OwnRules::field_name(view_in(v), i) + "' may be unset here"), false;
+                return fail(SafeC::ReadBeforeSet,
+                            "'" + (var(v) ? var(v)->name : String("this")) + "." + OwnRules::field_name(view_in(v), i) + "' may be unset here"), false;
             if (!live(k, what)) return false;
             out.push_back(k);
         }
@@ -1103,14 +1127,14 @@ struct OwnFlow {
                 if (const OwnV k = view_field(v, i)) reparent(k), put(k, plain(OwnNode::Static));
             return;
         }
-        if (!x || x->k != OwnVal::View) return fail("a '_View' is set from another, or field by field");
+        if (!x || x->k != OwnVal::View) return fail(SafeC::ViewUse, "a '_View' is set from another, or field by field");
         const OwnV slot = view_slot(from);
-        if (!slot && !node(from)) return fail("copy this '_View' into a variable first");
+        if (!slot && !node(from)) return fail(SafeC::ViewUse, "copy this '_View' into a variable first");
         if (!slot && !live(from, "copied")) return;
         for (i32 i : OwnRules::view_pointers(sd)) {
             const OwnV k = view_field(v, i), q = slot ? view_field(slot, i) : from;
             if (slot && (!q || !node(q)))
-                return fail("'" + var(slot)->name + "." + OwnRules::field_name(sd, i) + "' may be unset here");
+                return fail(SafeC::ReadBeforeSet, "'" + var(slot)->name + "." + OwnRules::field_name(sd, i) + "' may be unset here");
             assign_part(k, q);
             if (failed) return;
         }
@@ -1155,19 +1179,22 @@ struct OwnFlow {
     void guarded(const StrictLevel& l, const String& name) {
         if (locks_off) return;
         if (l.has(Ann::PtGuardedBy))
-            return fail("'" + name + "' is '_Pt_guarded_by', which has no rule yet; keep the data in a global annotated '_Guarded_by'");
+            return fail(SafeC::Guarded,
+                        "'" + name + "' is '_Pt_guarded_by', which has no rule yet; keep the data in a global annotated '_Guarded_by'");
         for (const StrictNote* n : l.notes) {
             if (n->kind != Ann::GuardedBy) continue;
             for (const Expr* e : n->exprs) {
                 const Var* lock = named_lock(e);
                 if (!lock)
-                    return fail("'" + name + "' is guarded by something that is not a global lock, which has no rule yet; guard it with a global lock");
+                    return fail(SafeC::Guarded,
+                                "'" + name + "' is guarded by something that is not a global lock, which has no rule yet; guard it with a global lock");
                 if (!contains(s->held, lock))
-                    return fail("'" + name + "' is guarded by " + lock_name(lock) + ", which is not held here; call 'mutex_lock(&"
+                    return fail(SafeC::Guarded, "'" + name + "' is guarded by " + lock_name(lock) + ", which is not held here; call 'mutex_lock(&"
                                 + String(OwnRules::name(lock)) + ")' first");
             }
             if (n->exprs.empty())
-                return fail("'" + name + "' is guarded by something that is not a global lock, which has no rule yet; guard it with a global lock");
+                return fail(SafeC::Guarded,
+                            "'" + name + "' is guarded by something that is not a global lock, which has no rule yet; guard it with a global lock");
         }
     }
     void guarded_member(const OwnIns& m) {
@@ -1178,7 +1205,8 @@ struct OwnFlow {
         }
         for (const Field& x : m.sd->fields)
             if (const StrictDecl* d = p.strict_ann(m.sd, x); d && (d->own.has(Ann::GuardedBy) || d->own.has(Ann::PtGuardedBy)))
-                return fail("'" + String(interner().name(x.name)) + "' is guarded by a lock, and this part of its struct has no rule yet; "
+                return fail(SafeC::Guarded,
+                            "'" + String(interner().name(x.name)) + "' is guarded by a lock, and this part of its struct has no rule yet; "
                             "make it a field of its own that is not a bit-field");
     }
     struct LockAttrs {
@@ -1192,14 +1220,14 @@ struct OwnFlow {
             // '_Acquires(*l)' names the struct and not the lock 'l' points to: Safe C has no rule for it.
             const Expr* w = e;
             while (w->kind == ExprKind::Cast) w = w->a;
-            if (w->kind == ExprKind::Deref) return fail(only_global), false;
+            if (w->kind == ExprKind::Deref) return fail(SafeC::LockUnknown, only_global), false;
             const int k = x->kind == ExprKind::Var ? p.strict_param_index(x->var) : -1;
             if (k >= 0) {
-                if (!args) return own_requires || (fail(only_global), false);
+                if (!args) return own_requires || (fail(SafeC::LockUnknown, only_global), false);
                 const OwnV a = usize(k) < args->size() ? (*args)[usize(k)] : 0;
                 if (is(a, OwnOp::Global) && lock_var(ins(a).var)) return add_lock(to, ins(a).var), true;
             }
-            return fail(only_global), false;
+            return fail(SafeC::LockUnknown, only_global), false;
         };
         bool ok = true;
         r.any_decl(g, [&](const OwnFnDecl& d) {
@@ -1208,7 +1236,8 @@ struct OwnFlow {
                 Vec<const Var*>* to = n->kind == Ann::Requires ? &out.needs : n->kind == Ann::Acquires ? &out.takes : n->kind == Ann::Releases ? &out.gives : nullptr;
                 if (!to) continue;
                 if (n->exprs.empty() && to != &out.needs)
-                    return ok = false, fail("say which global lock '" + String(OwnRules::name(g)) + "' takes or gives back, as in '_Acquires(&lock)'"), true;
+                    return ok = false, fail(SafeC::LockUnknown,
+                                            "say which global lock '" + String(OwnRules::name(g)) + "' takes or gives back, as in '_Acquires(&lock)'"), true;
                 for (const Expr* e : n->exprs)
                     if (!resolve(e, *to, to == &out.needs)) return ok = false, true;
             }
@@ -1230,18 +1259,20 @@ struct OwnFlow {
         const String name(OwnRules::name(g));
         for (const Var* l : a.needs)
             if (!contains(s->held, l))
-                return fail("'" + name + "' is called only with " + lock_name(l) + " held, and it is not held here; call 'mutex_lock(&"
+                return fail(SafeC::LockNotHeld,
+                            "'" + name + "' is called only with " + lock_name(l) + " held, and it is not held here; call 'mutex_lock(&"
                             + String(OwnRules::name(l)) + ")' first");
         for (const Var* l : a.gives) {
-            if (!contains(s->held, l)) return fail("'" + name + "' gives back " + lock_name(l) + ", which is not held here");
+            if (!contains(s->held, l)) return fail(SafeC::LockNotHeld, "'" + name + "' gives back " + lock_name(l) + ", which is not held here");
             if (contains(kept_held, l))
-                return fail("'" + String(OwnRules::name(f)) + "' requires " + lock_name(l) + ", so it keeps it for the whole call: its caller may have "
+                return fail(SafeC::LockNotHeld,
+                            "'" + String(OwnRules::name(f)) + "' requires " + lock_name(l) + ", so it keeps it for the whole call: its caller may have "
                             "passed it pointers to what the lock guards; give it back only in a function annotated '_Releases'");
             std::erase(s->held, l);
         }
         for (const Var* l : a.takes) {
             if (contains(s->held, l))
-                return fail(lock_name(l) + " is already held here, so taking it again would wait forever; give it back first");
+                return fail(SafeC::LockNotHeld, lock_name(l) + " is already held here, so taking it again would wait forever; give it back first");
             add_lock(s->held, l);
         }
     }

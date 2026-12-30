@@ -38,14 +38,15 @@ void OwnFlow::choose(u32 i) {
         case OwnVal::Null:
         case OwnVal::Static:
             if (x->thread_local_)
-                return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread; use the variable by name");
+                return fail(SafeC::OutlivesReferent,
+                            "the address of a '_Thread_local' variable is not kept: it ends with its thread; use the variable by name");
             nn = plain(OwnNode::Static);
             break;
         case OwnVal::Owner:
-            return fail("an owner is picked with '?:', which --strict has no rule for; assign it in an 'if' and an 'else'");
+            return fail(SafeC::NoOwnershipRule, "an owner is picked with '?:', which --strict has no rule for; assign it in an 'if' and an 'else'");
         default:
             if (!failed) split_at = ins(arg).block;
-            return fail("this value is picked with '?:', which --strict has no rule for; pick it in an 'if' and an 'else'");
+            return fail(SafeC::NoOwnershipRule, "this value is picked with '?:', which --strict has no rule for; pick it in an 'if' and an 'else'");
     }
     if (from && from->k == OwnNode::Static) nn = plain(OwnNode::Static);
     if (from && from->k == OwnNode::Dead) nn = *from;
@@ -67,7 +68,7 @@ bool OwnFlow::join(OwnState& old, OwnState&& o, const Plugin::Edge& by, bool set
             if (ins(i).op != OwnOp::Slot) edge_at = ins(i).loc;
     // Not joined: after it a lock would be both held and not.
     if (const Var* l = differ(old.held, o.held)) {
-        fail(held_on_some(l));
+        fail(SafeC::LockNotHeld, held_on_some(l));
         end_path(o, settled);
         return false;
     }
@@ -210,7 +211,8 @@ void OwnFlow::slot(u32 v) {
     const OwnT ty = d.ty;
     reparent(v);
     if (r.pool_struct(ty.t))
-        return fail("a struct with '_In_pool' fields lives only in a pool's memory; allocate it with the pool's allocator and keep the pointer");
+        return fail(SafeC::PoolContents,
+                    "a struct with '_In_pool' fields lives only in a pool's memory; allocate it with the pool's allocator and keep the pointer");
     if (const Var_* x = var(v); x && x->owned && lost(v, "when its block ends")) return;
     // A struct variable starts empty: its pointers are set before they are read.
     if (const StructDef* sd = OwnRules::rec(ty.t); sd && !leaves(sd).empty()) {
@@ -231,14 +233,15 @@ void OwnFlow::slot(u32 v) {
             x.owned = d.owned, x.inferred = d.inferred;
             if (!x.param) x.capable = !OwnRules::to_const(ty);
         } else if (d.name.empty() || !d.scope) {
-            return fail("a temporary holds a pointer, which --strict has no rule for; give it a name");
+            return fail(SafeC::NoOwnershipRule, "a temporary holds a pointer, which --strict has no rule for; give it a name");
         }
         s->n.erase(v);
     } else {
         put(v, plain(OwnNode::Own));
         x.view = r.view(ty.t);
         x.temporary = x.view && !x.v && !d.result;
-        if (!x.view && ty.t->kind == TypeKind::Array && r.view(OwnRules::elem(ty).t)) return fail("a '_View' struct is not kept in an array");
+        if (!x.view && ty.t->kind == TypeKind::Array && r.view(OwnRules::elem(ty).t)) return fail(SafeC::ViewUse,
+                                                                                                  "a '_View' struct is not kept in an array");
     }
     if (x.view)
         for (i32 i : OwnRules::view_pointers(x.view)) {
@@ -287,9 +290,11 @@ void OwnFlow::cast(u32 res) {
         return true;
     };
     if (i.number) {
-        if (!in_unsafe_block()) return fail("a number is turned into a pointer, which --strict has no ownership rule for; do it inside '__unsafe'");
+        if (!in_unsafe_block()) return fail(SafeC::NoOwnershipRule,
+                                            "a number is turned into a pointer, which --strict has no ownership rule for; do it inside '__unsafe'");
         if (i.in.size() > 1 || (i.in.size() == 1 && !vouched(i.in[0])))
-            return fail("nothing here says which pointer this number came from; convert it in a small function annotated '__unsafe'");
+            return fail(SafeC::NoOwnershipRule,
+                        "nothing here says which pointer this number came from; convert it in a small function annotated '__unsafe'");
         if (i.in.empty()) set_node(res, plain(OwnNode::Static)), vals[res] = mk(OwnVal::Pointer, res);
         return;
     }
@@ -302,8 +307,8 @@ void OwnFlow::cast(u32 res) {
     };
     const bool same = OwnRules::same(ft, tt) || (wide_int(ft) && wide_int(tt)) || (ft->is_struct() && tt->is_struct() && p.strict_same_struct(ft, tt));
     if (!same && (ft->kind == TypeKind::Func || tt->kind == TypeKind::Func) && !(xp && xp->k == OwnVal::Null))
-        return fail("a function pointer is converted, which --strict has no ownership rule for");
-    if (!xp) return fail("--strict has no rule for where this pointer comes from");
+        return fail(SafeC::NoOwnershipRule, "a function pointer is converted, which --strict has no ownership rule for");
+    if (!xp) return fail(SafeC::NoOwnershipRule, "--strict has no rule for where this pointer comes from");
     const OwnVal v = *xp;
     if (v.k == OwnVal::Null || v.k == OwnVal::Function || (v.k == OwnVal::Raw && same)) return void(vals[res] = v);
     const OwnT from = pointee(src).t && OwnRules::same(pointee(src).t, ft) ? OwnT{ft, pointee(src).s, pointee(src).l} : OwnT{ft, nullptr, 0};
@@ -318,10 +323,11 @@ void OwnFlow::cast(u32 res) {
     };
     const bool from_void = ft->kind == TypeKind::Void, to_void = tt->kind == TypeKind::Void;
     if (v.k == OwnVal::Owner && from_void) {
-        if (r.pool_struct(tt)) return fail("a struct with '_In_pool' fields lives only in a pool's memory; allocate it with the pool's allocator");
+        if (r.pool_struct(tt)) return fail(SafeC::PoolContents,
+                                           "a struct with '_In_pool' fields lives only in a pool's memory; allocate it with the pool's allocator");
         if (r.has_owners(to) && !v.zeroed)
-            return fail("this memory will hold pointers, so it must start as null; use 'calloc'");
-        if (v.typed && !to_void) return fail("one allocation is given two types");
+            return fail(SafeC::NotZeroed, "this memory will hold pointers, so it must start as null; use 'calloc'");
+        if (v.typed && !to_void) return fail(SafeC::PointerCast, "one allocation is given two types");
         OwnVal n = mk(OwnVal::Owner);
         n.typed = true, n.zeroed = v.zeroed;
         vals[src].typed = true;
@@ -329,18 +335,20 @@ void OwnFlow::cast(u32 res) {
     }
     // A pool's fresh block, given its one type as malloc's is.
     if (v.k == OwnVal::Pointer && v.fresh && from_void && !to_void) {
-        if (v.typed) return fail("one block of a pool is given two types");
+        if (v.typed) return fail(SafeC::PointerCast, "one block of a pool is given two types");
         if (r.has_owners(to) && !v.zeroed)
-            return fail("this memory will hold pointers, so it must start as null; allocate it with a '_Zeroed' allocator");
+            return fail(SafeC::NotZeroed, "this memory will hold pointers, so it must start as null; allocate it with a '_Zeroed' allocator");
         if (OwnRules::rec(tt)) {
             if (r.can_free(to))
-                return fail("a block of a pool holds no owner, since destroying the pool frees nothing its fields own; allocate this struct "
+                return fail(SafeC::PoolContents,
+                            "a block of a pool holds no owner, since destroying the pool frees nothing its fields own; allocate this struct "
                             "with 'malloc' and keep it in an '_Owned' pointer");
             if (!r.pool_struct(tt) && r.has_owners(to))
-                return fail("a pool block may hold only numbers and '_In_pool' pointers, and this struct holds other pointers; annotate its "
+                return fail(SafeC::PoolContents,
+                            "a pool block may hold only numbers and '_In_pool' pointers, and this struct holds other pointers; annotate its "
                             "pointer fields '_In_pool', or allocate it with 'malloc'");
         } else if (r.has_owners(to)) {
-            return fail("a block of a pool holds no pointer of this kind");
+            return fail(SafeC::PoolContents, "a block of a pool holds no pointer of this kind");
         }
         vals[src].typed = true;
         OwnVal n = v;
@@ -378,8 +386,9 @@ void OwnFlow::cast(u32 res) {
         for (u32 u : users[res])
             if (ins(u).fn) freer = String(OwnRules::name(ins(u).fn));
         if (n && n->k == OwnNode::Own && n->made && !n->made->closers.empty() && !n->made->name.empty())
-            return fail("this was made by '" + n->made->name + "', so '" + n->made->closers[0] + "' must free it, not '" + freer + "'");
-        return fail("the library made this struct, so only the library's own function frees it, not '" + freer + "'");
+            return fail(SafeC::WrongDeallocator,
+                        "this was made by '" + n->made->name + "', so '" + n->made->closers[0] + "' must free it, not '" + freer + "'");
+        return fail(SafeC::WrongDeallocator, "the library made this struct, so only the library's own function frees it, not '" + freer + "'");
     }
     auto carry = [&](bool typed) {
         if (v.k == OwnVal::Owner) return typed ? rename(v) : rename(mk(OwnVal::Owner));
@@ -394,7 +403,8 @@ void OwnFlow::cast(u32 res) {
     if (same) return carry(true);
     auto lend = [&](OwnVal::Kind of_owner) {
         if (v.k == OwnVal::Local) {
-            if (var(v.of)->pointer) return fail("the address of a pointer variable is converted, which --strict has no rule for");
+            if (var(v.of)->pointer) return fail(SafeC::NoOwnershipRule,
+                                                "the address of a pointer variable is converted, which --strict has no rule for");
             set_node(res, borrow(v.of, true));
             vals[res] = mk(OwnVal::Address, res);
         } else if (v.k == OwnVal::OwnerOf) {
@@ -414,7 +424,7 @@ void OwnFlow::cast(u32 res) {
     const bool bytes = !fsd || (to_void && r.mine(fsd));
     if (!owners_in_from && !r.has_owners(to) && (view || (bytes && !OwnRules::rec(tt))) && v.k != OwnVal::Owner) return lend(OwnVal::Pointer);
     if (in_unsafe_block() && vouched(src)) return;
-    fail("this pointer is converted to a different type, which --strict has no ownership rule for; convert it inside '__unsafe'");
+    fail(SafeC::NotTheOwner, "this pointer is converted to a different type, which --strict has no ownership rule for; convert it inside '__unsafe'");
 }
 
 // ---- Reading
@@ -425,19 +435,19 @@ void OwnFlow::load(u32 res) {
     const OwnT t = i.ty;
     const bool ptr = OwnRules::ptr(t);
     const OwnVal* v = val(at);
-    if (!v) return fail("this reads through a pointer that --strict has no ownership rule for");
+    if (!v) return fail(SafeC::NoOwnershipRule, "this reads through a pointer that --strict has no ownership rule for");
     if (v->k == OwnVal::Local) {
         const OwnV a = v->of;
         const Var_& x = *var(a);
         if (x.view) return void(vals[res] = mk(OwnVal::View));
         if (!x.pointer) {
-            if (r.has_owners(t) && !ptr) fail("this copies a struct that owns memory; pass a pointer to it");
+            if (r.has_owners(t) && !ptr) fail(SafeC::CopiesOwner, "this copies a struct that owns memory; pass a pointer to it");
             return;
         }
         if (x.param && r.changes_view(x.ty)) return void(vals[res] = mk(OwnVal::ViewAt, b.args[usize(b.slots.at(a).param)]));
         reparent(res);
         const OwnNode* n = node(a);
-        if (!n) return fail(name_of(a) + " may be unset here; give it a value on every path first");
+        if (!n) return fail(SafeC::ReadBeforeSet, name_of(a) + " may be unset here; give it a value on every path first");
         if (marked_unchecked(a)) return void(vals[res] = mk(OwnVal::Raw));
         if (n->k == OwnNode::Static) {
             OwnNode q = plain(OwnNode::Static);
@@ -474,7 +484,7 @@ void OwnFlow::load(u32 res) {
     OwnV bs;
     if (!base(at, "read", bs)) return;
     if (!ptr) {
-        if (r.has_owners(t)) fail("this copies a struct that owns memory; pass a pointer to it");
+        if (r.has_owners(t)) fail(SafeC::CopiesOwner, "this copies a struct that owns memory; pass a pointer to it");
         return;
     }
     if (!OwnRules::fn_ptr(t) && marked_unchecked(at)) return void(vals[res] = mk(OwnVal::Raw));
@@ -489,10 +499,10 @@ void OwnFlow::load(u32 res) {
         const OwnV gr = addr_root(at);
         if (is(gr, OwnOp::Global) && ins(gr).var && unsafe_var(ins(gr).var) && !OwnRules::fn_ptr(t) && in_unsafe())
             return void(vals[res] = mk(OwnVal::Raw));
-        return fail("this reads a pointer kept in static data, and nothing says what it points to or when that ends");
+        return fail(SafeC::NoOwnershipRule, "this reads a pointer kept in static data, and nothing says what it points to or when that ends");
     }
     if (is(at, OwnOp::Field) && ins(at).sd && !r.mine(ins(at).sd) && !r.described.contains(ins(at).sd))
-        return fail("nothing says what a pointer in this library's struct points to; a types file can describe its fields");
+        return fail(SafeC::NoOwnershipRule, "nothing says what a pointer in this library's struct points to; a types file can describe its fields");
     if (owner_out_value(at)) {
         untested(ins(at).in[0], res, "'*" + var(ins(at).in[0])->name + "'");
         if (failed) return;
@@ -501,7 +511,8 @@ void OwnFlow::load(u32 res) {
     const OwnKind fk = fd ? OwnRules::kind(ins(fd).ty) : OwnKind::None;
     if (i.take) {
         if (fk == OwnKind::InPool)
-            return fail("'_Take' moves an owner out of an '_Owned' field; an '_In_pool' field holds a borrow, which ends with its pool: set it to null");
+            return fail(SafeC::NotTheOwner,
+                        "'_Take' moves an owner out of an '_Owned' field; an '_In_pool' field holds a borrow, which ends with its pool: set it to null");
         mutate(bs, "'_Take'" + here());
         if (failed) return;
         dependents_nulled(take_store(res), at, "'_Take' emptied");
@@ -549,15 +560,17 @@ void OwnFlow::assign_borrow(OwnV a, OwnV q, bool cap) {
         }
         q = n ? n->parent : 0;
     }
-    if (!q) return fail("this would make " + name_of(a) + " borrow from itself");
+    if (!q) return fail(SafeC::OutlivesReferent, "this would make " + name_of(a) + " borrow from itself");
     const OwnV root = root_of(*s, q);
     if (const Var_* rv = var(root); rv && !rv->pointer && !x.temporary) {
         if (x.name.empty() || x.name[0] == '.')
-            return fail("this returns a pointer to " + name_of(root) + ", which ends with the function");
-        if (!rv->scope || !x.scope) return fail(name_of(a) + " points to a temporary, which may end before it does; give the value a name");
+            return fail(SafeC::OutlivesReferent, "this returns a pointer to " + name_of(root) + ", which ends with the function");
+        if (!rv->scope || !x.scope) return fail(SafeC::OutlivesReferent,
+                                                name_of(a) + " points to a temporary, which may end before it does; give the value a name");
         u32 up = x.scope;
         while (up && up != rv->scope) up = b.scope_up[up];
-        if (!up) return fail(name_of(a) + " outlives " + name_of(root) + ", which it would point to; declare " + name_of(root) + " in the same block or an outer one");
+        if (!up) return fail(SafeC::OutlivesReferent,
+                             name_of(a) + " outlives " + name_of(root) + ", which it would point to; declare " + name_of(root) + " in the same block or an outer one");
     }
     OwnNode n = borrow(q, cap);
     if (n.k == OwnNode::Borrow) n.field = field, n.record = record, n.block = blk;
@@ -572,21 +585,24 @@ void OwnFlow::store(u32 op) {
     const OwnT t = pointee(d);
     const bool ptr = OwnRules::ptr(t);
     const OwnVal* dv = val(d);
-    if (!dv) return fail("this writes through a pointer that --strict has no ownership rule for");
+    if (!dv) return fail(SafeC::NoOwnershipRule, "this writes through a pointer that --strict has no ownership rule for");
     if (owner_out_value(v)) {
         const String n = var(ins(v).in[0])->name;
-        return fail("'" + n + "' is an owner out parameter, which is not copied; use '*" + n + "', or pass '" + n + "' on");
+        return fail(SafeC::OwnerOutArgument, "'" + n + "' is an owner out parameter, which is not copied; use '*" + n + "', or pass '" + n + "' on");
     }
     if (dv->k == OwnVal::Local) {
         const OwnV a = dv->of;
         const Var_ x = *var(a);
         const bool entry = is(v, OwnOp::Arg);
-        if (x.param && !is_main() && OwnRules::to_static(x.ty) && !entry) return fail(name_of(a) + " keeps the array it was given; use an index");
+        if (x.param && !is_main() && OwnRules::to_static(x.ty) && !entry) return fail(SafeC::ViewUse,
+                                                                                      name_of(a) + " keeps the array it was given; use an index");
         if (x.view) return assign_view(a, v);
-        if (fixed_part(d)) return fail("a '_View' with several pointers keeps them while it is behind a pointer; only its numbers change");
+        if (fixed_part(d)) return fail(SafeC::ViewUse,
+                                       "a '_View' with several pointers keeps them while it is behind a pointer; only its numbers change");
         if (!x.pointer) {
             if (r.has_owners(t) && !ptr) {
-                if (!is(v, OwnOp::Const) || !constant_ok(ins(v), t.t)) return fail("this copies a struct that owns memory; fill it field by field");
+                if (!is(v, OwnOp::Const) || !constant_ok(ins(v), t.t)) return fail(SafeC::CopiesOwner,
+                                                                                   "this copies a struct that owns memory; fill it field by field");
                 kill_descendants(a, "it was overwritten" + here());
                 set_fields(a, {}, true);
             }
@@ -595,7 +611,7 @@ void OwnFlow::store(u32 op) {
         if (entry) {
             if (x.param && r.changes_view(x.ty)) return put(a, plain(OwnNode::Static));
             const OwnNode* n = node(v);
-            if (!n) return fail("--strict has no ownership rule for parameter " + name_of(a));
+            if (!n) return fail(SafeC::NoOwnershipRule, "--strict has no ownership rule for parameter " + name_of(a));
             s->f[a] = {};
             if (x.owned) {
                 s->n.erase(v);
@@ -614,16 +630,18 @@ void OwnFlow::store(u32 op) {
             return;
         }
         if (x.param && r.named_pool(f, u32(b.slots.at(a).param)))
-            return fail(name_of(a) + " can't be reassigned: it is the pool of an '_In_pool_of' parameter or result, which would then name the wrong pool");
+            return fail(SafeC::PoolLifetime,
+                        name_of(a) + " can't be reassigned: it is the pool of an '_In_pool_of' parameter or result, which would then name the wrong pool");
         if (owner_out_var(a))
-            return fail(name_of(a) + " is an owner out parameter, which keeps the address it was given; assign to '*" + x.name + "' instead");
+            return fail(SafeC::OwnerOutArgument,
+                        name_of(a) + " is an owner out parameter, which keeps the address it was given; assign to '*" + x.name + "' instead");
         if (OwnRules::fn_ptr(x.ty)) {
             if (!val(v) || val(v)->k != OwnVal::Null) function_argument(v, x.ty);
             return reparent(a), put(a, plain(OwnNode::Static));
         }
         if (marked_unchecked(a)) return to_unchecked(v), reparent(a), put(a, plain(OwnNode::Static));
-        if (x.param && r.changes_view(x.ty)) return fail("a parameter that may change a '_View' is not assigned");
-        if (!val(v)) return fail("--strict has no rule for where this pointer comes from");
+        if (x.param && r.changes_view(x.ty)) return fail(SafeC::ViewUse, "a parameter that may change a '_View' is not assigned");
+        if (!val(v)) return fail(SafeC::NoOwnershipRule, "--strict has no rule for where this pointer comes from");
         const OwnVal sv = *val(v);
         OwnHome h = home_of(v);
         forget_homes(a);
@@ -646,15 +664,17 @@ void OwnFlow::store(u32 op) {
             return put(a, n);
         }
         if (sv.k == OwnVal::Static && sv.thread_local_)
-            return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread; use the variable by name");
+            return fail(SafeC::OutlivesReferent,
+                        "the address of a '_Thread_local' variable is not kept: it ends with its thread; use the variable by name");
         if (sv.k == OwnVal::Null || sv.k == OwnVal::Static) {
             reparent(a);
             OwnNode n = plain(OwnNode::Static);
             n.only_null = sv.k == OwnVal::Null;
             return put(a, n);
         }
-        if (sv.k == OwnVal::Function) return fail("a function pointer is kept in a variable of another type, which --strict has no rule for");
-        if (sv.k == OwnVal::Owner) return fail("this result is an owner, and " + name_of(a) + " is not; declare it '_Owned'");
+        if (sv.k == OwnVal::Function) return fail(SafeC::NoOwnershipRule,
+                                                  "a function pointer is kept in a variable of another type, which --strict has no rule for");
+        if (sv.k == OwnVal::Owner) return fail(SafeC::MayLeak, "this result is an owner, and " + name_of(a) + " is not; declare it '_Owned'");
         OwnV bs;
         if (!base(v, "copy", bs)) return;
         if (static_base(bs)) return reparent(a), put(a, plain(OwnNode::Static));
@@ -668,20 +688,21 @@ void OwnFlow::store(u32 op) {
         if (!base(d, "write", bs)) return;
         // Static data reached through a pointer is read only; a global is written by its name.
         if (static_base(bs) && !named_global(d))
-            return fail("this writes static data through a pointer, which any thread may hold; write the global by its name, or copy it first");
-        if (r.has_owners(t)) fail("this copies a struct that owns memory; move its fields one by one");
+            return fail(SafeC::SharedMutable,
+                        "this writes static data through a pointer, which any thread may hold; write the global by its name, or copy it first");
+        if (r.has_owners(t)) fail(SafeC::CopiesOwner, "this copies a struct that owns memory; move its fields one by one");
         return;
     }
     if (OwnRules::fn_ptr(t) || marked_unchecked(d)) {
         if (!base(d, "write", bs)) return;
         if (!OwnRules::fn_ptr(t)) return to_unchecked(v);
         if (val(v) && val(v)->k == OwnVal::Null) return;
-        if (!typed_place(d)) return fail("a function pointer is stored where its type is not known");
+        if (!typed_place(d)) return fail(SafeC::NoOwnershipRule, "a function pointer is stored where its type is not known");
         return function_argument(v, t);
     }
     if (in_static_field(d)) {
         if (!base(d, "write", bs)) return;
-        if (!is_static(v)) fail("a '_Static' field holds only literals and the addresses of globals");
+        if (!is_static(v)) fail(SafeC::StaticOnly, "a '_Static' field holds only literals and the addresses of globals");
         return;
     }
     const OwnV fd = field_in(d);
@@ -694,10 +715,12 @@ void OwnFlow::store(u32 op) {
         OwnV vb;
         if (!base(v, "stored", vb)) return;
         const OwnHome hv = vb ? home_of(v) : OwnHome{}, hd = bs ? home_of(d) : OwnHome{};
-        if (!hv) return fail(vname + " is not in a pool, so nothing keeps it as long as " + fname + " is; store a block of the struct's pool, or null");
-        if (!hd) return fail("the struct holding " + fname + " is not known to be in a pool; write it through a block of a pool or a parameter");
+        if (!hv) return fail(SafeC::PoolLifetime,
+                             vname + " is not in a pool, so nothing keeps it as long as " + fname + " is; store a block of the struct's pool, or null");
+        if (!hd) return fail(SafeC::PoolLifetime,
+                             "the struct holding " + fname + " is not known to be in a pool; write it through a block of a pool or a parameter");
         if (!(hv == hd))
-            return fail(vname + " is in " + home_name(hv) + ", but the struct holding " + fname + " is in " + home_name(hd)
+            return fail(SafeC::PoolLifetime, vname + " is in " + home_name(hv) + ", but the struct holding " + fname + " is in " + home_name(hd)
                         + ", so one may be freed before the other; allocate it from the struct's pool");
         return;
     }
@@ -706,9 +729,11 @@ void OwnFlow::store(u32 op) {
         OwnV vb;
         if (!base(v, "stored", vb)) return;
         const OwnHome hd = field_home(d, r.pool_of(ins(fd).sd, usize(ins(fd).field))), hv = vb ? home_of(v) : OwnHome{};
-        if (!hd) return fail(fname + " is written through a variable that points to its struct, as its pool is read for the allocation");
+        if (!hd) return fail(SafeC::PoolLifetime,
+                             fname + " is written through a variable that points to its struct, as its pool is read for the allocation");
         if (!(hv == hd))
-            return fail(vname + " is stored in " + fname + ", which points into " + home_name(hd) + ", but it is not known to be a block of that pool");
+            return fail(SafeC::PoolLifetime,
+                        vname + " is stored in " + fname + ", which points into " + home_name(hd) + ", but it is not known to be a block of that pool");
         return;
     }
     const OwnVal* xv = val(v);
@@ -724,7 +749,8 @@ void OwnFlow::store(u32 op) {
     if (const Place pl = place(d)) {
         auto it = s->f.find(pl.root);
         if ((fk == OwnKind::Owned || (owner_out_value(d) && pl.path.empty())) && (it == s->f.end() || !it->second.empty(pl.path)))
-            return fail(path_name(pl.root, pl.path) + " may still own memory when it is given another value; free it first (free(_Take(...))), "
+            return fail(SafeC::MayLeak,
+                        path_name(pl.root, pl.path) + " may still own memory when it is given another value; free it first (free(_Take(...))), "
                         "or move it out with '_Take'");
         s->f[pl.root].set(pl.path, null);
     }
@@ -733,7 +759,7 @@ void OwnFlow::store(u32 op) {
     if (failed) return;
     if (owner_out_value(d)) edit(ins(d).in[0], [](OwnNode& n) { n.untested = false; });
     if (!base(d, "write", bs)) return;
-    if (!bs) return fail("an owner is stored in static data, which --strict has no rule for");
+    if (!bs) return fail(SafeC::NoOwnershipRule, "an owner is stored in static data, which --strict has no rule for");
     mutate(bs, "a store" + here());
 }
 
@@ -765,10 +791,12 @@ void OwnFlow::call(u32 res) {
     if (through) {
         fp = ins(i.in[0]).ty;
         if (!is(i.in[0], OwnOp::Load) || !typed_place(ins(i.in[0]).in[0]) || !r.marks(fp))
-            return fail("this calls through a function pointer whose type --strict has no ownership rule for; call the function by name");
+            return fail(SafeC::NoOwnershipRule,
+                        "this calls through a function pointer whose type --strict has no ownership rule for; call the function by name");
     }
     if (callee && r.unsafe(callee) && r.needs_unsafe(callee) && !in_unsafe())
-        return fail("no ownership rule covers '" + name + "', whose parameters or result are pointers to pointers or a function that takes one; "
+        return fail(SafeC::NoOwnershipRule,
+                    "no ownership rule covers '" + name + "', whose parameters or result are pointers to pointers or a function that takes one; "
                     "call it from a function annotated '__unsafe'");
     if (callee) {
         lock_call(callee, args);
@@ -817,13 +845,13 @@ void OwnFlow::call(u32 res) {
         for (const Place& e : emptied) set_fields(e.root, e.path, true);
     } else {
         for (OwnV a : args)
-            if (!is_ptr(a) && r.view(ins(a).ty.t)) return fail("a '_View' struct is passed only to functions of this program");
+            if (!is_ptr(a) && r.view(ins(a).ty.t)) return fail(SafeC::ViewUse, "a '_View' struct is passed only to functions of this program");
     }
     for (usize k = 0; k < args.size(); ++k) {
         const OwnV a = args[k];
         if (!is_ptr(a)) continue;
         const OwnVal* v = val(a);
-        if (!v) return fail("--strict has no ownership rule for argument " + std::to_string(k + 1) + " of '" + name + "'");
+        if (!v) return fail(SafeC::NoOwnershipRule, "--strict has no ownership rule for argument " + std::to_string(k + 1) + " of '" + name + "'");
         if (i32(k) == out_arg && (v->k == OwnVal::Local || v->k == OwnVal::Null)) continue;
         const OwnT pt = k < np ? param(k) : OwnT{};
         if (ours && pt && OwnRules::owner_out(pt)) {
@@ -833,10 +861,11 @@ void OwnFlow::call(u32 res) {
         }
         if (owner_out_value(a)) {
             const String n = var(ins(a).in[0])->name;
-            return fail("'" + n + "' is an owner out parameter, which is passed on only as another one; pass '*" + n + "' to lend what it holds");
+            return fail(SafeC::OwnerOutArgument,
+                        "'" + n + "' is an owner out parameter, which is passed on only as another one; pass '*" + n + "' to lend what it holds");
         }
         if (ours && pt && OwnRules::kind(pt) == OwnKind::Static) {
-            if (!is_static(a)) return fail("this parameter is '_Static': pass a literal or the address of a global");
+            if (!is_static(a)) return fail(SafeC::StaticOnly, "this parameter is '_Static': pass a literal or the address of a global");
             continue;
         }
         if (ours && pt && OwnRules::kind(pt) == OwnKind::Unchecked) {
@@ -845,22 +874,23 @@ void OwnFlow::call(u32 res) {
             continue;
         }
         if (ours && pt && OwnRules::to_static(pt) && (!is(a, OwnOp::Load) || !static_table(a) || (is_main() && !is_static(a))))
-            return fail("this takes main's arguments, or a parameter of the same type");
+            return fail(SafeC::NoOwnershipRule, "this takes main's arguments, or a parameter of the same type");
         if (ours && pt && OwnRules::to_unchecked(pt)) {
             const OwnSlot* q = is(a, OwnOp::Load) ? param_slot(ins(a).in[0]) : nullptr;
             const bool handed_on = q && OwnRules::to_unchecked(q->ty);
             if (v->k != OwnVal::Null && !handed_on && !(v->k == OwnVal::Local && var(v->of)->pointer && marked_unchecked(v->of)))
-                return fail("this takes the address of an '_Unchecked' variable");
+                return fail(SafeC::UncheckedPointer, "this takes the address of an '_Unchecked' variable");
             if (v->k == OwnVal::Local) continue;
         }
         if (v->k == OwnVal::Local && var(v->of)->pointer)
-            return fail("the address of a pointer variable is passed, which --strict has no rule for; pass the struct that holds the pointer, "
+            return fail(SafeC::NoOwnershipRule,
+                        "the address of a pointer variable is passed, which --strict has no rule for; pass the struct that holds the pointer, "
                         "or return the pointer");
         if (v->k == OwnVal::Function || (!ins(a).addr && OwnRules::fn_ptr(ins(a).ty))) {
             const bool formal = pt && OwnRules::fn_ptr(pt);
             if (v->k == OwnVal::Null && formal) continue;
             if (!formal || !(ours || k0 == OwnLib::Callback || k0 == OwnLib::InsideSecond))
-                return fail("a function is passed to '" + name + "', which --strict has no ownership rule for");
+                return fail(SafeC::NoOwnershipRule, "a function is passed to '" + name + "', which --strict has no ownership rule for");
             function_argument(a, pt);
             if (!failed && !ours && name == "signal") signal_handler(a);
             if (failed) return;
@@ -893,14 +923,15 @@ void OwnFlow::call(u32 res) {
             if (plain_params) k = OwnLib::Reads;
         }
         if (k == OwnLib::None)
-            return fail("nothing says what '" + name + "' does with its pointers; call it from a small function annotated '__unsafe' whose parameters say what it frees");
+            return fail(SafeC::UncheckedCall,
+                        "nothing says what '" + name + "' does with its pointers; call it from a small function annotated '__unsafe' whose parameters say what it frees");
         if (k == OwnLib::Static) {
             vals[res] = mk(OwnVal::Static);
             vals[res].thread_local_ = OwnRules::errno_fn(name);
             return;
         }
         if (k == OwnLib::Frees) {
-            if (free_arg >= args.size()) return fail("'" + name + "' frees an argument it is not given");
+            if (free_arg >= args.size()) return fail(SafeC::NoOwnershipRule, "'" + name + "' frees an argument it is not given");
             if (made_for_another(args[free_arg], free_family, name)) return;
             if (name == "free") {
                 // A struct is freed after what its fields own.
@@ -910,9 +941,11 @@ void OwnFlow::call(u32 res) {
                 if (sd && an && an->k == OwnNode::Own && !an->null && !leaves(sd).empty()) {
                     const Place pl = place_of(a0);
                     if (!pl || !pl.path.empty())
-                        return fail("this frees a struct whose fields may still own memory; free what they own first, in a function of its own");
+                        return fail(SafeC::MayLeak,
+                                    "this frees a struct whose fields may still own memory; free what they own first, in a function of its own");
                     if (const auto full = full_field(pl.root, {}))
-                        return fail(name_of(pl.root) + " is freed while " + path_name(pl.root, *full) + " may still own memory; free that first (free(_Take(...)))");
+                        return fail(SafeC::MayLeak,
+                                    name_of(pl.root) + " is freed while " + path_name(pl.root, *full) + " may still own memory; free that first (free(_Take(...)))");
                 }
             }
             return take_owner(args[free_arg], name == "free" ? "freed" : "closed");
@@ -943,8 +976,9 @@ void OwnFlow::call(u32 res) {
             OwnV bs;
             if (!base(a, "passed to '" + name + "'", bs)) return;
             const OwnT to = pointee(a);
-            if (r.has_owners(to) && !(OwnRules::rec(to.t) && !r.mine(OwnRules::rec(to.t)))) return fail("'" + name + "' works on bytes, and these hold pointers");
-            if (val(a)->k == OwnVal::Owner) return fail("this owner would be lost; keep it in an '_Owned' variable");
+            if (r.has_owners(to) && !(OwnRules::rec(to.t) && !r.mine(OwnRules::rec(to.t)))) return fail(SafeC::CopiesOwner,
+                                                                                                        "'" + name + "' works on bytes, and these hold pointers");
+            if (val(a)->k == OwnVal::Owner) return fail(SafeC::MayLeak, "this owner would be lost; keep it in an '_Owned' variable");
         }
         if (memory && !args.empty()) {
             if (const OwnVal* v = val(args[0])) vals[res] = *v;
@@ -963,18 +997,20 @@ void OwnFlow::call(u32 res) {
             }
             case OwnLib::EndOut:
             case OwnLib::OwnerOut: {
-                if (res_ptr) return fail("--strict has no rule for the result of '" + name + "'");
+                if (res_ptr) return fail(SafeC::NoOwnershipRule, "--strict has no rule for the result of '" + name + "'");
                 if (usize(out_arg) >= args.size() || val(args[usize(out_arg)])->k == OwnVal::Null) return;
                 const OwnV a = val(args[usize(out_arg)])->of;
                 const Var_* x = var(a);
-                if (!x || !x->pointer) return fail("this argument of '" + name + "' is the address of a pointer variable");
+                if (!x || !x->pointer) return fail(SafeC::NoOwnershipRule, "this argument of '" + name + "' is the address of a pointer variable");
                 if (k == OwnLib::OwnerOut) {
-                    if (!x->owned) return fail("'" + name + "' makes a new owner; declare " + name_of(a) + " '_Owned'");
+                    if (!x->owned) return fail(SafeC::NotTheOwner, "'" + name + "' makes a new owner; declare " + name_of(a) + " '_Owned'");
                     const OwnNode* n = node(a);
-                    if (!n || n->k != OwnNode::Own) return fail("a failed '" + name + "' may leave " + name_of(a) + " as it was; set it to NULL first");
+                    if (!n || n->k != OwnNode::Own) return fail(SafeC::ReadBeforeSet,
+                                                                "a failed '" + name + "' may leave " + name_of(a) + " as it was; set it to NULL first");
                     return kill_descendants(a, "'" + name + "' gave its owner another value" + here());
                 }
-                if (x->owned) return fail("'" + name + "' makes " + name_of(a) + " point into its first argument, so it is not an owner");
+                if (x->owned) return fail(SafeC::NotTheOwner,
+                                          "'" + name + "' makes " + name_of(a) + " point into its first argument, so it is not an owner");
                 OwnV bs;
                 if (!base(args[0], "passed", bs)) return;
                 if (static_base(bs)) return reparent(a), put(a, plain(OwnNode::Static));
@@ -991,20 +1027,21 @@ void OwnFlow::call(u32 res) {
                 return pointer_result(borrow(bs, false));
             }
             default:
-                if (res_ptr && !(k == OwnLib::Callback && users[res].empty())) fail("--strict has no rule for the pointer '" + name + "' returns");
+                if (res_ptr && !(k == OwnLib::Callback && users[res].empty())) fail(SafeC::NoOwnershipRule,
+                                                                                    "--strict has no rule for the pointer '" + name + "' returns");
                 return;
         }
     }
     for (usize k = np; k < args.size(); ++k) {
-        if (through || !r.trusted(callee)) return fail("a function with '...' has no ownership rule unless it is '__unsafe'");
+        if (through || !r.trusted(callee)) return fail(SafeC::NoOwnershipRule, "a function with '...' has no ownership rule unless it is '__unsafe'");
         const OwnV a = args[k];
         if (!is_ptr(a)) {
-            if (r.has_owners(ins(a).ty)) return fail("a struct that holds pointers is not passed to '...'");
+            if (r.has_owners(ins(a).ty)) return fail(SafeC::NoOwnershipRule, "a struct that holds pointers is not passed to '...'");
             continue;
         }
         OwnV bs;
         if (!base(a, "passed to '" + name + "'", bs)) return;
-        if (r.has_owners(pointee(a)) || val(a)->k == OwnVal::Owner) return fail("what owns memory is not passed to '...'");
+        if (r.has_owners(pointee(a)) || val(a)->k == OwnVal::Owner) return fail(SafeC::CopiesOwner, "what owns memory is not passed to '...'");
     }
     struct Use {
         OwnV base;
@@ -1024,7 +1061,8 @@ void OwnFlow::call(u32 res) {
             const OwnV orig = bare(a);
             if (!base(a, "passed to '" + name + "'", bs)) return;
             if (cb->later && (!static_base(bs) || thread_local_value(orig)))
-                return fail("'" + name + "' may call its callback after it returns, when what its 'void *' points to may be gone; pass a global, or "
+                return fail(SafeC::OutlivesReferent,
+                            "'" + name + "' may call its callback after it returns, when what its 'void *' points to may be gone; pass a global, or "
                             "declare the callback parameter '_Noescape' if it is only called before returning");
             if (static_base(bs)) continue;
             const OwnT to = pointee(orig);
@@ -1038,11 +1076,11 @@ void OwnFlow::call(u32 res) {
             OwnV slot = 0;
             if (by_value) {
                 slot = view_slot(a);
-                if (!slot) return fail("copy this '_View' into a variable first");
+                if (!slot) return fail(SafeC::ViewUse, "copy this '_View' into a variable first");
             } else {
                 const OwnVal* x = val(a);
                 if (x && (x->k == OwnVal::ViewAt || (x->k == OwnVal::Local && var(x->of)->view))) slot = x->of;
-                if (!slot && changes) return fail("a '_View' that is changed is a variable or a parameter");
+                if (!slot && changes) return fail(SafeC::ViewUse, "a '_View' that is changed is a variable or a parameter");
             }
             if (slot) {
                 Vec<OwnV> parts;
@@ -1066,7 +1104,8 @@ void OwnFlow::call(u32 res) {
         if (static_base(bs)) {
             const StructDef* sd = OwnRules::rec(pointee(a).t);
             if (sd && !r.can_free(pointee(a))) owners = false;
-            if (!cst && owners && val(a)->k == OwnVal::Static) return fail("static data is passed to '" + name + "', which may change it");
+            if (!cst && owners && val(a)->k == OwnVal::Static) return fail(SafeC::SharedMutable,
+                                                                           "static data is passed to '" + name + "', which may change it");
             continue;
         }
         // A block of a pool holds no owner and no borrow but '_In_pool' ones.
@@ -1077,7 +1116,7 @@ void OwnFlow::call(u32 res) {
     for (usize k = 0; k < args.size() && k < np; ++k) {
         if (through) {
             if (OwnRules::kind(param(k)) == OwnKind::InPoolOf)
-                return fail("a function with an '_In_pool_of' parameter is called by name, not through a function pointer");
+                return fail(SafeC::PoolLifetime, "a function with an '_In_pool_of' parameter is called by name, not through a function pointer");
             continue;
         }
         const i32 q = r.pool_param(callee, i32(k));
@@ -1088,9 +1127,10 @@ void OwnFlow::call(u32 res) {
         const bool in_pool = h && (block_param ? block_pointer(args[k]) : x && x->k == OwnVal::Pointer && in_block(x->of));
         if (in_pool && h == ph) continue;
         const String what = "argument " + std::to_string(k + 1) + " of '" + name + "' must be a block of the pool of argument " + std::to_string(q + 1);
-        if (!in_pool) return fail(what + ", and this pointer is not known to be in a pool; pass a pointer from that pool's allocator");
-        if (!ph) return fail(what + ", and argument " + std::to_string(q + 1) + " is not known to be in a pool");
-        return fail(what + ", and this pointer is in " + home_name(h) + ", not " + home_name(ph));
+        if (!in_pool) return fail(SafeC::PoolLifetime,
+                                  what + ", and this pointer is not known to be in a pool; pass a pointer from that pool's allocator");
+        if (!ph) return fail(SafeC::PoolLifetime, what + ", and argument " + std::to_string(q + 1) + " is not known to be in a pool");
+        return fail(SafeC::NoOwnershipRule, what + ", and this pointer is in " + home_name(h) + ", not " + home_name(ph));
     }
     // A borrow of a pool never ends a block: only its owner destroys or resets it.
     auto pool_alias = [&](const Use& u, const Use& w) {
@@ -1101,8 +1141,10 @@ void OwnFlow::call(u32 res) {
         for (const Use& w : uses) {
             if (&u == &w || !u.changes || root_of(*s, u.base) != root_of(*s, w.base) || disjoint(u.base, w.base) || pool_alias(u, w)) continue;
             if (u.owner_out || w.owner_out)
-                return fail("'" + name + "' may free or replace what its owner out argument owns, so no other argument may reach it; pass that after the call");
-            return fail("two arguments of '" + name + "' reach the same owner and it may change one; make that parameter 'const', or pass a copy");
+                return fail(SafeC::SharedOwnerArguments,
+                            "'" + name + "' may free or replace what its owner out argument owns, so no other argument may reach it; pass that after the call");
+            return fail(SafeC::SharedOwnerArguments,
+                        "two arguments of '" + name + "' reach the same owner and it may change one; make that parameter 'const', or pass a copy");
         }
     // A result that is a borrow comes from the first borrowed parameter.
     i32 first = -1;
@@ -1120,7 +1162,8 @@ void OwnFlow::call(u32 res) {
         from = nullptr;
         for (const Use& u : uses)
             if (i32(u.index) == res_pool) from = &u;
-        if (!from) return fail("the result of '" + name + "' is in the pool passed as argument " + std::to_string(res_pool + 1) + ", but this call passes none there");
+        if (!from) return fail(SafeC::PoolLifetime,
+                               "the result of '" + name + "' is in the pool passed as argument " + std::to_string(res_pool + 1) + ", but this call passes none there");
     }
     auto keeps_blocks = [&](const Use& u) {
         return (alloc && &u == from) || (callee && OwnRules::kind(param(u.index)) == OwnKind::None && r.named_pool(callee, u32(u.index)));
@@ -1156,13 +1199,15 @@ void OwnFlow::call(u32 res) {
         if (!contracted) {
             const OwnT decl = declared_type(passed_on ? args[u.index] : slot);
             if (decl && OwnRules::owned_by(decl) != OwnRules::owned_by(to))
-                return fail("'" + name + "' takes an owner freed by '" + by + "', and this one is declared as freed by '" + OwnRules::freed_by(decl) + "'");
+                return fail(SafeC::WrongDeallocator,
+                            "'" + name + "' takes an owner freed by '" + by + "', and this one is declared as freed by '" + OwnRules::freed_by(decl) + "'");
             if (n.k == OwnNode::Own && n.made && !n.null && n.made->family != by && !library_record(to))
-                return fail("'" + name + "' takes an owner freed by '" + by + "', and this one is not");
+                return fail(SafeC::WrongDeallocator, "'" + name + "' takes an owner freed by '" + by + "', and this one is not");
         }
         if (n.k == OwnNode::Own && empties) {
             if (contracted && n.made && !n.made->closers.empty() && !n.null && !contains(n.made->closers, name))
-                return fail("this was made by '" + n.made->name + "', so '" + n.made->closers[0] + "' must free it, not '" + name + "'");
+                return fail(SafeC::WrongDeallocator,
+                            "this was made by '" + n.made->name + "', so '" + n.made->closers[0] + "' must free it, not '" + name + "'");
             n.null = true, n.made = nullptr, n.untested = true, n.untested_by = "'" + name + "'" + here();
             put(slot, n);
             continue;
@@ -1191,7 +1236,8 @@ void OwnFlow::call(u32 res) {
             if (bs) mutate(bs, why);
             if (!failed) dependents_nulled(res, at, "'" + name + "' reset");
         } else {
-            return fail("'" + name + "' resets the pool it is given, ending every block of it; pass the pool's owner (an '_Owned' variable or an owning field), "
+            return fail(SafeC::PoolEnded,
+                        "'" + name + "' resets the pool it is given, ending every block of it; pass the pool's owner (an '_Owned' variable or an owning field), "
                         "not a borrow of it");
         }
         if (failed) return;
@@ -1204,7 +1250,7 @@ void OwnFlow::call(u32 res) {
     if (rt.t->kind == TypeKind::Void) return;
     const bool res_view = r.view(rt.t);
     if (!res_ptr && !res_view) {
-        if (r.has_owners(rt)) fail("a struct that owns memory is returned by value; return a pointer to it");
+        if (r.has_owners(rt)) fail(SafeC::CopiesOwner, "a struct that owns memory is returned by value; return a pointer to it");
         return;
     }
     if (OwnRules::fn_ptr(rt)) return pointer_result(plain(OwnNode::Static));
@@ -1218,7 +1264,8 @@ void OwnFlow::call(u32 res) {
     }
     if (!from) {
         if (first < 0)
-            return fail("'" + name + "' returns a pointer, and nothing says into what; if the caller frees it, annotate the result '_Owned'; if it is a "
+            return fail(SafeC::ReturnedBorrow,
+                        "'" + name + "' returns a pointer, and nothing says into what; if the caller frees it, annotate the result '_Owned'; if it is a "
                         "literal or a global, '_Static'");
         const bool tl = usize(first) < args.size() && thread_local_value(args[usize(first)]);
         set_node(res, tl ? borrow(0, false) : plain(OwnNode::Static));
@@ -1241,11 +1288,12 @@ void OwnFlow::call(u32 res) {
 // A signal arrives in the middle of anything, 'malloc' included.
 void OwnFlow::signal_handler(OwnV v) {
     const Func* g = named_function(v);
-    if (!g || !r.has_body(g)) return fail("a signal handler is named here, and defined in this file");
+    if (!g || !r.has_body(g)) return fail(SafeC::SignalHandler, "a signal handler is named here, and defined in this file");
     if (r.trusted(g)) return;
     auto it = r.calls_other.find(g);
     if (it != r.calls_other.end() && it->second)
-        fail("a signal may arrive in the middle of 'malloc' or 'printf', so a handler calls nothing but 'write' and '_exit'; set a "
+        fail(SafeC::SignalHandler,
+             "a signal may arrive in the middle of 'malloc' or 'printf', so a handler calls nothing but 'write' and '_exit'; set a "
              "'volatile sig_atomic_t' and act on it later");
 }
 
@@ -1256,9 +1304,10 @@ void OwnFlow::locks_at_end() {
     if (!l) return;
     const String lock(OwnRules::name(l)), fname = "'" + String(OwnRules::name(f)) + "'";
     if (contains(s->held, l))
-        return fail_at_end("'" + lock + "' is still held when " + fname + " returns; call 'mutex_unlock(&" + lock + ")' first on every path, or annotate "
+        return fail_at_end(SafeC::LockNotHeld,
+                           "'" + lock + "' is still held when " + fname + " returns; call 'mutex_unlock(&" + lock + ")' first on every path, or annotate "
                     + fname + " '_Acquires(&" + lock + ")'");
-    fail_at_end("'" + lock + "' is not held when " + fname + " returns, and its annotations say it is");
+    fail_at_end(SafeC::LockNotHeld, "'" + lock + "' is not held when " + fname + " returns, and its annotations say it is");
 }
 
 void OwnFlow::ret(u32 op) {
@@ -1272,7 +1321,8 @@ void OwnFlow::ret(u32 op) {
         const String n = param_name(u32(ins(a).k));
         if (!view_parts(a, "left in '" + n + "'", parts)) return;
         for (OwnV k : parts)
-            if (node(k)->k != OwnNode::Static && root_of(*s, k) != a) return fail("'" + n + "' is left with a pointer that is not inside the one it came with");
+            if (node(k)->k != OwnNode::Static && root_of(*s, k) != a) return fail(SafeC::ReturnedBorrow,
+                                                                                  "'" + n + "' is left with a pointer that is not inside the one it came with");
     }
     const OwnV first = first_borrow >= 0 ? b.args[usize(first_borrow)] : 0;
     const OwnT rt = b.ret;
@@ -1284,17 +1334,17 @@ void OwnFlow::ret(u32 op) {
             k = parts.empty() ? 0 : parts[0];
         } else {
             k = node(v) ? v : 0;
-            if (!k) return fail("copy this '_View' into a variable first");
+            if (!k) return fail(SafeC::ViewUse, "copy this '_View' into a variable first");
         }
         const OwnNode* n = k ? live(k, "returned") : nullptr;
         if (failed) return;
         if (n && n->k != OwnNode::Static && (!first || root_of(*s, k) != first))
-            return fail("the pointer of a returned '_View' comes from inside the first parameter that is not '_Owned'");
+            return fail(SafeC::ReturnedBorrow, "the pointer of a returned '_View' comes from inside the first parameter that is not '_Owned'");
     }
     if (v && OwnRules::ptr(rt)) {
         const OwnVal* x = val(v);
         const OwnKind kd = OwnRules::kind(rt);
-        if (!x) return fail("--strict has no rule for where the returned pointer comes from");
+        if (!x) return fail(SafeC::NoOwnershipRule, "--strict has no rule for where the returned pointer comes from");
         if (kd == OwnKind::Owned) {
             u32 at = 0;
             String fam;
@@ -1305,7 +1355,7 @@ void OwnFlow::ret(u32 op) {
         } else if (kd == OwnKind::Unchecked) {
             to_unchecked(v);
         } else if (kd == OwnKind::Static) {
-            if (!is_static(v)) return fail("a '_Static' result is a literal or the address of a global");
+            if (!is_static(v)) return fail(SafeC::StaticOnly, "a '_Static' result is a literal or the address of a global");
         } else if (const i32 k = r.pool_param(f, -1); k >= 0) {
             auto only_null = [&] {
                 if (!is(v, OwnOp::Load)) return false;
@@ -1326,17 +1376,20 @@ void OwnFlow::ret(u32 op) {
                 if (!ok && n && root >= 0 && r.pool_block_param(f, root)) ok = in_pool_field_of_param(x->of, root);
             }
             if (!ok)
-                return fail("this function's result is '_In_pool_of(" + param_name(u32(k)) + ")', so it returns null or a block of that pool, and this "
+                return fail(SafeC::PoolLifetime,
+                            "this function's result is '_In_pool_of(" + param_name(u32(k)) + ")', so it returns null or a block of that pool, and this "
                             "value is not known to be one");
         } else if (x->k != OwnVal::Null && x->k != OwnVal::Static) {
             if (const OwnHome h = home_of(v); h && h.path.empty() && h.field < 0 && in_block(x->of) && is(h.root, OwnOp::Arg) && r.named_pool(f, u32(ins(h.root).k))) {
                 const String n = param_name(u32(ins(h.root).k));
-                return fail("this returns a block of the pool '" + n + "', which dies with it; declare the result '_In_pool_of(" + n + ")' so callers know");
+                return fail(SafeC::PoolLifetime,
+                            "this returns a block of the pool '" + n + "', which dies with it; declare the result '_In_pool_of(" + n + ")' so callers know");
             }
             OwnV bs;
             if (!base(v, "returned", bs)) return;
             if (!static_base(bs) && (!first || root_of(*s, bs) != first))
-                return fail("a borrow may only be returned from inside the first parameter that is not '_Owned'; put the parameter it borrows from first, "
+                return fail(SafeC::ReturnedBorrow,
+                            "a borrow may only be returned from inside the first parameter that is not '_Owned'; put the parameter it borrows from first, "
                             "or return an index into it; if the caller frees it, annotate the result '_Owned'; if it is a literal or a global, '_Static'");
         }
         if (failed) return;
@@ -1346,14 +1399,15 @@ void OwnFlow::ret(u32 op) {
         if (!x.v || x.name.empty()) {
             // Nothing can free what a struct with no name owns: '(struct owner){0, malloc(4)}'.
             if (!x.pointer && !x.param && OwnRules::rec(x.ty.t) && node(k) && full_field(k, {}))
-                return fail("this function fills a struct that has no name with memory it owns, so nothing can free it; declare a variable");
+                return fail(SafeC::None,
+                            "this function fills a struct that has no name with memory it owns, so nothing can free it; declare a variable");
             continue;
         }
         const bool empties = x.param && OwnRules::kind(x.ty) == OwnKind::Empties;
         if (x.pointer ? !empties : x.param) continue;
         if ((!x.pointer && !OwnRules::rec(x.ty.t)) || !node(k)) continue;
         if (const auto full = full_field(k, {}))
-            return fail(path_name(k, *full) + " may still own memory when the function returns; "
+            return fail(SafeC::MayLeak, path_name(k, *full) + " may still own memory when the function returns; "
                         + (empties ? "an '_Empties' parameter is left empty" : "free it, or pass the struct to a function whose parameter is '_Empties'"));
     }
     leaks();
@@ -1383,7 +1437,8 @@ void OwnFlow::rule(u32 at) {
     else if (i.op == OwnOp::Copy) whole = any_of(i.in, bad);
     else if (i.op == OwnOp::Call && i.fn && !r.ours(i.fn) && OwnRules::name(i.fn) != "free") whole = any_of(i.in, bad);
     if (whole)
-        return fail("this copies, assigns or clears whole a struct that holds an '_Atomic' or a lock, which touches them without the atomic operations "
+        return fail(SafeC::AtomicBypassed,
+                    "this copies, assigns or clears whole a struct that holds an '_Atomic' or a lock, which touches them without the atomic operations "
                     "or the lock; use its fields one by one");
     guarded_uses(i);
     if (failed) return;
@@ -1398,7 +1453,8 @@ void OwnFlow::rule(u32 at) {
         case OwnOp::Const:
             if (i.addr) return void(vals[at] = mk(OwnVal::Static));
             if (i.ty.t && !OwnRules::ptr(i.ty) && r.has_owners(i.ty) && !constant_ok(i, i.ty.t))
-                fail("this initializer puts a pointer in a field that is not '_Static', '_Unchecked' or a function pointer; set the field afterwards");
+                fail(SafeC::NoOwnershipRule,
+                     "this initializer puts a pointer in a field that is not '_Static', '_Unchecked' or a function pointer; set the field afterwards");
             return;
         case OwnOp::Fn: return void(vals[at] = mk(OwnVal::Function));
         case OwnOp::Global: {
@@ -1416,7 +1472,7 @@ void OwnFlow::rule(u32 at) {
             const bool opaque_const = sd && !sd->complete && cst;
             const bool unsafe_var_ = unsafe_var(g);
             if (mine && !v.table && !r.shareable(i.ty) && !opaque_const && (r.has_owners(i.ty) || (sd && !sd->complete)) && !(unsafe_var_ && in_unsafe()))
-                fail(unsafe_var_ ? "this global is '__unsafe' and holds pointers; use it only inside '__unsafe'"
+                fail(SafeC::NoOwnershipRule, unsafe_var_ ? "this global is '__unsafe' and holds pointers; use it only inside '__unsafe'"
                                  : "this global holds pointers, and nothing says what they point to or when that ends; keep it in main and pass it, or annotate it");
             return;
         }
@@ -1428,17 +1484,18 @@ void OwnFlow::rule(u32 at) {
             }
             const OwnV src = i.in[0];
             const OwnVal* v = val(src);
-            if (!v) return fail("--strict has no rule for where this pointer comes from");
+            if (!v) return fail(SafeC::NoOwnershipRule, "--strict has no rule for where this pointer comes from");
             if (v->k == OwnVal::ViewAt) {
                 const OwnV of = v->of;
-                if (i.op != OwnOp::Field) return fail("a '_View' parameter points to one '_View'");
+                if (i.op != OwnOp::Field) return fail(SafeC::ViewUse, "a '_View' parameter points to one '_View'");
                 if (const OwnV k = view_field(of, i.field)) return void(vals[at] = mk(OwnVal::Local, k));
                 set_node(at, borrow(0, true));
                 return void(vals[at] = mk(OwnVal::Address, at));
             }
             if (v->k == OwnVal::Local) {
                 const OwnV of = v->of;
-                if (var(of)->pointer) return fail("the address of a pointer variable is used as an array, which --strict has no rule for");
+                if (var(of)->pointer) return fail(SafeC::NoOwnershipRule,
+                                                  "the address of a pointer variable is used as an array, which --strict has no rule for");
                 if (var(of)->view && i.op == OwnOp::Field)
                     if (const OwnV k = view_field(of, i.field)) return void(vals[at] = mk(OwnVal::Local, k));
                 set_node(at, borrow(of, true));
@@ -1479,7 +1536,8 @@ void OwnFlow::rule(u32 at) {
             if (d && q) {
                 for (i32 k : OwnRules::view_pointers(var(d)->view)) {
                     const OwnV a = view_field(d, k), from = view_field(q, k);
-                    if (!from || !node(from)) return fail("'" + var(q)->name + "." + OwnRules::field_name(var(q)->view, k) + "' may be unset here");
+                    if (!from || !node(from)) return fail(SafeC::ReadBeforeSet,
+                                                          "'" + var(q)->name + "." + OwnRules::field_name(var(q)->view, k) + "' may be unset here");
                     assign_part(a, from);
                     if (failed) return;
                 }
@@ -1488,7 +1546,8 @@ void OwnFlow::rule(u32 at) {
             for (OwnV a : i.in) {
                 OwnV bs;
                 const OwnT t = pointee(a);
-                if (r.has_owners(t) && !r.shareable({OwnRules::elem(t).t, nullptr, 0})) return fail("this copies a struct that holds owners; move its fields one by one");
+                if (r.has_owners(t) && !r.shareable({OwnRules::elem(t).t, nullptr, 0})) return fail(SafeC::CopiesOwner,
+                                                                                                    "this copies a struct that holds owners; move its fields one by one");
                 if (!base(a, "copied", bs)) return;
             }
             return;
@@ -1498,10 +1557,11 @@ void OwnFlow::rule(u32 at) {
             if (i.assembly)
                 for (OwnV a : i.in)
                     if (const OwnT t = a ? pointee(a) : OwnT{}; t && (OwnRules::ptr(t) || r.has_owners(t)))
-                        return fail("inline assembly is given memory which holds pointers, and could change them without the checks after it knowing: "
+                        return fail(SafeC::NoOwnershipRule,
+                                    "inline assembly is given memory which holds pointers, and could change them without the checks after it knowing: "
                                     "give it numbers, or put it in a function annotated '__unsafe'");
             if (OwnRules::ptr(i.ty) || (!i.in.empty() && OwnRules::ptr(pointee(i.in[0]))))
-                return fail("--strict has no ownership rule for an atomic pointer; keep an index, or an '_Atomic' number");
+                return fail(SafeC::NoOwnershipRule, "--strict has no ownership rule for an atomic pointer; keep an index, or an '_Atomic' number");
             if (!i.in.empty()) base(i.in[0], "written", bs);
             return;
         }
@@ -1521,7 +1581,8 @@ void OwnFlow::guarded_uses(const OwnIns& i) {
         if (failed) return;
         const usize arg = i.op == OwnOp::Call && !i.fn ? k - 1 : k;
         if (!locks_off && o == i.in[k] && r.capability(ins(o).var->ty) && !lock_argument(i, arg))
-            return fail("'" + String(OwnRules::name(ins(o).var)) + "' is a lock: its address goes only to a function that takes or gives back a lock");
+            return fail(SafeC::LockUnknown,
+                        "'" + String(OwnRules::name(ins(o).var)) + "' is a lock: its address goes only to a function that takes or gives back a lock");
     }
 }
 
@@ -1626,7 +1687,7 @@ void OwnFlow::solve(OwnState entry) {
     }
     if (told || Plugin::solve(b.graph(), std::move(entry), *this) || told) return;
     cur = 0, edge_at = b.loc, failed = false;
-    fail("this function is too tangled to check; split it up");
+    fail(SafeC::NoOwnershipRule, "this function is too tangled to check; split it up");
 }
 
 // The locks the function starts and ends with, from its annotations.
@@ -1638,7 +1699,8 @@ bool OwnFlow::locks_at_start() {
         LockAttrs a;
         if (!lock_attrs(f, nullptr, a)) return false;
         if ((is_main() || r.any_decl(f, [](const OwnFnDecl& d) { return d.startup; })) && (!a.needs.empty() || !a.takes.empty() || !a.gives.empty()))
-            return fail(fname + " is called by no function of the program, so no lock is held when it starts; remove its lock annotations"), false;
+            return fail(SafeC::LockNotHeld,
+                        fname + " is called by no function of the program, so no lock is held when it starts; remove its lock annotations"), false;
         for (const Var* l : a.needs) add_lock(st.held, l);
         for (const Var* l : a.gives) add_lock(st.held, l);
         for (const Var* l : a.needs)
@@ -1847,8 +1909,9 @@ void Parser::strict_own_literal(const Var* v, bool is_const, const Expr* init, S
     if (unsafe) return;
     if (init) r.check_initializer(init, loc);
     if (!v && !is_const)
-        r.later.push_back({loc, "this compound literal is a global with no name, which two threads could change at the same time: make "
-                                "its type 'const', or name it as a global that is '_Thread_local', '_Atomic' or '_Guarded_by(lock)'"});
+        r.later.push_back({loc, SafeC::SharedMutable,
+                           "this compound literal is a global with no name, which two threads could change at the same time: make "
+                           "its type 'const', or name it as a global that is '_Thread_local', '_Atomic' or '_Guarded_by(lock)'"});
 }
 
 void Parser::strict_own_end() {

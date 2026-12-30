@@ -93,8 +93,9 @@ void Parser::strict_callback_function(Func* f, Stmt* body) {
     if (w.promise && !strict_unsafe(f)) w.cb = f->params[w.promise->cb + f->hidden], w.user = f->params[w.promise->user + f->hidden];
     w.stmt(body);
     if (w.broken.line)
-        error(w.broken, "'{}' is declared to call '{}' with '{}', so '{}' is only passed to '{}', and that is only called with it, or both go to "
-                        "another function declared 'callback(...)': do that, or annotate '{}' '__unsafe'", String(OwnRules::name(f)),
+        strict_error(w.broken, SafeC::FunctionType,
+                     "'{}' is declared to call '{}' with '{}', so '{}' is only passed to '{}', and that is only called with it, or both go to "
+                     "another function declared 'callback(...)': do that, or annotate '{}' '__unsafe'", String(OwnRules::name(f)),
               String(OwnRules::name(w.cb)), String(OwnRules::name(w.user)), String(OwnRules::name(w.user)), String(OwnRules::name(w.cb)),
               String(OwnRules::name(f)));
 }
@@ -117,8 +118,9 @@ void Parser::strict_callback_end() {
     OwnRules& r = strict_own();
     for (const OwnFnDecl& d : r.decls)
         if (!d.system && d.cb != -1 && !r.callback(d.f))
-            error(d.cb_loc.line ? d.cb_loc : d.loc, "'callback' must name one function pointer parameter and exactly one 'void *' parameter handed to it: "
-                                                    "write 'callback(cb, user)', with '__' for what the callback gets from elsewhere");
+            strict_error(d.cb_loc.line ? d.cb_loc : d.loc, SafeC::FunctionType,
+                         "'callback' must name one function pointer parameter and exactly one 'void *' parameter handed to it: "
+                         "write 'callback(cb, user)', with '__' for what the callback gets from elsewhere");
     UnorderedMap<const Var*, Vec<usize>> of;
     Vec<const Var*> order;
     for (usize i = 0; i < r.turns.size(); ++i) {
@@ -142,7 +144,7 @@ void Parser::strict_callback_end() {
         for (const OwnRules::Use& u : r.uses[f])
             ok &= u.pos == ~0u ? index + u.skip >= u.call->args().size() || same(u.call->args()[index + u.skip]) : u.pos == index && same(u.user);
         if (ok) r.callback_users.insert(v);
-        else for (usize i : all) error(r.turns[i].loc, "{}", r.turns[i].text);
+        else for (usize i : all) strict_error(r.turns[i].loc, SafeC::PointerCast, "{}", r.turns[i].text);
     }
     for (const OwnRules::Handed& h : r.handed) {
         const Expr* a = h.user;
@@ -151,8 +153,9 @@ void Parser::strict_callback_end() {
         if (!t || t->kind == TypeKind::Void || (t->is_struct() && !t->sd->complete) || strict_plain(t, true) || null_ptr_const(a)) continue;
         const usize k = h.cb ? h.pos + h.cb->hidden : 0;
         if (h.cb && k < h.cb->params.size() && r.callback_users.contains(h.cb->params[k])) continue;
-        error(h.user->loc.line ? h.user->loc : h.call->loc, "'{}' holds pointers, and passing it as 'void *' lets '{}' write any bytes into it: give it a "
-              "'static' callback whose every use is with this type", Types::display(const_cast<Type*>(t)), String(OwnRules::name(h.call->fn)));
+        strict_error(h.user->loc.line ? h.user->loc : h.call->loc, SafeC::PointerCast,
+                     "'{}' holds pointers, and passing it as 'void *' lets '{}' write any bytes into it: give it a "
+                     "'static' callback whose every use is with this type", Types::display(const_cast<Type*>(t)), String(OwnRules::name(h.call->fn)));
     }
 }
 

@@ -127,6 +127,7 @@ enum class Warn : u8 {
 [[nodiscard]] bool warn_on(Warn w);
 // This warning is an error now, whatever flags and pragmas say. Warn::Count: none.
 extern Warn diag_forced;
+extern const char* diag_forced_code; // what a forced one's text ends in, instead of the name of a flag that would not turn it off
 [[nodiscard]] bool warn_requested(Warn w);
 [[nodiscard]] bool warn_explicit(Warn w);
 [[nodiscard]] int warn_permerror(Warn w);

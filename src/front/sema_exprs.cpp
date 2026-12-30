@@ -2102,7 +2102,8 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         if (lt->is_float() || rt->is_float()) bad_operands(op, l, r, loc);
         Type* t = promote(lt);
         if (strict_rules && r->kind == ExprKind::Int && rt->is_integer() && r->ival >= i64(int_width(t)))
-            strict_refuse(loc, "this shift is by at least the width of the type, which is undefined: use a count below the width");
+            strict_refuse(loc, SafeC::UndefinedArithmetic,
+                          "this shift is by at least the width of the type, which is undefined: use a count below the width");
         if (bool neg = r->ival < 0 && !rt->is_unsigned(); r->kind == ExprKind::Int && rt->is_integer()
             && (neg ? warn_on(Warn::ShiftCountNegative)
                     : u64(r->ival) >= int_width(t) && warn_on(Warn::ShiftCountOverflow))
@@ -2769,7 +2770,8 @@ Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (!l->is_lvalue() || (cxx() && l->xvalue && l->ty->is_scalar())) fatal(loc, "expression is not assignable");
     if (l->ty->atomic && !cxx()) {
         if (strict_rules && !soft_depth && !in_runtime() && fn_ && !strict_unsafe(fn_) && !diag_line_in_system_header(loc.line))
-            error(loc, "an assignment like '+=' to an '_Atomic' variable has no rule in --strict: use 'atomic_fetch_add' or one like it, or a small "
+            strict_error(loc, SafeC::KindNotChecked,
+                         "an assignment like '+=' to an '_Atomic' variable has no rule in --strict: use 'atomic_fetch_add' or one like it, or a small "
                        "function annotated '__unsafe'");
         if (Expr* a = atomic_rmw(op, l, r, false, loc)) return a;
     }

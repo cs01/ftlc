@@ -7,6 +7,7 @@
 #pragma once
 #include "front/strict_libc.h"
 #include "front/strict_builtins.h"
+#include "front/strict_codes.h"
 #include "front/ast.h"
 #include "front/lexer.h"
 

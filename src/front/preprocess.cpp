@@ -5120,8 +5120,8 @@ struct Preprocessor {
                                                "abi_ptr_attr", "unroll", "fp", "dependency", "attribute", "deprecated", "final", "visibility"};
         const bool vendor = a == "clang" || a == "GCC";
         if (vendor ? contains(owned, b) : contains(alone, a)) return false;
-        error(loc, "'#pragma {}' can switch off the checks of --strict, which has no rule for it: remove it",
-              String(a) + (vendor ? " " + String(b) : String()));
+        strict_error(loc, SafeC::TurnsOffChecks, "'#pragma {}' can switch off the checks of --strict, which has no rule for it: remove it",
+                     String(a) + (vendor ? " " + String(b) : String()));
         return true;
     }
     // '_Pragma("...")', whose text is still one string.

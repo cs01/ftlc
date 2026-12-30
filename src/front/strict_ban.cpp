@@ -204,21 +204,27 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
             lx.strict_recs.push_back(std::move(u));
         }
         if (n == "uninitialized") {
-            error(loc, "'{}' leaves a variable with whatever was in memory: remove it, every variable needs a value before it is read", written);
+            strict_error(loc, SafeC::TurnsOffChecks,
+                         "'{}' leaves a variable with whatever was in memory: remove it, every variable needs a value before it is read", written);
         } else if (n == "returns_nonnull") {
-            error(loc, "'{}' is believed wherever the function is called and nothing checks it, so '__unsafe' does not allow it: "
+            strict_error(loc, SafeC::TurnsOffChecks,
+                         "'{}' is believed wherever the function is called and nothing checks it, so '__unsafe' does not allow it: "
                        "write '_Nonnull' on the return type instead", written);
         } else if (n == "assert_capability" || n == "assert_exclusive_lock" || n == "assert_shared_capability") {
-            error(loc, "'{}' claims a lock is held and nothing checks it: remove it, and take the lock where it is needed", written);
+            strict_error(loc, SafeC::TurnsOffChecks,
+                         "'{}' claims a lock is held and nothing checks it: remove it, and take the lock where it is needed", written);
         } else if (n == "naked") {
-            error(loc, "'{}' leaves the function without the code every check relies on: write it in an assembly file", written);
+            strict_error(loc, SafeC::TurnsOffChecks,
+                         "'{}' leaves the function without the code every check relies on: write it in an assembly file", written);
         } else if (one_of(n, {"weak", "weakref", "weak_import", "alias", "ifunc"})) {
-            error(loc, "'{}' lets another definition stand in for this one, and that one is not checked: remove it", written);
+            strict_error(loc, SafeC::TurnsOffChecks,
+                         "'{}' lets another definition stand in for this one, and that one is not checked: remove it", written);
         } else if (n.starts_with("no_sanitize") || n == "no_address_safety_analysis"
                    || one_of(n, {"no_thread_safety_analysis", "target", "section", "assume_aligned", "alloc_align",
                                  "no_stack_protector", "constructor", "destructor"})) {
             if (!unsafe())
-                error(loc, "'{}' can switch off a check or break what the checks rely on: remove it, or annotate the declaration "
+                strict_error(loc, SafeC::TurnsOffChecks,
+                             "'{}' can switch off a check or break what the checks rely on: remove it, or annotate the declaration "
                            "'__unsafe' if you have checked it yourself", written);
         } else if (strict_cxx && one_of(n, {"nonnull", "pure", "const", "malloc", "leaf"})) {
             if (!unsafe()) error(loc, "'{}' is believed by the optimizer and nothing checks it: remove it", written);
@@ -227,13 +233,14 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
         } else if (strict_cxx && n == "lifetimes" && at + 2 < e && t[at + 2].kind != Tok::Ident && t[at + 2].kind != Tok::KwReturn) {
             error(loc, "'lifetimes' takes 'name = parameter'");
         } else if (strict_cxx ? !std::ranges::contains(cxx_rule, n) : !std::ranges::contains(c_rule, n)) {
-            if (!unsafe()) error(loc, "--strict has no rules for the attribute '{}': remove it", written);
+            if (!unsafe()) strict_error(loc, SafeC::TurnsOffChecks, "--strict has no rules for the attribute '{}': remove it", written);
         } else if (n == "aligned") {
             usize s = decl_start(t, from, w);
             bool on_type = w > from && (t[w - 1].kind == Tok::RBrace || t[w - 1].kind == Tok::KwStruct || t[w - 1].kind == Tok::KwEnum
                                         || (t[w - 1].kind == Tok::Ident && t[w - 1].sym == S_union));
             if (s < w ? t[s].kind == Tok::KwTypedef && !on_type : false)
-                error(loc, "a typedef that raises the alignment changes what a pointer to it promises: put the alignment on the "
+                strict_error(loc, SafeC::Misaligned,
+                             "a typedef that raises the alignment changes what a pointer to it promises: put the alignment on the "
                            "variable, or on a struct");
         }
     }
@@ -244,10 +251,11 @@ void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, 
     SrcLoc loc = t[at].loc();
     if (diag_line_in_system_header(loc.line)) return;
     if (!names_register)
-        error(loc, "an asm label can make this name stand for any other symbol, and nothing checks that they agree: "
+        strict_error(loc, SafeC::TurnsOffChecks, "an asm label can make this name stand for any other symbol, and nothing checks that they agree: "
                    "use the symbol's own name");
     else if (!unsafe_ahead(t, next) && !covered_by_unsafe(t, lx.strict_recs, from, w, false) && !unsafe_at(lx.strict_recs, w))
-        error(loc, "'{}' is a CPU register, which compiled code uses for its own purposes: annotate its declaration and each use of "
+        strict_error(loc, SafeC::TurnsOffChecks,
+                     "'{}' is a CPU register, which compiled code uses for its own purposes: annotate its declaration and each use of "
                    "it '__unsafe'", String(interner().name(t[w - 1].sym)));
 }
 
@@ -255,14 +263,15 @@ void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body) {
     if (diag_line_in_system_header(loc.line)) return;
     const bool own = interner().name(name) == "__SAFE_C__";
     if (own || std::ranges::any_of(body, [](const Token& t) { return t.kind == Tok::Ident && ann_token(t.sym) != Ann::Count; }))
-        error(loc, "undefining '{}' changes what every later use of it says, or silences it: remove the #undef",
-              String(interner().name(name)));
+        strict_error(loc, SafeC::TurnsOffChecks, "undefining '{}' changes what every later use of it says, or silences it: remove the #undef",
+                     String(interner().name(name)));
 }
 
 // The rules believe what a system header's macros and safec.h's expand to.
 void strict_macro_changed(u32 name, SrcLoc loc, bool undef) {
     if (!strict_macros) return;
-    error(loc, "{} '{}' changes what a system header, the compiler or safec.h defined, and nothing checks the new meaning: "
+    strict_error(loc, SafeC::TurnsOffChecks,
+                 "{} '{}' changes what a system header, the compiler or safec.h defined, and nothing checks the new meaning: "
                "use a name of your own", undef ? "undefining" : "redefining", String(interner().name(name)));
 }
 
@@ -279,7 +288,8 @@ bool Parser::strict_file_asm() {
     bool refused = strict_refuses(loc);
     pos_ = sv;
     if (!refused && !(strict_check_only && !target_is_x64)) return false;
-    if (refused) error(loc, "inline assembly outside a function can define or replace any function, and nothing checks it: move it to an "
+    if (refused) strict_error(loc, SafeC::TurnsOffChecks,
+                              "inline assembly outside a function can define or replace any function, and nothing checks it: move it to an "
                "assembly file, or write '__unsafe' before it if you have checked it yourself");
     pos_ = closer(pos_ + 1) + 1;
     accept(Tok::Semi);
@@ -619,7 +629,8 @@ bool Parser::strict_asm(String& tmpl, const Vec<AsmOperand>& outs, const Vec<Asm
     if (in_runtime()) return true;
     if (strict_refuses(loc))
         if (String why = strict_asm_refused(tmpl, outs, ins, clobbers, !labels.empty()); !why.empty()) {
-            error(loc, "inline assembly can read or write any memory and nothing checks it; this one is refused because {}: write it "
+            strict_error(loc, SafeC::TurnsOffChecks,
+                         "inline assembly can read or write any memory and nothing checks it; this one is refused because {}: write it "
                        "in C, or put it inside '__unsafe' if you have checked it yourself", why);
             return false;
         }
@@ -805,14 +816,17 @@ void Parser::strict_function(Func* f, usize from) {
     if (again && !in_unsafe) {
         constexpr u32 believed = PromAllocSize - 1;
         if (u32 gained = now.bits & ~was.bits & believed)
-            error(at[__builtin_ctz(gained)], "'{}' gains a promise its earlier declaration does not make, so callers and the body before "
-                  "this line were not checked against it: put it on the first declaration", name);
+            strict_error(at[__builtin_ctz(gained)], SafeC::TrustedPromise,
+                         "'{}' gains a promise its earlier declaration does not make, so callers and the body before "
+                         "this line were not checked against it: put it on the first declaration", name);
         if (!now.alloc.empty() && ((!was.alloc.empty() && was.alloc != now.alloc) || (was.alloc.empty() && was.defined && !body)))
-            error(loc, "'alloc_size' on this declaration of '{}' differs from the declaration before it: write the same one on both", name);
+            strict_error(loc, SafeC::TrustedPromise,
+                         "'alloc_size' on this declaration of '{}' differs from the declaration before it: write the same one on both", name);
         const StrictDecl* old = strict_ann(f);
         for (Ann a : {Ann::Requires, Ann::Acquires, Ann::Releases})
             if (d && d->own.has(a) && !(old && old->own.has(a))) {
-                error(loc, "'{}' gains a lock annotation its earlier declaration does not have, and a pointer taken before this line "
+                strict_error(loc, SafeC::LockUnknown,
+                             "'{}' gains a lock annotation its earlier declaration does not have, and a pointer taken before this line "
                            "would not carry it: put '{}' on the first declaration", name, ann_info(a).text);
                 break;
             }
@@ -820,10 +834,12 @@ void Parser::strict_function(Func* f, usize from) {
     const bool owned = d && d->type.fn && !d->type.fn->ret.levels.empty()
         && (d->type.fn->ret.levels[0].has(Ann::Owned) || d->type.fn->ret.levels[0].has(Ann::OwnedBy));
     if ((now.bits & PromMalloc) && !(now.bits & PromAllocSize) && !malloc_frees && !owned && !in_unsafe)
-        error(at[3], "'malloc' promises fresh memory and nothing checks it: use 'alloc_size', whose body is checked, or make the result "
+        strict_error(at[3], SafeC::TrustedPromise,
+                     "'malloc' promises fresh memory and nothing checks it: use 'alloc_size', whose body is checked, or make the result "
                      "'_Owned'");
     if (body && !in_unsafe && compiler_calls(name))
-        error(loc, "the compiler calls '{}' itself, so this definition would replace part of its checks: give the function another name", name);
+        strict_error(loc, SafeC::TrustedPromise,
+                     "the compiler calls '{}' itself, so this definition would replace part of its checks: give the function another name", name);
     else if (body && !in_unsafe)
         strict_library_definition(f, loc);
 
@@ -841,7 +857,8 @@ void Parser::strict_function(Func* f, usize from) {
     for (const Ann& a : modes) {
         if (!d->own.has(a) && !(old && old->own.has(a))) continue;
         if (used) {
-            error(loc, "'{}' has two bounds annotations, '{}' and '{}': keep one", name, ann_info(a).text, ann_info(*used).text);
+            strict_error(loc, SafeC::TrustedPromise,
+                         "'{}' has two bounds annotations, '{}' and '{}': keep one", name, ann_info(a).text, ann_info(*used).text);
             break;
         }
         used = &a;
@@ -853,13 +870,16 @@ void Parser::strict_function(Func* f, usize from) {
             PreReader r{strict_.param_index, {}, 0, {-1, -1}, false, {}};
             const Expr* bad = r.read(e);
             if (bad && r.too_many)
-                error(n->loc, "each comparison in a '_Pre' may relate at most two parameters, one on each side: split the condition with '&&'");
+                strict_error(n->loc, SafeC::NotProven,
+                             "each comparison in a '_Pre' may relate at most two parameters, one on each side: split the condition with '&&'");
             else if (bad)
-                error(n->loc, "'_Pre({})' cannot be proven by callers: compare integer parameters and constants with <, <=, >, >=, == or "
-                              "!=, joined by '&&'", n->text);
+                strict_error(n->loc, SafeC::NotProven,
+                             "'_Pre({})' cannot be proven by callers: compare integer parameters and constants with <, <=, >, >=, == or "
+                             "!=, joined by '&&'", n->text);
             else key += r.key;
         }
-        if (name == "main") error(n->loc, "'main' has no caller that could prove a '_Pre': check the condition in the body instead");
+        if (name == "main") strict_error(n->loc, SafeC::NotProven,
+                                         "'main' has no caller that could prove a '_Pre': check the condition in the body instead");
     }
     if (again && !key.empty()) {
         String first;
@@ -869,8 +889,9 @@ void Parser::strict_function(Func* f, usize from) {
                 if (!r.read(e)) first += r.key;
             }
         if (first != key)
-            error(d->own.get(Ann::Pre)->loc, "this '_Pre' differs from the first declaration of '{}', which callers before this line "
-                                             "were checked against: write the same condition on both", name);
+            strict_error(d->own.get(Ann::Pre)->loc, SafeC::NotProven,
+                         "this '_Pre' differs from the first declaration of '{}', which callers before this line "
+                         "were checked against: write the same condition on both", name);
     }
 }
 
@@ -879,7 +900,7 @@ void Parser::strict_places(const StrictDecl& d, char where) {
     if (!strict_rules) return;
     if (soft_depth || diag_line_in_system_header(d.loc.line)) return;
     auto nothing = [&](const StrictNote* n, const char* goes) {
-        error(n->loc, "'{}' does nothing here: it goes on {}", ann_info(n->kind).text, goes);
+        strict_error(n->loc, SafeC::TrustedPromise, "'{}' does nothing here: it goes on {}", ann_info(n->kind).text, goes);
     };
     auto type = [&](auto& self, const StrictType& t, char at) -> void {
         for (usize i = 0; i < t.levels.size(); ++i) {
@@ -899,8 +920,9 @@ void Parser::strict_places(const StrictDecl& d, char where) {
                     case Ann::InPoolOf:
                         if (kind) {
                             const int before = diag_errors();
-                            error(n->loc, "this pointer is already '{}', so '{}' does nothing: keep one", ann_info(kind->kind).text,
-                                  ann_info(n->kind).text);
+                            strict_error(n->loc, SafeC::TrustedPromise,
+                                         "this pointer is already '{}', so '{}' does nothing: keep one", ann_info(kind->kind).text,
+                                         ann_info(n->kind).text);
                             strict_told_early(before);
                         } else {
                             kind = n;
@@ -941,8 +963,9 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
     while (in->kind == TypeKind::Array) in = in->base;
     if (in->is_struct())
         if (auto it = strict_ban().flexible.find(in->sd); it != strict_ban().flexible.end() && it->second.count)
-            error(loc, "'{}' ends in an array whose length is a field, and inside another struct that length is not checked: keep a pointer to it",
-                  Types::display(in));
+            strict_error(loc, SafeC::LengthUnknown,
+                         "'{}' ends in an array whose length is a field, and inside another struct that length is not checked: keep a pointer to it",
+                         Types::display(in));
     if (d) strict_places(*d, 'm');
     if (sd->is_union) {
         // Freed through one member, it is still an owner through the other.
@@ -951,8 +974,8 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
                            "'_Tagged_by' union";
         const bool owned = d && !d->own.has(Ann::When) && !d->type.levels.empty() && d->type.levels[0].has(Ann::Owned);
         ++u.members;
-        if (u.members == 2 && u.owner.line) error(u.owner, "{}", text);
-        if (owned && u.members > 1) error(loc, "{}", text);
+        if (u.members == 2 && u.owner.line) strict_error(u.owner, SafeC::UnionDeclaration, text);
+        if (owned && u.members > 1) strict_error(loc, SafeC::UnionDeclaration, text);
         else if (owned) u.owner = loc;
     }
     if (t->kind == TypeKind::Array && t->count == Type::unknown_count) {
@@ -968,15 +991,17 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
         strict_ban().flexible[sd] = {name, count};
     }
     if (const StrictLevel* u = t->sd && t->sd->is_union ? strict_ann(t->sd) : nullptr; u && u->has(Ann::TaggedBy) && !strict_plain(t))
-        error(loc, "this union holds pointers or a bool, and following its tag is not checked: use a struct with one field per member and "
+        strict_error(loc, SafeC::UnionDeclaration,
+                     "this union holds pointers or a bool, and following its tag is not checked: use a struct with one field per member and "
                    "leave the others null");
     const StrictLevel* on = strict_ann(sd);
     const bool tagged = sd->is_union && on && on->has(Ann::TaggedBy);
     const StrictNote* when = d ? d->own.get(Ann::When) : nullptr;
     if (when && !tagged)
-        error(when->loc, "'_When' does nothing here: it goes on a member of a '_Tagged_by' union");
+        strict_error(when->loc, SafeC::TrustedPromise, "'_When' does nothing here: it goes on a member of a '_Tagged_by' union");
     if (!when && tagged)
-        error(loc, "member '{}' of a tagged union does not say when it is live: add '_When(VALUE)' with the tag values for which it "
+        strict_error(loc, SafeC::UnionDeclaration,
+                     "member '{}' of a tagged union does not say when it is live: add '_When(VALUE)' with the tag values for which it "
                    "holds data", String(interner().name(name)));
 }
 
@@ -990,11 +1015,12 @@ void Parser::strict_tags(const StrictTables::Frame& f) {
         const auto [in, field] = strict_field_of(tag);
         const String name(interner().name(tag->name));
         if (!in) {
-            error(note->loc, "the struct has no field '{}' for the union's tag: name the field that holds it", name);
+            strict_error(note->loc, SafeC::UnionDeclaration, "the struct has no field '{}' for the union's tag: name the field that holds it", name);
             continue;
         }
         if (!tag->ty->is_integer())
-            error(tag->loc, "the tag '{}' must be an integer or enum field, so its value can say which member is live", name);
+            strict_error(tag->loc, SafeC::UnionDeclaration,
+                         "the tag '{}' must be an integer or enum field, so its value can say which member is live", name);
         StrictBan::Tag t{in, field, members, {}};
         auto fs = strict_.fields.find(members);
         if (fs != strict_.fields.end())
@@ -1006,8 +1032,9 @@ void Parser::strict_tags(const StrictTables::Frame& f) {
                     if (!constant_int(const_cast<Expr*>(e), &v)) continue;
                     for (auto& [w, other] : t.values)
                         if (w == v && other != m.name)
-                            error(when->loc, "tag value {} is claimed by both '{}' and '{}': each value must name one live member",
-                                  v, String(interner().name(other)), String(interner().name(m.name)));
+                            strict_error(when->loc, SafeC::UnionDeclaration,
+                                         "tag value {} is claimed by both '{}' and '{}': each value must name one live member",
+                                         v, String(interner().name(other)), String(interner().name(m.name)));
                     t.values.push_back({v, m.name});
                 }
             }
@@ -1035,8 +1062,9 @@ void Parser::strict_switch(const Stmt* s) {
             if (c->is_default) return;
         for (auto& [v, name] : need)
             if (std::ranges::none_of(s->list(), [&](const Stmt* c) { return c->case_value <= v && v <= c->case_hi(); }))
-                error(s->loc, "this switch on '{}' does not handle {}, a tag value of the union it describes: add 'case {}:' or 'default:'",
-                      String(interner().name(t.field)), name, name);
+                strict_error(s->loc, SafeC::UnionMember,
+                             "this switch on '{}' does not handle {}, a tag value of the union it describes: add 'case {}:' or 'default:'",
+                             String(interner().name(t.field)), name, name);
     }
 }
 
@@ -1047,7 +1075,8 @@ void Parser::strict_ban_end() {
     for (auto& [n, loc] : strict_ban_->owners) {
         const Entry* e = n->args.empty() ? nullptr : lookup(n->args[0].sym);
         if (!e || e->kind != EntryKind::Func)
-            error(loc, "'_Owned_by({})' names a function that is not declared: name the function that frees this", n->text);
+            strict_error(loc, SafeC::TrustedPromise,
+                         "'_Owned_by({})' names a function that is not declared: name the function that frees this", n->text);
     }
 }
 
@@ -1232,7 +1261,8 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
             const int bits = int(to->size) * 8;
             const f64 v = std::trunc(sign * c->fval), top = std::ldexp(1.0, to->is_unsigned() ? bits : bits - 1);
             if (!(v < top && v >= (to->is_unsigned() ? 0 : -top)))
-                strict_refuse(loc, "this constant is outside the range of the integer type it is converted to, which is undefined: use a constant that fits");
+                strict_refuse(loc, SafeC::UndefinedArithmetic,
+                              "this constant is outside the range of the integer type it is converted to, which is undefined: use a constant that fits");
         }
         return true;
     }
@@ -1242,15 +1272,16 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
     Type* from = e->ty;
     if (e->kind == ExprKind::FuncRef) from = ptr(visible_func_type(e->fn));
     else if (from->kind == TypeKind::Func || from->kind == TypeKind::Array) from = ptr(from->kind == TypeKind::Func ? from : from->base);
-    auto refuse = [&](const String& text) {
-        if (strict_refuses(loc)) error(loc, "{}", text);
+    auto refuse = [&](SafeC code, const String& text) {
+        if (strict_refuses(loc)) strict_error(loc, code, "{}", text);
         return true;
     };
     Type* tb = Types::unqual(to->base);
     if (from->is_integer()) {
         i64 v;
         if (!written || tb->kind == TypeKind::Void || (constant_int(e, &v) && v == 0)) return false;
-        return refuse("converting '" + Types::display(from) + "' to '" + Types::display(to) + "' makes up an address, and nothing checks what is "
+        return refuse(SafeC::PointerCast,
+                      "converting '" + Types::display(from) + "' to '" + Types::display(to) + "' makes up an address, and nothing checks what is "
                       "there: keep the pointer the address came from");
     }
     if (from->kind != TypeKind::Ptr || from->nullp || from->mem_of) return false;
@@ -1270,11 +1301,13 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
             if (sd->packed_layout || sd->pragma_pack || own) packed = sd;
         }
         if (packed && tb->kind != TypeKind::Void && tb->kind != TypeKind::Func && tb->align > 1)
-            return refuse("the address of a field of the packed '" + String(interner().name(packed->name)) + "' may not be aligned for '"
+            return refuse(SafeC::Misaligned,
+                          "the address of a field of the packed '" + String(interner().name(packed->name)) + "' may not be aligned for '"
                           + Types::display(to) + "': copy the field to a variable and pass that one's address");
         const StructDef* u = nullptr;
         if (const Type* m = tb->kind != TypeKind::Void ? strict_union_member(at, &u) : nullptr)
-            return refuse("this address is of a member ('" + Types::display(m) + "') of a union whose members have different types, and the "
+            return refuse(SafeC::PointerCast,
+                          "this address is of a member ('" + Types::display(m) + "') of a union whose members have different types, and the "
                           "compiler takes pointers to them as never pointing at the same memory: copy the member to a variable");
     }
 
@@ -1298,21 +1331,24 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
     const bool string = !cxx() && (string_literal_type(src) || found_in_const(src));
     const bool from_const = from->const_pointee || (from->pcv & Type::cv_const) || string || (at && c_const_obj(at));
     if (from_const && !(to->const_pointee || (to->pcv & Type::cv_const)) && tb->kind != TypeKind::Func)
-        return refuse("this removes 'const' from the memory pointed to, which must not change: make the new pointer point to const, or "
+        return refuse(SafeC::ConstRemoved,
+                      "this removes 'const' from the memory pointed to, which must not change: make the new pointer point to const, or "
                       "copy the data");
 
     const Expr* bare = src;
     while (bare->kind == ExprKind::Cast && bare->a->ty->is_ptr()) bare = bare->a;
     if (const Func* named = strict_named(bare))
         if (const StrictDecl* d = strict_ann(named); d && d->own.has(Ann::Pre))
-            return refuse("'" + String(name_of(named)) + "' has a '_Pre', which a call through a pointer would not prove: point to a "
+            return refuse(SafeC::NotProven,
+                          "'" + String(name_of(named)) + "' has a '_Pre', which a call through a pointer would not prove: point to a "
                           "function without one that checks the condition itself");
 
     if (tb->kind == TypeKind::Void) {
         // In a body, StrictBody knows whether it is only for one call.
         if (!fn_ && !(to->const_pointee || (to->pcv & Type::cv_const)) && fb->kind != TypeKind::Func && !strict_plain(fb, true)
             && !null_ptr_const(src))
-            return refuse("'" + Types::display(fb) + "' holds pointers, and as a 'void *' kept here nothing would stop its bytes from being "
+            return refuse(SafeC::PointerCast,
+                          "'" + Types::display(fb) + "' holds pointers, and as a 'void *' kept here nothing would stop its bytes from being "
                           "overwritten: keep the typed pointer, or use 'const void *'");
         return false;
     }
@@ -1331,15 +1367,18 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
     if (fb->kind == TypeKind::Func && tb->kind == TypeKind::Func) {
         // A cast is the only way past the compiler's own check of the two types.
         if (written && !c_types_compatible(fb, tb))
-            return refuse(how + " can treat memory as the wrong type: write the function with the parameters and result the pointer's type has");
+            return refuse(SafeC::PointerCast,
+                          how + " can treat memory as the wrong type: write the function with the parameters and result the pointer's type has");
         if (written && !cxx() && strict_cast_to_noreturn(loc))
             if (const Func* g = strict_named(bare); !g || !(g->attrs & FnAttr::NoReturn))
-                return refuse("this function may return, and code that calls it through a 'noreturn' type would run on into whatever comes next: "
+                return refuse(SafeC::FunctionType,
+                              "this function may return, and code that calls it through a 'noreturn' type would run on into whatever comes next: "
                               "point to a function declared 'noreturn'");
         return false;
     }
 
     if (fb->kind == TypeKind::Void) {
+        SafeC rule = SafeC::PointerCast;
         const String wrong = how + " can treat memory as the wrong type: keep the typed pointer instead of 'void *'";
         const bool plain_to = strict_plain(tb);
         String why;
@@ -1359,12 +1398,12 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                 i64 v = 0;
                 usize k = usize(max(pr->align_param, 1)) - 1;
                 if (k >= x->args().size() || !constant_int(x->args()[k], &v) || v < i64(tb->align))
-                    return why = "this memory may not be aligned for '" + Types::display(tb) + "', which needs " + std::to_string(tb->align)
+                    return rule = SafeC::Misaligned, why = "this memory may not be aligned for '" + Types::display(tb) + "', which needs " + std::to_string(tb->align)
                                + " bytes: pass '_Alignof(" + Types::display(tb) + ")' as the alignment",
                            false;
             }
             if (tb->align > 16 && !(pr && (pr->bits & PromAllocAlign)) && n != "aligned_alloc")
-                return why = "'" + Types::display(tb) + "' needs more alignment than 'malloc' gives, so this pointer may be misaligned: use "
+                return rule = SafeC::Misaligned, why = "'" + Types::display(tb) + "' needs more alignment than 'malloc' gives, so this pointer may be misaligned: use "
                              "'aligned_alloc'", false;
             const bool holds = !plain_to;
             if (n == "malloc" || n == "calloc") return true;
@@ -1376,7 +1415,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                     if (!ob || !same_type(ob, tb)) return false;
                 }
                 if (holds)
-                    why = "'" + Types::display(tb) + "' holds pointers, and the memory '" + String(n) + "' " + (n == "aligned_alloc" ? "returns" : "adds")
+                    rule = SafeC::NotZeroed, why = "'" + Types::display(tb) + "' holds pointers, and the memory '" + String(n) + "' " + (n == "aligned_alloc" ? "returns" : "adds")
                         + " is not zeroed: use 'calloc', and copy the elements one by one";
                 return !holds;
             }
@@ -1384,7 +1423,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
         };
         if (fresh(fresh, src)) return true;
         if (why.empty() && strict_callback_cast(bare, to, loc, wrong)) return true;
-        return refuse(why.empty() ? wrong : why);
+        return refuse(rule, why.empty() ? wrong : why);
     }
 
     // Identical types, with nullability counted at every pointer inside.
@@ -1403,16 +1442,19 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
             int depth = 1;
             for (Type* t = fb; t->kind == TypeKind::Ptr; t = t->base, ++depth)
                 if (nullable(was.t, was.level + depth) != nullable(now, depth))
-                    return refuse(how + " can treat memory as the wrong type, since only one of them says the pointer inside may be null: use "
-                                        "the same nullability on both");
+                    return refuse(SafeC::PointerCast,
+                                  how + " can treat memory as the wrong type, since only one of them says the pointer inside may be null: use "
+                                  "the same nullability on both");
         }
         return !cxx() && fb != tb;
     }
     if (!strict_plain(fb) || !strict_plain(tb))
-        return refuse(how + " can treat memory as the wrong type: use the type the memory was made with, or copy the fields you need");
+        return refuse(SafeC::PointerCast,
+                      how + " can treat memory as the wrong type: use the type the memory was made with, or copy the fields you need");
     if (tb->align > fb->align || (tb->size > fb->size && strict_single(src)))
-        return refuse(how + " can treat memory as the wrong type, because the new type is larger or needs stricter alignment: copy the bytes "
-                            "with memcpy into a variable of the new type");
+        return refuse(SafeC::Misaligned,
+                      how + " can treat memory as the wrong type, because the new type is larger or needs stricter alignment: copy the bytes "
+                      "with memcpy into a variable of the new type");
     if (!strict_may_alias(fb, tb)) {
         // The C library's functions are compiled apart from the caller, so nothing is assumed about their accesses:
         // 'bind(s, (struct sockaddr *)&in, sizeof in)'.
@@ -1428,7 +1470,8 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                     break;
                 }
             }
-        return refuse("the compiler takes '" + Types::display(fb) + "' and '" + Types::display(tb) + "' pointers as never pointing to the same "
+        return refuse(SafeC::PointerCast,
+                      "the compiler takes '" + Types::display(fb) + "' and '" + Types::display(tb) + "' pointers as never pointing to the same "
                       "memory, so a read through one can miss a write through the other: copy the value into a variable of the new type");
     }
     return false;
@@ -1481,8 +1524,9 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
             named |= t->variadic || one_of(n, {"longjmp", "_longjmp", "siglongjmp", "setjmp", "_setjmp"})
                 || std::ranges::any_of(t->params, [](const Type* p) { return p->is_ptr(); });
         if (named)
-            return error(e->loc, "'{}' is checked only when it is called by name: call it inside a function of your own and use that one's "
-                                 "address", String(n));
+            return strict_error(e->loc, SafeC::UncheckedCall,
+                                "'{}' is checked only when it is called by name: call it inside a function of your own and use that one's "
+                                "address", String(n));
     }
     const StrictPlace p = strict_place(e);
     static const StrictFn none;
@@ -1505,22 +1549,26 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     for (usize i = 0; i < t->params.size(); ++i) {
         const StrictType &s = i < src.params.size() ? src.params[i] : bare, &d = i < dst.params.size() ? dst.params[i] : bare;
         if (differ(s, d))
-            return error(e->loc, "parameter {} of this function has different ownership or bounds annotations than the pointer's type: write the "
-                                 "same ones on both", i + 1);
+            return strict_error(e->loc, SafeC::FunctionType,
+                                "parameter {} of this function has different ownership or bounds annotations than the pointer's type: write the "
+                                "same ones on both", i + 1);
         if (t->params[i]->is_ptr() && nullable(d) && !nullable(s))
-            return error(e->loc, "parameter {} of this function can't be null, but the pointer's type lets a caller pass null: write "
-                                 "'_Nullable' on the parameter and test it, or remove it from the pointer's type", i + 1);
+            return strict_error(e->loc, SafeC::FunctionType,
+                                "parameter {} of this function can't be null, but the pointer's type lets a caller pass null: write "
+                                "'_Nullable' on the parameter and test it, or remove it from the pointer's type", i + 1);
     }
     if (differ(src.ret, dst.ret))
-        return error(e->loc, "the result of this function has different ownership or bounds annotations than the pointer's type: write the same "
-                             "ones on both");
+        return strict_error(e->loc, SafeC::FunctionType,
+                            "the result of this function has different ownership or bounds annotations than the pointer's type: write the same "
+                            "ones on both");
     if (t->base->is_ptr() && nullable(src.ret) && !nullable(dst.ret))
-        error(e->loc, "this function may return null, but the pointer's type says its result is never null: write '_Nullable' on the "
-                      "result in the pointer's type");
+        strict_error(e->loc, SafeC::FunctionType,
+                     "this function may return null, but the pointer's type says its result is never null: write '_Nullable' on the "
+                     "result in the pointer's type");
 }
 
-void Parser::strict_refuse(SrcLoc loc, const char* text) const {
-    if (strict_refuses(loc)) error(loc, "{}", String(text));
+void Parser::strict_refuse(SrcLoc loc, SafeC code, const char* text) const {
+    if (strict_refuses(loc)) strict_error(loc, code, text);
 }
 
 void Parser::strict_keeps_void(const Expr* v) {
@@ -1531,8 +1579,9 @@ void Parser::strict_keeps_void(const Expr* v) {
     if (!v->ty->is_ptr() || null_ptr_const(v)) return;
     const Type* b = v->ty->base;
     if (b->kind == TypeKind::Void || b->kind == TypeKind::Func || strict_plain(b, true)) return;
-    error(top->loc, "'{}' holds pointers, and as a 'void *' kept here nothing would stop its bytes from being overwritten: keep the "
-                    "typed pointer, use 'const void *', or convert it in the call that needs it", Types::display(b));
+    strict_error(top->loc, SafeC::PointerCast,
+                 "'{}' holds pointers, and as a 'void *' kept here nothing would stop its bytes from being overwritten: keep the "
+                 "typed pointer, use 'const void *', or convert it in the call that needs it", Types::display(b));
 }
 
 // Whether two copies of this struct would share state that only its library may free.
@@ -1582,25 +1631,28 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     if (n.starts_with("__ftl") || n.find('<') != StringView::npos) return;
     strict_library_call(f, args, loc);
     // Reading the tokens for __unsafe costs more than the rules, so it is asked last.
-    auto refuse = [&](const Expr* at, const String& text) {
+    auto refuse = [&](const Expr* at, SafeC code, const String& text) {
         const SrcLoc l = at && at->loc.line ? at->loc : loc;
-        if (strict_refuses(l)) error(l, "{}", text);
+        if (strict_refuses(l)) strict_error(l, code, "{}", text);
     };
     const String name(n);
     // For the program's own functions this runs where the arguments are converted.
     for (usize i = 0; f->runtime && i < args.size() && i < f->ty->params.size(); ++i)
         strict_convert(args[i], f->ty->params[i], args[i]->loc.line ? args[i]->loc : loc, false);
     if (f->ty->noproto && !args.empty())
-        return refuse(nullptr, "'" + name + "' is declared without its parameters, so nothing checks these arguments: declare it with a prototype");
+        return refuse(nullptr, SafeC::FunctionType,
+                      "'" + name + "' is declared without its parameters, so nothing checks these arguments: declare it with a prototype");
     if (one_of(n, {"wprintf", "fwprintf", "swprintf", "vwprintf", "vfwprintf", "vswprintf", "wscanf", "fwscanf", "swscanf", "vwscanf",
                    "vfwscanf", "vswscanf"}))
-        return refuse(nullptr, "nothing checks the format of '" + name + "' against its arguments: format into chars with the narrow function");
+        return refuse(nullptr, SafeC::FormatString,
+                      "nothing checks the format of '" + name + "' against its arguments: format into chars with the narrow function");
 
     if (one_of(n, {"free", "realloc", "reallocf"}) && !args.empty()) {
         const Expr* p = args[0];
         while (p->kind == ExprKind::Cast && p->a->ty->is_ptr()) p = p->a;
         if (p->kind == ExprKind::AddrOf || p->ty->kind == TypeKind::Array || string_literal_type(p))
-            return refuse(args[0], "'" + name + "' is given the address of a variable, which the allocator didn't make: free only what it returned");
+            return refuse(args[0], SafeC::NotTheOwner,
+                          "'" + name + "' is given the address of a variable, which the allocator didn't make: free only what it returned");
     }
     strict_own().any_decl(f, [&](const OwnFnDecl& d) {
         if (d.takes.empty() || usize(d.takes_arg) >= args.size()) return false;
@@ -1608,7 +1660,7 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         const Expr* p = given;
         while (p->kind == ExprKind::Cast && p->a->ty->is_ptr()) p = p->a;
         if (p->kind != ExprKind::AddrOf && p->ty->kind != TypeKind::Array && !string_literal_type(p)) return false;
-        refuse(given, "'" + name + "' frees what it is given, and this is the address of a variable, which no allocator made");
+        refuse(given, SafeC::NotTheOwner, "'" + name + "' frees what it is given, and this is the address of a variable, which no allocator made");
         return true;
     });
     const auto& ps = f->ty->params;
@@ -1616,8 +1668,9 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     for (usize i = 0; !one_of(n, {"free", "realloc", "reallocf"}) && i < args.size() && i < ps.size(); ++i) {
         Type* t = ps[i]->is_ptr() && !ps[i]->const_pointee && !(ps[i]->pcv & Type::cv_const) ? original_pointee(args[i]) : nullptr;
         if (t && t->sd && !null_ptr_const(args[i]) && strict_counts_itself(t) && !same_type(Types::unqual(ps[i]->base), t))
-            refuse(args[i], "'" + Types::display(t) + "' keeps the length of its own array, which '" + name + "' could change: set the length only "
-                            "right after the memory is allocated, and copy into the array");
+            refuse(args[i], SafeC::CountChanged,
+                   "'" + Types::display(t) + "' keeps the length of its own array, which '" + name + "' could change: set the length only "
+                   "right after the memory is allocated, and copy into the array");
     }
     auto holds = [&](const Expr* e) -> Type* {
         Type* t = original_pointee(e);
@@ -1627,8 +1680,9 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         Type* t = original_pointee(args[0]);
         i64 v;
         if (t && t->kind != TypeKind::Void && t->size && !(constant_int(args[2], &v) && v == i64(t->size)))
-            refuse(args[2], "the element size must be the size of '" + Types::display(t) + "', or the sort mixes or overruns its elements: "
-                            "write 'sizeof(" + Types::display(t) + ")'");
+            refuse(args[2], SafeC::LengthUnknown,
+                   "the element size must be the size of '" + Types::display(t) + "', or the sort mixes or overruns its elements: "
+                   "write 'sizeof(" + Types::display(t) + ")'");
     }
     // These free or move whole elements and write no bytes of their own.
     const bool moves = one_of(n, {"free", "realloc", "reallocf", "qsort", "qsort_r", "qsort_b", "mergesort", "heapsort"});
@@ -1653,8 +1707,9 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
                 return e->kind == ExprKind::Mul && (self(self, e->a) || self(self, e->b));
             };
             if (!whole(whole, args[size_at])) {
-                refuse(args[size_at], what + " holds pointers or a bool, so it is copied or cleared only whole: write the size as "
-                                      "'sizeof(" + Types::display(t) + ")', times a count for an array");
+                refuse(args[size_at], SafeC::PointerCast,
+                       what + " holds pointers or a bool, so it is copied or cleared only whole: write the size as "
+                       "'sizeof(" + Types::display(t) + ")', times a count for an array");
                 continue;
             }
         }
@@ -1662,14 +1717,15 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         if (copies && i == 0 && args.size() > 1) {
             Type* from = original_pointee(args[1]);
             if (from && c_types_compatible(from, t)) continue;
-            refuse(args[1], "copying '" + (from ? Types::display(from) : String("void")) + "' into " + what
+            refuse(args[1], SafeC::PointerCast, "copying '" + (from ? Types::display(from) : String("void")) + "' into " + what
                             + ", which holds pointers, can make up a pointer: copy from the same type");
         } else if (fills) {
             if (n != "memset" || (args.size() > 1 && constant_int(args[1], &v) && v == 0)) continue;
-            refuse(args[i], "filling " + what + ", which holds pointers, can make up a pointer: fill it with 0");
+            refuse(args[i], SafeC::PointerCast, "filling " + what + ", which holds pointers, can make up a pointer: fill it with 0");
         } else {
-            refuse(args[i], "'" + name + "' can write any bytes into " + what + ", which holds pointers, and make one up: pass a struct "
-                            "without pointers, or give the parameter its real type");
+            refuse(args[i], SafeC::PointerCast,
+                   "'" + name + "' can write any bytes into " + what + ", which holds pointers, and make one up: pass a struct "
+                   "without pointers, or give the parameter its real type");
         }
     }
 
@@ -1687,8 +1743,9 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         if (n.starts_with("str") && (ps[i]->const_pointee || (ps[i]->pcv & Type::cv_const)) && ps[i]->base->size == 1
             && (is(Ann::NullTerminated) || is(Ann::TerminatedBy) || string_literal_type(e)))
             continue;
-        refuse(args[i], "passing this pointer to '" + name + "' drops its bounds, since the parameter is '__unsafe_indexable' and its accesses "
-                        "are not checked: call a function that takes the length");
+        refuse(args[i], SafeC::UncheckedCall,
+               "passing this pointer to '" + name + "' drops its bounds, since the parameter is '__unsafe_indexable' and its accesses "
+               "are not checked: call a function that takes the length");
     }
 }
 
@@ -1743,8 +1800,9 @@ const char* const Parser::strict_star_text = "'%.*s' reads as many characters as
 void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool scan, SrcLoc loc) {
     if (fmt >= args.size() || !strict_refuses(loc)) return;
     if (first == SIZE_MAX && !scan && !cxx() && !strict_va_list(args[fmt]))
-        return error(loc, "{}", "nothing checks these arguments against the format: pass them on once, outside any loop and before 'va_end', from a "
-                     "function annotated '__attribute__((format(printf, n, m)))' that gives its own format unchanged");
+        return strict_error(loc, SafeC::FormatString,
+                            "{}", "nothing checks these arguments against the format: pass them on once, outside any loop and before 'va_end', from a "
+                            "function annotated '__attribute__((format(printf, n, m)))' that gives its own format unchanged");
     const Expr* lit = args[fmt];
     auto strip = [](const Expr* e) {
         while (e->a && (e->kind == ExprKind::Cast || (e->kind == ExprKind::AddrOf && e->a->ty->kind == TypeKind::Array))) e = e->a;
@@ -1759,11 +1817,14 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
         return k && k <= fn_->params.size() && e->kind == ExprKind::Var && e->var == fn_->params[k - 1] && !e->var->written;
     };
     if (!literal(lit))
-        return error(lit->loc.line ? lit->loc : loc, "{}", "this format is not a string literal, so its conversions can't be checked against the "
-                     "arguments: write the format as a literal, and pass text with \"%s\"");
+        return strict_error(lit->loc.line ? lit->loc : loc, SafeC::FormatString,
+                            "{}", "this format is not a string literal, so its conversions can't be checked against the "
+                            "arguments: write the format as a literal, and pass text with \"%s\"");
     lit = strip(lit);
     {
+        const String code = with_code("", SafeC::FormatString);
         Override forced(diag_forced, Warn::Format);
+        Override coded(diag_forced_code, strict_cxx ? nullptr : code.c_str());
         check_format(args, fmt, first, scan);
     }
     if (lit->kind != ExprKind::Str) return;
@@ -1778,8 +1839,9 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
                 if (f[i] == '*') star = f[i - 1] == '.', ++next;
             // Its terminator is a whole wide character, which no annotation here describes.
             if (i > 0 && i < f.size() && (f[i] == 'S' || (f[i] == 's' && f[i - 1] == 'l')) && next < args.size() && !as_wide_string_var(const_cast<Expr*>(strip(args[next]))))
-                error(args[next]->loc.line ? args[next]->loc : loc, "{}", "'%ls' reads wide characters until a terminator, and nothing shows this has one: "
-                      "convert the text to 'char' first, or write its characters with 'fputwc'");
+                strict_error(args[next]->loc.line ? args[next]->loc : loc, SafeC::FormatString,
+                             "{}", "'%ls' reads wide characters until a terminator, and nothing shows this has one: "
+                             "convert the text to 'char' first, or write its characters with 'fputwc'");
             const Expr* text = star && i < f.size() && f[i] == 's' && next < args.size() ? args[next] : nullptr;
             ++next;
             if (text && strip(text)->kind != ExprKind::Str) {
@@ -1787,11 +1849,12 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
                 const Var* v = from->kind == ExprKind::Var && from->ty->kind == TypeKind::Array ? from->var : nullptr;
                 const StrictDecl* d = v ? strict_ann(v) : nullptr;
                 if (v && !(d && (d->type.array.has(Ann::NullTerminated) || (!d->type.levels.empty() && d->type.levels[0].has(Ann::NullTerminated)))))
-                    error(text->loc.line ? text->loc : loc, "{}", strict_star_text);
+                    strict_error(text->loc.line ? text->loc : loc, SafeC::Terminator, "{}", strict_star_text);
                 else strict_.star_texts.insert(from);
             }
             if (i < f.size() && f[i] == 'n')
-                error(loc, "{}", "'%n' writes through an argument and nothing checks where: use the function's result, which is the same count");
+                strict_error(loc, SafeC::FormatString,
+                             "{}", "'%n' writes through an argument and nothing checks where: use the function's result, which is the same count");
             continue;
         }
         const bool skip = i < f.size() && f[i] == '*';
@@ -1810,19 +1873,21 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
         if (skip) continue;
         const Expr* a = next < args.size() ? args[next] : nullptr;
         ++next;
-        if (c == 'p') error(loc, "{}", "'%p' makes up a pointer from text: read a number and look the object up");
+        if (c == 'p') strict_error(loc, SafeC::FormatString, "{}", "'%p' makes up a pointer from text: read a number and look the object up");
         const String spec = String("%") + c;
         const bool text = c == 's' || c == 'S' || c == '[';
         if (text && width < 0) {
-            error(loc, "'{}' without a field width writes until the input ends, past the end of the buffer: write the width, one less "
+            strict_error(loc, SafeC::FormatString,
+                         "'{}' without a field width writes until the input ends, past the end of the buffer: write the width, one less "
                        "than the buffer's size", spec);
         } else if (a && (text || c == 'c' || c == 'C')) {
             const Expr* to = strip(a);
             const i64 have = to->ty->kind == TypeKind::Array ? to->ty->count : a->kind == ExprKind::AddrOf ? 1 : 0;
             const i64 need = max<i64>(width, 1) + text;
             if (have < need)
-                error(a->loc.line ? a->loc : loc, "'{}' can write {} elements here, and this argument does not show it has them: pass an "
-                      "array of at least {}", spec, need, need);
+                strict_error(a->loc.line ? a->loc : loc, SafeC::FormatString,
+                             "'{}' can write {} elements here, and this argument does not show it has them: pass an "
+                             "array of at least {}", spec, need, need);
         }
         if (!a || c == 'p') continue;
         const Expr* to = a->kind == ExprKind::AddrOf ? a->a : a;
@@ -1830,8 +1895,9 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
         const StrictDecl* d = v ? strict_ann(v) : nullptr;
         const bool array = v && v->ty->kind == TypeKind::Array && v->ty->count >= 0 && !(d && !d->type.array.empty());
         if (!array && !(v && a->kind == ExprKind::AddrOf && v->ty->is_arith()))
-            error(a->loc.line ? a->loc : loc, "scanf writes through this pointer unchecked: pass '&variable' of a local number, or the name of a "
-                                              "local array, and copy it where it belongs after the call");
+            strict_error(a->loc.line ? a->loc : loc, SafeC::FormatString,
+                         "scanf writes through this pointer unchecked: pass '&variable' of a local number, or the name of a "
+                         "local array, and copy it where it belongs after the call");
     }
 }
 
@@ -1867,8 +1933,9 @@ void Parser::strict_init(const Type* ty, const Expr* list) {
     if (on && on->has(Ann::Private))
         for (usize i = 0; i < as.size() && i < fs.size(); ++i)
             if (written(as[i]) && strict_refuses(at(as[i])) && strict_ban().lists.insert(list).second)
-                return error(at(as[i]), "'{}' is a field of '{}', which is '_Private', so it is set only inside '__unsafe': call the function "
-                             "that makes one", String(interner().name(fs[i].name)), String(interner().name(ty->sd->name)));
+                return strict_error(at(as[i]), SafeC::PrivateField,
+                                    "'{}' is a field of '{}', which is '_Private', so it is set only inside '__unsafe': call the function "
+                                    "that makes one", String(interner().name(fs[i].name)), String(interner().name(ty->sd->name)));
     auto flex = strict_ban_ ? strict_ban_->flexible.find(ty->sd) : UnorderedMap<const StructDef*, StrictBan::Flexible>::iterator{};
     if (!strict_ban_ || flex == strict_ban_->flexible.end()) return;
     i64 elements = 0, count = 0;
@@ -1881,11 +1948,12 @@ void Parser::strict_init(const Type* ty, const Expr* list) {
     if (!known || flex->second.count == ~0u || (!given && !flex->second.count) || (elements == count && flex->second.count) || !strict_refuses(list->loc)) return;
     if (!strict_ban().lists.insert(list).second) return;
     if (!flex->second.count)
-        error(list->loc, "this fills '{}', whose length no field holds, so no access to it could be checked: add '__counted_by(field)' to it",
-              String(interner().name(flex->second.array)));
+        strict_error(list->loc, SafeC::LengthUnknown,
+                     "this fills '{}', whose length no field holds, so no access to it could be checked: add '__counted_by(field)' to it",
+                     String(interner().name(flex->second.array)));
     else
-        error(list->loc, "'{}' has {} elements here, but its count '{}' is set to {}: make them the same",
-              String(interner().name(flex->second.array)), elements, String(interner().name(flex->second.count)), count);
+        strict_error(list->loc, SafeC::OutOfBounds, "'{}' has {} elements here, but its count '{}' is set to {}: make them the same",
+                     String(interner().name(flex->second.array)), elements, String(interner().name(flex->second.count)), count);
 }
 
 // A value that __unsafe_... or _Take makes.
@@ -1898,7 +1966,8 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
         // Read only, the terminator can't be erased.
         if (ann_info(n.kind).text == "__unsafe_null_terminated_to_indexable" && (e->ty->const_pointee || (e->ty->pcv & Type::cv_const))) return;
         if (strict_refuses(n.loc))
-            error(n.loc, "'{}' makes up bounds or a terminator that nothing checks: keep the pointer that has them, or put this inside "
+            strict_error(n.loc, SafeC::TurnsOffChecks,
+                         "'{}' makes up bounds or a terminator that nothing checks: keep the pointer that has them, or put this inside "
                          "'__unsafe' if you have checked it yourself", String(ann_info(n.kind).text));
         return;
     }
@@ -1920,7 +1989,7 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
     // In '__unsafe' code too: code after it may rely on the pointer never being null.
     if (!strict_refuses(n.loc) && (nullable || !p.t || soft_depth || in_runtime() || diag_line_in_system_header(n.loc.line))) return;
     if (!nullable)
-        return error(n.loc, "'_Take' leaves null behind, so what it takes from must be declared '_Nullable'");
+        return strict_error(n.loc, SafeC::MayBeNull, "'_Take' leaves null behind, so what it takes from must be declared '_Nullable'");
     const StrictNote* count = nullptr;
     for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull})
         if (!count) count = l->get(a);
@@ -1936,8 +2005,9 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
                 const Expr* x = c->exprs[0];
                 while (x->kind == ExprKind::Cast) x = x->a;
                 if (x->kind != ExprKind::Var && strict_mentions_field(x, count_name))
-                    return error(n.loc, "'_Take' sets the count to 0, and '{}' is also counted by it: take both pointers out before the count changes",
-                                 interner().name(counted_in->fields[i].name));
+                    return strict_error(n.loc, SafeC::CountChanged,
+                                        "'_Take' sets the count to 0, and '{}' is also counted by it: take both pointers out before the count changes",
+                                        interner().name(counted_in->fields[i].name));
             }
     }
     // '*(&s->p)' doesn't name the field that the count is beside.
@@ -1945,7 +2015,8 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
     while (k < toks_.size() && !(toks_[k].kind == Tok::Ident && toks_[k].sym == interner().intern("__typeof__")) && k < at + 8) ++k;
     for (++k; k < toks_.size() && toks_[k].kind == Tok::LParen;) ++k;
     if (!by || (by->kind != ExprKind::Var && by->kind != ExprKind::Int) || toks_[k].kind == Tok::Star)
-        error(n.loc, "'_Take' of this field would lose its bounds, because its count is not one field beside it or a constant: count it by "
+        strict_error(n.loc, SafeC::CountChanged,
+                     "'_Take' of this field would lose its bounds, because its count is not one field beside it or a constant: count it by "
                      "one field, and name the field in '_Take'");
 }
 
@@ -1966,8 +2037,9 @@ void Parser::strict_atomic_pointer(const Expr* e, SrcLoc loc) {
         wide |= !d || d->type.levels.empty() || !d->type.levels[0].has(Ann::Single);
     }
     if (wide)
-        error(e->loc.line ? e->loc : loc, "{}", "this pointer's bounds are not checked by an atomic operation: pass '&variable', '&s->field', or a "
-              "pointer to one object");
+        strict_error(e->loc.line ? e->loc : loc, SafeC::AtomicBypassed,
+                     "{}", "this pointer's bounds are not checked by an atomic operation: pass '&variable', '&s->field', or a "
+                     "pointer to one object");
 }
 
 // Compiler builtins that take a pointer and carry no bounds, and va_arg. Read off the tokens, since most leave no call behind.
@@ -2003,17 +2075,18 @@ void Parser::strict_builtins() {
         const bool sync = n.starts_with("__atomic_") || n == "__sync_synchronize"
             || (n.starts_with("__sync_") && (n.contains("_and_") || n.contains("compare_and_swap") || n == "__sync_lock_release" || n == "__sync_swap"));
         String why;
+        SafeC code = SafeC::UncheckedCall;
         if (n == "atomic_init") {
-            why = "it is not an atomic operation, so another thread's access races with it: assign the variable, or use 'atomic_store'";
+            code = SafeC::AtomicBypassed, why = "it is not an atomic operation, so another thread's access races with it: assign the variable, or use 'atomic_store'";
         } else if (n == "va_arg" || n == "__builtin_va_arg") {
-            why = "nothing checks how many arguments there are or their types: pass an array and its length";
+            code = SafeC::TurnsOffChecks, why = "nothing checks how many arguments there are or their types: pass an array and its length";
         } else if (sync && n.find("fence") == StringView::npos) {
             why = "it accesses memory without any check: use the '_Atomic' type and the functions of <stdatomic.h>";
         } else if (n.starts_with("__builtin_") && Builtin::kind(n) == Builtin::Kind::Refused) {
             why = "it takes a pointer without its bounds, or Clang does not have it: call the C library's function";
         }
         if (why.empty() || diag_line_in_system_header(t.line) || covered_by_unsafe(toks_, lx_.strict_recs, user_start_, k, true)) continue;
-        error(t.loc(), "'{}' is refused, because {}", String(n), why);
+        strict_error(t.loc(), code, "'{}' is refused, because {}", String(n), why);
     }
 }
 
@@ -2071,7 +2144,8 @@ void Parser::strict_promise_body(const Func* f, const Stmt* body) {
         const char* kind = konst ? "const" : "pure";
         auto bad = [&](const Expr* e, const String& what) {
             if (!strict_in_unsafe(e))
-                error(e->loc, "'{}' function '{}' {}, but the compiler may merge or drop calls to it: remove the attribute, or the access", kind, name, what);
+                strict_error(e->loc, SafeC::TrustedPromise,
+                             "'{}' function '{}' {}, but the compiler may merge or drop calls to it: remove the attribute, or the access", kind, name, what);
         };
         EachExpr each{[&](const Expr* e) {
             const bool object = e->kind == ExprKind::Var || e->kind == ExprKind::Deref || e->kind == ExprKind::Member;
@@ -2114,8 +2188,9 @@ void Parser::strict_promise_body(const Func* f, const Stmt* body) {
     UnorderedSet<const Expr*> decls;
     auto refuse = [&](const Expr* e) {
         if (!strict_in_unsafe(e))
-            error(e->loc, "'{}' is annotated 'alloc_size', so callers take its result as fresh memory of the size they passed, but this "
-                          "may be something else: return what the allocator gave for exactly that size, or remove the attribute", name);
+            strict_error(e->loc, SafeC::TrustedPromise,
+                         "'{}' is annotated 'alloc_size', so callers take its result as fresh memory of the size they passed, but this "
+                         "may be something else: return what the allocator gave for exactly that size, or remove the attribute", name);
     };
     auto stmts = [&](auto& self, const Stmt* s) -> void {
         if (!s) return;
@@ -2217,8 +2292,9 @@ struct Parser::StrictBody {
         switch (e->kind) {
             case ExprKind::Var:
                 if (p.strict_register(e->var))
-                    error(e->loc, "'{}' is a CPU register, which compiled code uses for its own purposes, so a write to it can corrupt any "
-                                  "function: annotate its declaration and each use of it '__unsafe'", String(interner().name(e->var->name)));
+                    strict_error(e->loc, SafeC::TurnsOffChecks,
+                                 "'{}' is a CPU register, which compiled code uses for its own purposes, so a write to it can corrupt any "
+                                 "function: annotate its declaration and each use of it '__unsafe'", String(interner().name(e->var->name)));
                 break;
             case ExprKind::Assign: {
                 const StrictPlace at = p.strict_place(e->a);
@@ -2248,7 +2324,7 @@ struct Parser::StrictBody {
             case ExprKind::Div:
             case ExprKind::Rem:
                 if (e->ty->is_integer() && e->b->kind == ExprKind::Int && e->b->ival == 0)
-                    error(e->loc, "this divides by zero, which is undefined: divide by a value that can't be 0");
+                    strict_error(e->loc, SafeC::UndefinedArithmetic, "this divides by zero, which is undefined: divide by a value that can't be 0");
                 break;
             default: break;
         }
@@ -2256,8 +2332,9 @@ struct Parser::StrictBody {
 
     void copied(const Expr* e, const Type* t) {
         if (p.strict_nocopy(t))
-            error(e->loc, "'{}' holds state that its library or an '__unsafe' function manages, and both copies would free it: pass a "
-                          "pointer to it instead of copying it", Types::display(t));
+            strict_error(e->loc, SafeC::CopiesOwner,
+                         "'{}' holds state that its library or an '__unsafe' function manages, and both copies would free it: pass a "
+                         "pointer to it instead of copying it", Types::display(t));
     }
 
     // Storage of a literal in a block ends with the block.
@@ -2270,8 +2347,9 @@ struct Parser::StrictBody {
         if (tmp->kind == ExprKind::AddrOf) tmp = tmp->a;
         if (tmp->kind != ExprKind::Var || !tmp->var->is_temp || tmp->var->global || lit->a->a->var != tmp->var) return;
         if (inits.contains(e) || (e->a->kind == ExprKind::Var && e->a->var->is_temp)) return;
-        error(e->loc, "this literal's storage ends with the block it is written in, and the pointer set here may outlive it: declare it as a "
-                      "named variable in the block where the pointer is used");
+        strict_error(e->loc, SafeC::OutlivesReferent,
+                     "this literal's storage ends with the block it is written in, and the pointer set here may outlive it: declare it as a "
+                     "named variable in the block where the pointer is used");
     }
 
     void element(const Expr* e, bool in_unsafe) {
@@ -2291,19 +2369,22 @@ struct Parser::StrictBody {
             const Expr* arr = at->a;
             const Type* t = arr->ty;
             if (t->count == Type::unknown_count && uncounted(arr))
-                return error(e->loc, "this array has no length, so no access to its elements can be checked: add '__counted_by(...)' to its "
-                                     "declaration, or give it a size");
+                return strict_error(e->loc, SafeC::LengthUnknown,
+                                    "this array has no length, so no access to its elements can be checked: add '__counted_by(...)' to its "
+                                    "declaration, or give it a size");
             if (!in_unsafe && known && t->count >= 0 && !t->vla() && (off < 0 || off >= t->count * i64(t->base->size)) && t->base->size)
-                error(e->loc, "this reads or writes past the array, which has {} elements: use an index from 0 to {}", t->count, t->count - 1);
+                strict_error(e->loc, SafeC::OutOfBounds,
+                             "this reads or writes past the array, which has {} elements: use an index from 0 to {}", t->count, t->count - 1);
             return;
         }
         if (in_unsafe) return;
         if (p.null_ptr_const(at) && at->ty->is_ptr() && !is_volatile(e))
-            return error(e->loc, "this follows a null pointer, which is undefined: use the address of an object");
+            return strict_error(e->loc, SafeC::MayBeNull, "this follows a null pointer, which is undefined: use the address of an object");
         const StrictPlace from = p.strict_place(at);
         if (from.t && from.level >= 0 && usize(from.level) < from.t->levels.size() && from.t->levels[usize(from.level)].has(Ann::UnsafeIndexable))
-            error(e->loc, "{} an '__unsafe_indexable' pointer is not checked: give the pointer bounds, or put this inside '__unsafe' if you have "
-                          "checked it yourself", indexed ? "indexing" : "dereferencing");
+            strict_error(e->loc, SafeC::TurnsOffChecks,
+                         "{} an '__unsafe_indexable' pointer is not checked: give the pointer bounds, or put this inside '__unsafe' if you have "
+                         "checked it yourself", indexed ? "indexing" : "dereferencing");
     }
     bool uncounted(const Expr* arr) {
         if (arr->kind == ExprKind::Var) {
@@ -2324,8 +2405,9 @@ struct Parser::StrictBody {
                 String field;
                 for (const Field& x : u->fields)
                     if (x.offset == u32(e->ival) && x.ty == Types::unqual(e->ty)) field = String(interner().name(x.name));
-                error(e->loc, "'{}' is a field of '{}', which is '_Private', so it is used only inside '__unsafe', by the functions that keep "
-                              "its promises: call one of them", field, String(interner().name(u->name)));
+                strict_error(e->loc, SafeC::PrivateField,
+                             "'{}' is a field of '{}', which is '_Private', so it is used only inside '__unsafe', by the functions that keep "
+                             "its promises: call one of them", field, String(interner().name(u->name)));
             }
         if (!u || p.strict_plain(e->ty, true)) return;
         const Field* m = nullptr;
@@ -2333,8 +2415,9 @@ struct Parser::StrictBody {
             if ((u->is_union || x.in_union) && x.offset == u32(e->ival) && x.ty == Types::unqual(e->ty)) m = &x;
         for (const Field& o : u->fields)
             if (m && (u->is_union || (o.in_union && o.anon_of == m->anon_of)) && !p.same_type(o.ty, m->ty))
-                return error(e->loc, "'{}' is a member of a union whose members have different types, so reading it can read memory as a pointer "
-                                     "it does not hold: use a struct with one field per member", String(interner().name(m->name)));
+                return strict_error(e->loc, SafeC::UnionMember,
+                                    "'{}' is a member of a union whose members have different types, so reading it can read memory as a pointer "
+                                    "it does not hold: use a struct with one field per member", String(interner().name(m->name)));
     }
 
     // Two writes to one variable, or a write and a read of it, with nothing that says which is first.
@@ -2355,8 +2438,9 @@ struct Parser::StrictBody {
     }
     void report(const Expr* e, const Var* v) {
         if (!exchange(clash, true))
-            error(e->loc, "'{}' is set here and used or set again in the same expression, in no defined order: split it into statements",
-                  String(interner().name(v->name)));
+            strict_error(e->loc, SafeC::OrderOfEvaluation,
+                         "'{}' is set here and used or set again in the same expression, in no defined order: split it into statements",
+                         String(interner().name(v->name)));
     }
     static void join(Effects& a, const Effects& b) {
         a.sets.insert(a.sets.end(), b.sets.begin(), b.sets.end());
@@ -2487,15 +2571,18 @@ void Parser::strict_ban_function(Func* f, Stmt* body) {
     if (ends && pos_)
         EachExpr{[](const Expr*) {}, {}, [&](const Stmt* s) {
             if (s->kind == StmtKind::Return && s->loc.line)
-                error(s->loc, "'{}' says it never returns and this does: call a function that never returns, such as 'abort', instead",
-                      String(name_of(f)));
+                strict_error(s->loc, SafeC::MissingReturn,
+                             "'{}' says it never returns and this does: call a function that never returns, such as 'abort', instead",
+                             String(name_of(f)));
         }}.stmt(body);
     if (ends && falls_through(body) && pos_)
-        error(toks_[pos_ - 1].loc(), "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
-                                     "function that never returns, such as 'abort', on every path", String(name_of(f)));
+        strict_error(toks_[pos_ - 1].loc(), SafeC::MissingReturn,
+                     "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
+                     "function that never returns, such as 'abort', on every path", String(name_of(f)));
     else if (r->kind != TypeKind::Void && name_of(f) != "main" && falls_through(body) && pos_)
-        error(toks_[pos_ - 1].loc(), "'{}' can reach its end without returning a value, and its caller would read whatever was there: return a "
-                                     "value on every path", String(name_of(f)));
+        strict_error(toks_[pos_ - 1].loc(), SafeC::MissingReturn,
+                     "'{}' can reach its end without returning a value, and its caller would read whatever was there: return a "
+                     "value on every path", String(name_of(f)));
 }
 
 }

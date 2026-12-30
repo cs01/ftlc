@@ -2279,7 +2279,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool strict_single(const Expr* e) const;
     const Func* strict_named(const Expr* e) const; // the function whose address e is
     void strict_fn_convert(const StrictType* to, const Expr* e);
-    void strict_refuse(SrcLoc loc, const char* text) const; // unless inside __unsafe
+    void strict_refuse(SrcLoc loc, SafeC code, const char* text) const; // unless inside __unsafe
     void strict_keeps_void(const Expr* v);
     bool strict_nocopy(const Type* t);
     void strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);

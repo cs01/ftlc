@@ -297,21 +297,21 @@ struct Parser::StrictBounds {
     bool fresh(SrcLoc loc) { return settled && told.insert(u64{loc.line} << 32 | loc.col).second; }
     // A rule about how pointers are declared and converted holds on every line, reached or not, and in '__unsafe' code
     // too: those words change what a pointer is, not what is allowed.
-    void flat(SrcLoc loc, const char* msg) {
-        if (fresh(loc)) error(loc, msg);
+    void flat(SrcLoc loc, SafeC code, const char* msg) {
+        if (fresh(loc)) strict_error(loc, code, msg);
     }
     // What '__unsafe' is there to allow.
     template <class T, class... Ts>
-    void made_up(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (!quiet && fresh(loc)) error(loc, fmt, a, as...);
+    void made_up(SrcLoc loc, SafeC code, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
+        if (!quiet && fresh(loc)) strict_error(loc, code, fmt, a, as...);
     }
     template <class T, class... Ts>
-    void flat(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (fresh(loc)) error(loc, fmt, a, as...);
+    void flat(SrcLoc loc, SafeC code, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
+        if (fresh(loc)) strict_error(loc, code, fmt, a, as...);
     }
     template <class T, class... Ts>
-    void unproven(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (st.live && !quiet && fresh(loc)) error(loc, fmt, a, as...);
+    void unproven(SrcLoc loc, SafeC code, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
+        if (st.live && !quiet && fresh(loc)) strict_error(loc, code, fmt, a, as...);
     }
 
     static String of_name(u32 sym) { return String(interner().name(sym)); }
@@ -1301,7 +1301,8 @@ struct Parser::StrictBounds {
         for (const bool first : {true, false})
             for (const Var* v : (first ? x : y).writes)
                 if (!v->is_temp && contains((first ? y : x).reads, v))
-                    return unproven(loc, "'{}' is changed by one operand and read by the other, in no fixed order; change it in a statement of its own", of_name(v->name));
+                    return unproven(loc, SafeC::OrderOfEvaluation,
+                                    "'{}' is changed by one operand and read by the other, in no fixed order; change it in a statement of its own", of_name(v->name));
     }
 
     // ---- Pointers
@@ -1378,24 +1379,26 @@ struct Parser::StrictBounds {
     void access(const Expr* e, const Ptr& v) {
         const Type* t = e->ty;
         if (v.no_length) {
-            flat(e->loc, "'{}' has no length, so no access to its elements can be proven; declare one with '__counted_by(n)'", text(e));
+            flat(e->loc, SafeC::LengthUnknown,
+                 "'{}' has no length, so no access to its elements can be proven; declare one with '__counted_by(n)'", text(e));
             return;
         }
         if (v.kind == Ptr::Unsafe) {
             const int before = diag_errors();
-            unproven(e->loc, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
+            unproven(e->loc, SafeC::UncheckedPointer, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
                                 "do it in '__unsafe' code, or give the pointer a length", text(e));
             return p.strict_told_early(before);
         }
         if (v.kind != Ptr::Wide || !proven || t->kind == TypeKind::Func) return;
-        if (!v.known) return unproven(e->loc, "cannot prove that '{}' is in bounds: the length of what it points into is not known here", text(e));
+        if (!v.known) return unproven(e->loc, SafeC::NotProven,
+                                      "cannot prove that '{}' is in bounds: the length of what it points into is not known here", text(e));
         const bool low = proves(times(v.off, -1)), high = below(plus(v.off, i64(t->size)), v.cnt);
         if (!low && !high)
-            unproven(e->loc, "cannot prove that '{}' is in bounds; test the index against 0 and the length first", text(e));
+            unproven(e->loc, SafeC::NotProven, "cannot prove that '{}' is in bounds; test the index against 0 and the length first", text(e));
         else if (!low)
-            unproven(e->loc, "cannot prove that '{}' is not before the start; test that the index is not negative first", text(e));
+            unproven(e->loc, SafeC::NotProven, "cannot prove that '{}' is not before the start; test that the index is not negative first", text(e));
         else if (!high)
-            unproven(e->loc, "cannot prove that '{}' is before the end; test the index against the length first", text(e));
+            unproven(e->loc, SafeC::NotProven, "cannot prove that '{}' is before the end; test the index against the length first", text(e));
     }
 
     Lv lvalue(const Expr* e) {
@@ -1532,31 +1535,34 @@ struct Parser::StrictBounds {
         switch (v.p.kind) {
             case Ptr::Single: {
                 // Not a 'va_list', which 'va_arg' moves.
-                if (!p.strict_.va_moves.contains(ptr) || !quiet) flat(loc, "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
+                if (!p.strict_.va_moves.contains(ptr) || !quiet) flat(loc, SafeC::LengthUnknown,
+                                                                      "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
                      index ? "indexed past 0" : "moved");
                 v.p = {};
                 return;
             }
             case Ptr::Terminated:
                 if (index)
-                    flat(loc, "'{}' is a string, whose length is not known, so it can only be read one step at a time; "
+                    flat(loc, SafeC::LengthUnknown, "'{}' is a string, whose length is not known, so it can only be read one step at a time; "
                               "take its bounds with '__null_terminated_to_indexable'", text(ptr));
                 else if (!is_const(d, u))
-                    flat(loc, "'{}' is a string, so it can only move forward by one; take its bounds with "
+                    flat(loc, SafeC::Terminator, "'{}' is a string, so it can only move forward by one; take its bounds with "
                               "'__null_terminated_to_indexable'", text(ptr));
                 else if (const Expr* s = bare(ptr); proven && !(s->kind == ExprKind::Var && contains(st.nonzero, made(Known::Len, root(s->var), 0))))
-                    unproven(loc, "cannot prove that this does not step past the terminator of '{}'; test '*{}' first", text(ptr), text(ptr));
+                    unproven(loc, SafeC::NotProven,
+                             "cannot prove that this does not step past the terminator of '{}'; test '*{}' first", text(ptr), text(ptr));
                 v.p.base = 0;
                 return;
             case Ptr::Wide:
                 if (constant(d) && d.c < 0 && says(v.p, Ann::Indexable))
-                    flat(loc, "'{}' is '__indexable', which keeps no lower bound, so it can't move back; declare it '__bidi_indexable'", text(ptr));
+                    flat(loc, SafeC::OutOfBounds,
+                         "'{}' is '__indexable', which keeps no lower bound, so it can't move back; declare it '__bidi_indexable'", text(ptr));
                 if (const Expr* x = bare(ptr); x->kind == ExprKind::Var && one_element.contains(x->var))
-                    flat(loc, "'{}' was given a pointer to one element, so it can't be moved or indexed past 0; "
+                    flat(loc, SafeC::OutOfBounds, "'{}' was given a pointer to one element, so it can't be moved or indexed past 0; "
                               "declare the length where that pointer comes from", text(ptr));
                 if (index && constant(d) && st.live && ptr->kind == ExprKind::AddrOf && ptr->a->ty->kind == TypeKind::Array && ptr->a->ty->count > 0
                     && (d.c < 0 || d.c / u >= ptr->a->ty->count))
-                    made_up(loc, "'{}' has {} elements, so there is none at {}", text(ptr), ptr->a->ty->count, floor_div(d.c, u));
+                    made_up(loc, SafeC::OutOfBounds, "'{}' has {} elements, so there is none at {}", text(ptr), ptr->a->ty->count, floor_div(d.c, u));
                 v.p.off = d.n && d.t[0].k < 0 ? sub(v.p.off, times(d, -1)) : add(v.p.off, d), v.p.known = v.p.known && v.p.off.ok;
                 return;
             default: return;
@@ -1566,7 +1572,8 @@ struct Parser::StrictBounds {
     Val eval(const Expr* e) {
         Val v = value_of(e);
         if (e && !p.strict_.lowered_calls.empty() && p.strict_.lowered_calls.contains(e) && !assuming) wrote({});
-        if (e && !p.strict_.star_texts.empty() && p.strict_.star_texts.contains(e) && v.p.kind == Ptr::Wide && !v.p.literal) flat(e->loc, "{}", String(strict_star_text));
+        if (e && !p.strict_.star_texts.empty() && p.strict_.star_texts.contains(e) && v.p.kind == Ptr::Wide && !v.p.literal) flat(e->loc, SafeC::Terminator,
+                                                                                                                                  "{}", String(strict_star_text));
         return v;
     }
     Val value_of(const Expr* e) {
@@ -1674,7 +1681,8 @@ struct Parser::StrictBounds {
         v.p.fn = fn;
         if (const StrictDecl* d = fn ? p.strict_ann(fn) : nullptr) v.p.type = &d->type;
         if (fn && p.strict_flag(fn, Ann::Pre))
-            made_up(e->loc, "'{}' has a '_Pre', which a call through a pointer would not prove; call it by name", of_name(fn->name));
+            made_up(e->loc, SafeC::NotProven,
+                    "'{}' has a '_Pre', which a call through a pointer would not prove; call it by name", of_name(fn->name));
     }
 
     Lin arithmetic(const Expr* e, const Lin& a, const Lin& b) {
@@ -1905,7 +1913,8 @@ struct Parser::StrictBounds {
             case Ann::ToIndexable:
             case Ann::UnsafeToIndexable:
                 if (n.kind == Ann::UnsafeToIndexable && !reads_only)
-                    made_up(e->loc, "this makes up {}, which nothing checks; do it in '__unsafe' code", "a writable view of a string's terminator");
+                    made_up(e->loc, SafeC::TurnsOffChecks,
+                            "this makes up {}, which nothing checks; do it in '__unsafe' code", "a writable view of a string's terminator");
                 r.kind = Ptr::Wide, r.off = lin(0);
                 if (v.p.kind == Ptr::Terminated && v.p.base && is_const(v.p.off, 0)) {
                     r.known = true, r.cnt = lin_var(ranged(id(Known::Len, v.p.base)));
@@ -1917,15 +1926,15 @@ struct Parser::StrictBounds {
                 break;
             case Ann::UnsafeFromIndexable:
             case Ann::ForgeTerminated:
-                made_up(e->loc, "nothing checks that this {}; do it in '__unsafe' code", "pointer has a terminator");
+                made_up(e->loc, SafeC::TurnsOffChecks, "nothing checks that this {}; do it in '__unsafe' code", "pointer has a terminator");
                 r.kind = Ptr::Terminated, r.off = lin(0);
                 break;
             case Ann::ForgeSingle:
-                made_up(e->loc, "nothing checks that this {}; do it in '__unsafe' code", "points to an object");
+                made_up(e->loc, SafeC::TurnsOffChecks, "nothing checks that this {}; do it in '__unsafe' code", "points to an object");
                 r = one_object(t);
                 break;
             case Ann::ForgeBidi: {
-                made_up(e->loc, "nothing checks {}; do it in '__unsafe' code", "the length this makes up");
+                made_up(e->loc, SafeC::TurnsOffChecks, "nothing checks {}; do it in '__unsafe' code", "the length this makes up");
                 r.kind = Ptr::Wide, r.off = lin(0);
                 if (!n.exprs.empty()) r.cnt = length(n.exprs[0], {}), r.known = r.cnt.ok;
                 break;
@@ -2193,7 +2202,8 @@ struct Parser::StrictBounds {
         const bool no_b = b.p.kind == Ptr::Null, no_c = c.p.kind == Ptr::Null;
         if (string(b.p) != string(c.p) && !no_b && !no_c) {
             if (b.p.literal || c.p.literal) return v.p = string(b.p) ? b.p : c.p, v;
-            flat(e->loc, "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'");
+            flat(e->loc, SafeC::Terminator,
+                 "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'");
         }
         // One arm is the value, and its bounds are known if the other never runs.
         if (no_b || no_c || !b_runs || !c_runs) {
@@ -2291,8 +2301,9 @@ struct Parser::StrictBounds {
                 const Said x = said(want && i < want->params.size() ? &want->params[i] : nullptr, k, a);
                 const Said y = said(have && i < have->params.size() ? &have->params[i] : nullptr, k, b);
                 if (x.kind == y.kind) continue;
-                flat(loc, "parameter {} of this function has other bounds than the pointer's type says, and a caller goes by the type; "
-                          "annotate both the same way", i + 1);
+                flat(loc, SafeC::FunctionType,
+                     "parameter {} of this function has other bounds than the pointer's type says, and a caller goes by the type; "
+                     "annotate both the same way", i + 1);
                 return;
             }
         }
@@ -2325,50 +2336,55 @@ struct Parser::StrictBounds {
     void give(Val& v, const Said& s, const Type* t, const Expr* src, SrcLoc loc, Use use, const Site& site) {
         Ptr& x = v.p;
         if (use != Argument && nested_mismatch(src, said(s.type, s.level + 1, t->base), t))
-            return flat(loc, "'{}' keeps bounds next to its pointer, and this would point to a pointer without them; declare it '__single'",
+            return flat(loc, SafeC::LengthUnknown,
+                        "'{}' keeps bounds next to its pointer, and this would point to a pointer without them; declare it '__single'",
                         text(src->a));
         if (x.kind == Ptr::Null || x.kind == Ptr::None || s.kind == Ptr::None) return;
         if (t->base->is_ptr() && t->base->base->size == 1 && (x.obj || x.type) && !site.library) {
             // A store through this pointer would put a string where none is expected, or lose that there is one.
             const Said have = x.obj ? said_place(x.obj) : said(x.type, x.level + 1, t->base), want = said(s.type, s.level + 1, t->base);
             if (have.kind != Ptr::None && want.kind != Ptr::None && (have.kind == Ptr::Terminated) != (want.kind == Ptr::Terminated))
-                return flat(loc, "only one of '{}' and what it is given to says that the pointer inside is '__null_terminated'; "
+                return flat(loc, SafeC::Terminator, "only one of '{}' and what it is given to says that the pointer inside is '__null_terminated'; "
                                  "declare both the same", text(src));
         }
         if (s.kind == Ptr::Wide && !s.count && (x.kind == Ptr::Single || x.unchecked) && !x.counted && points_to_nothing(src))
-            return flat(loc, "'{}' does not say what it points to, so it has no bounds to give this pointer; declare this one '__single'", text(src));
+            return flat(loc, SafeC::LengthUnknown,
+                        "'{}' does not say what it points to, so it has no bounds to give this pointer; declare this one '__single'", text(src));
         if (x.unchecked) return;
         const bool text_type = t->base->size == 1;
         switch (s.kind) {
             case Ptr::Single:
                 if (x.kind == Ptr::Unsafe && use != Cast)
-                    return flat(loc, "'{}' has no bounds ('__unsafe_indexable'), and this needs a pointer to a whole object; "
+                    return flat(loc, SafeC::LengthUnknown, "'{}' has no bounds ('__unsafe_indexable'), and this needs a pointer to a whole object; "
                                      "convert it in '__unsafe' code", text(src));
                 if (x.kind == Ptr::Terminated && text_type && use != Cast)
-                    return flat(loc, "'{}' is a string, and this pointer would lose that; declare the destination '__null_terminated'", text(src));
+                    return flat(loc, SafeC::Terminator,
+                                "'{}' is a string, and this pointer would lose that; declare the destination '__null_terminated'", text(src));
                 if (x.kind != Ptr::Wide || !proven) return;
                 if (!x.known)
-                    return unproven(loc, "cannot prove that '{}' points to a whole element, as a pointer without a length must: "
+                    return unproven(loc, SafeC::NotProven, "cannot prove that '{}' points to a whole element, as a pointer without a length must: "
                                          "its length is not known here", text(src));
                 if (!proves(times(x.off, -1)) || !below(plus(x.off, sized(t) ? i64(t->base->size) : 0), x.cnt))
-                    unproven(loc, "cannot prove that '{}' points to a whole element, as a pointer without a length must; "
+                    unproven(loc, SafeC::NotProven, "cannot prove that '{}' points to a whole element, as a pointer without a length must; "
                                   "test the index against the length first", text(src));
                 return;
             case Ptr::Terminated: return to_string(x, src, loc, use, site);
             case Ptr::Wide:
                 if (x.kind == Ptr::Unsafe)
-                    return flat(loc, "'{}' has no bounds ('__unsafe_indexable') to give this pointer", text(src));
+                    return flat(loc, SafeC::LengthUnknown, "'{}' has no bounds ('__unsafe_indexable') to give this pointer", text(src));
                 if (x.kind == Ptr::Terminated && use != Cast)
-                    return flat(loc, "'{}' is a string, and finding its length means reading to the terminator; "
+                    return flat(loc, SafeC::Terminator, "'{}' is a string, and finding its length means reading to the terminator; "
                                      "say so with '__null_terminated_to_indexable'", text(src));
                 if (s.count && volatile_in(s.count))
-                    return flat(loc, "the count of this pointer is 'volatile', so it can change between the bounds check and the use; remove 'volatile'");
+                    return flat(loc, SafeC::CountChanged,
+                                "the count of this pointer is 'volatile', so it can change between the bounds check and the use; remove 'volatile'");
                 if (s.count) holds(x, site.bytes, src, loc, site);
                 return;
             case Ptr::Unsafe:
                 if (use != Argument || site.callee.empty()) return;
                 if (x.kind == Ptr::Wide && !x.literal)
-                    flat(loc, "'{}' has bounds, and '{}' would use it without them; use a function that takes the length", text(src), site.callee);
+                    flat(loc, SafeC::LengthUnknown,
+                         "'{}' has bounds, and '{}' would use it without them; use a function that takes the length", text(src), site.callee);
                 return;
             default: return;
         }
@@ -2380,23 +2396,26 @@ struct Parser::StrictBounds {
         const Expr* named = bare(src);
         const bool in_sight = (named->kind == ExprKind::AddrOf && named->a->kind == ExprKind::Var && named->a->ty->kind == TypeKind::Array) || (x.kind == Ptr::Single && !x.counted);
         if (in_sight && x.known && constant(x.cnt) && constant(end) && bytes.written && end.c > x.cnt.c)
-            return flat(loc, "'{}' has {} bytes here, and its count says {}", text(src), x.cnt.c - x.off.c, bytes.c);
+            return flat(loc, SafeC::OutOfBounds, "'{}' has {} bytes here, and its count says {}", text(src), x.cnt.c - x.off.c, bytes.c);
         if (!proven) return;
         // What is left after the start is a value of its own: 8 - s is not one the prover works with.
         if (x.known && proves(times(x.off, -1)) && below(x.off, x.cnt) && proves(times(bytes, -1)))
             if (const Lin left = constant(x.cnt) && p.strict_.const_offsets.contains(src) ? unknown() : sub(x.cnt, x.off); left.ok && below(bytes, left)) return;
         if (site.callee.empty())
-            unproven(loc, "cannot prove that '{}' holds as many elements as its count says; assign a count it is known to hold", text(src));
+            unproven(loc, SafeC::NotProven,
+                     "cannot prove that '{}' holds as many elements as its count says; assign a count it is known to hold", text(src));
         else
-            unproven(loc, "cannot prove that '{}' holds as much as the size or count passed to '{}' with it; compare them before the call",
+            unproven(loc, SafeC::NotProven,
+                     "cannot prove that '{}' holds as much as the size or count passed to '{}' with it; compare them before the call",
                      text(src), site.callee);
     }
     void to_string(const Ptr& x, const Expr* src, SrcLoc loc, Use use, const Site& site) {
         if (x.kind == Ptr::Terminated) return;
         if (x.literal && (is_const(x.off, 0) || use != Argument)) return;
         if (use != Argument || x.kind != Ptr::Wide)
-            return made_up(loc, "nothing shows that '{}' ends with a terminator; pass it to a function that takes a string, or declare it "
-                                "'__null_terminated' where it comes from", text(src));
+            return made_up(loc, SafeC::Terminator,
+                           "nothing shows that '{}' ends with a terminator; pass it to a function that takes a string, or declare it "
+                           "'__null_terminated' where it comes from", text(src));
         if (!proven) return;
         const bool inside = x.known && proves(times(x.off, -1));
         for (const Zero& z : Vec<Zero>(st.zeros))
@@ -2404,7 +2423,7 @@ struct Parser::StrictBounds {
                 && (z.pos ? below(x.off, lin_var(z.pos)) : is_const(x.off, 0) && proves(times(lin_var(z.cond), -1))))
                 return;
         if (x.literal && inside && below(plus(x.off, 1), x.cnt)) return;
-        unproven(loc, "cannot prove that a terminator lies within '{}'{}", text(src),
+        unproven(loc, SafeC::NotProven, "cannot prove that a terminator lies within '{}'{}", text(src),
                  site.callee.empty() ? String() : " before '" + site.callee + "' reads it as a string");
     }
 
@@ -2578,7 +2597,8 @@ struct Parser::StrictBounds {
         if (!t->is_integer()) return store_through(l, t, 0);
         if (const u32 up = l.at ? places[l.at].up : 0; up && is_wide(places[up].ty)) kill(whole(up));
         if (proven && l.type && l.level > 0 && is_text_store(l, lv))
-            unproven(e->loc, "'{}' is part of a string, and this may overwrite its terminator; write through a pointer with a length", text(lv));
+            unproven(e->loc, SafeC::NotProven,
+                     "'{}' is part of a string, and this may overwrite its terminator; write through a pointer with a length", text(lv));
         if (!followed(l.at) || places[l.at].kind == Cell::Deref) return store_through(l, t, 0);
         const bool plain = places[l.at].kind == Cell::Root && !escapes.contains(places[l.at].var);
         if (!plain) v.n = held(v.n, e, 4), store_through(l, t, l.at);
@@ -2614,7 +2634,8 @@ struct Parser::StrictBounds {
         }
         if (!t->is_integer()) return store_through(l, t, 0), end(e), out;
         if (e->a->kind == ExprKind::Deref && is_text_store(l, e->a))
-            made_up(e->loc, "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
+            made_up(e->loc, SafeC::Terminator,
+                    "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
         const Lin next = plus(v.n, e->ival);
         const bool exact = fits(next, t);
         v.n = exact ? next : unknown();
@@ -2652,11 +2673,12 @@ struct Parser::StrictBounds {
         if (s.count && lv->kind == ExprKind::Member) {
             const Expr* n = bare(s.count);
             if (n->kind != ExprKind::Int && !(n->kind == ExprKind::Var && p.strict_field_of(n->var).first))
-                flat(e->loc, "'_Take' of '{}' would lose its bounds: its length is not one field or a constant; "
+                flat(e->loc, SafeC::CountChanged, "'_Take' of '{}' would lose its bounds: its length is not one field or a constant; "
                              "read the length into a local first", text(lv));
         }
         if (const StrictNote* n = p.strict_forge(e); n && n->by_address && s.count)
-            flat(e->loc, "'_Take' of '{}' would lose its bounds: its length is read through the field's name; take the field itself", text(lv));
+            flat(e->loc, SafeC::CountChanged,
+                 "'_Take' of '{}' would lose its bounds: its length is read through the field's name; take the field itself", text(lv));
         hold(v, e);
         store_through(l, lv->ty, l.at);
         if (l.at) {
@@ -2729,10 +2751,11 @@ struct Parser::StrictBounds {
                         if (q->kind == Ann::CountedBy || q->kind == Ann::SizedBy) n = q;
                 const SrcLoc loc = x && x->loc.line ? x->loc : list->loc;
                 if (!n && have)
-                    flat(loc, "'{}' is given elements but has no length, so none could be read; declare one with '__counted_by(n)'", of_name(fd.name));
+                    flat(loc, SafeC::LengthUnknown,
+                         "'{}' is given elements but has no length, so none could be read; declare one with '__counted_by(n)'", of_name(fd.name));
                 if (n && !n->exprs.empty())
                     if (const Lin c = length(n->exprs[0], in); constant(c) && c.c != have * (n->kind == Ann::SizedBy ? fd.ty->base->size : 1))
-                        flat(loc, "'{}' is given {} elements here, and its count says {}", of_name(fd.name), have, c.c);
+                        flat(loc, SafeC::OutOfBounds, "'{}' is given {} elements here, and its count says {}", of_name(fd.name), have, c.c);
             }
         for (usize i = 0; i < sd->fields.size(); ++i) {
             const Field& fd = sd->fields[i];
@@ -2746,7 +2769,8 @@ struct Parser::StrictBounds {
             for (const Var* v : named)
                 for (usize j = 0; j < sd->fields.size() && j < xs.size(); ++j)
                     if (sd->fields[j].name == p.strict_field_of(v).second && !left_out(xs[j]) && impure(xs[j]))
-                        flat(xs[j]->loc.line ? xs[j]->loc : list->loc, "the count '{}' is worked out by a call or a write here; put it in a local first", of_name(sd->fields[j].name));
+                        flat(xs[j]->loc.line ? xs[j]->loc : list->loc, SafeC::CountChanged,
+                             "the count '{}' is worked out by a call or a write here; put it in a local first", of_name(sd->fields[j].name));
             Site site;
             if (s.count) site.bytes = times(length(s.count, in), s.unit);
             give(vals[i], s, fd.ty, x, x->loc.line ? x->loc : list->loc, Initial, site);
@@ -2931,7 +2955,7 @@ struct Parser::StrictBounds {
                             for (const Expr* x : c->exprs)
                                 if (bare(x)->kind == ExprKind::Deref) return;
         }
-        deferred.push_back({e->loc, "'" + text(e->a) + "' and its count or pointer are only right together, so neither can be "
+        deferred.push_back({e->loc, SafeC::CountChanged, "'" + text(e->a) + "' and its count or pointer are only right together, so neither can be "
                                                        "changed through an address; use a local and assign both"});
     }
     void find_runs(const Stmt* s) {
@@ -2961,6 +2985,7 @@ struct Parser::StrictBounds {
     }
     struct Later {
         SrcLoc loc;
+        SafeC code;
         String msg;
     };
     Vec<Later> deferred;
@@ -2986,8 +3011,9 @@ struct Parser::StrictBounds {
                 if (names[j].sd ? !contains(g.syms, names[j].sym) : names[j].var == names[i].var || !contains(g.vars, names[j].var)) continue;
                 for (u32 k = i + 1; k < j; ++k)
                     if (!part(k) && separating.insert(parts[k]).second)
-                        deferred.push_back({parts[k]->loc, "this stands between a pointer and its count, which are set together: move it before or "
-                                                           "after them, or use '_Set'"});
+                        deferred.push_back({parts[k]->loc, SafeC::CountChanged,
+                                            "this stands between a pointer and its count, which are set together: move it before or "
+                                            "after them, or use '_Set'"});
             }
         }
     }
@@ -3019,14 +3045,16 @@ struct Parser::StrictBounds {
                 const bool once = std::ranges::count_if(names, [&](const Named& x) { return same_object(x, names[i]) && x.sym == names[i].sym; }) == 1;
                 if (owner && !fresh_base && !proven && once && keeps_bounds(owner) && parts[i]->kind == ExprKind::Assign && !reads_member(parts[i]->b, names[i].sym)) continue;
                 if (owner && !fresh_base)
-                    deferred.push_back({parts[i]->loc, what + " is the length of the array at the end of its struct, so it can only be set right "
-                                                              "after the pointer to the struct is"});
+                    deferred.push_back({parts[i]->loc, SafeC::CountChanged,
+                                        what + " is the length of the array at the end of its struct, so it can only be set right "
+                                        "after the pointer to the struct is"});
                 else if (owner && proven && !hidden)
-                    deferred.push_back({parts[i]->loc, "cannot prove that the array at the end of the struct has as many elements as " + what + " says"});
+                    deferred.push_back({parts[i]->loc, SafeC::NotProven,
+                                        "cannot prove that the array at the end of the struct has as many elements as " + what + " says"});
             }
             if (g.size() < 2) continue;
             if (names[i].base && impure(names[i].base)) {
-                deferred.push_back({parts[i]->loc, "a pointer and its count are set together, through a plain variable; "
+                deferred.push_back({parts[i]->loc, SafeC::CountChanged, "a pointer and its count are set together, through a plain variable; "
                                                    "read the struct's address into a local first"});
                 continue;
             }
@@ -3049,9 +3077,10 @@ struct Parser::StrictBounds {
             for (const Var* v : g.vars)
                 if (!contains(vars, v)) missing = of_name(v->name);
             if (!missing.empty())
-                deferred.push_back({parts[i]->loc, "a pointer and its count are set together: assign '" + missing + "' next to " + what});
+                deferred.push_back({parts[i]->loc, SafeC::CountChanged,
+                                    "a pointer and its count are set together: assign '" + missing + "' next to " + what});
             else if (twice)
-                deferred.push_back({parts[i]->loc, what + " is assigned twice where a pointer and its count are set together"});
+                deferred.push_back({parts[i]->loc, SafeC::CountChanged, what + " is assigned twice where a pointer and its count are set together"});
             else
                 run_of[parts[i]] = {r, last};
         }
@@ -3191,17 +3220,19 @@ struct Parser::StrictBounds {
                     }
             if (s.kind == Ptr::Unsafe && (c.name == "free" || (vals[where[i]].p.kind == Ptr::Terminated && Libc::has(c.name, Libc::TakesStrings)))) continue;
             if (s.kind == Ptr::Unsafe && vals[where[i]].p.kind == Ptr::Terminated && !vals[where[i]].p.literal) {
-                flat(loc, "'{}' is a string, and '{}' would read it with no limit; use a function that takes a string", text(a), callee);
+                flat(loc, SafeC::Terminator,
+                     "'{}' is a string, and '{}' would read it with no limit; use a function that takes a string", text(a), callee);
                 continue;
             }
             if (c.system && c.name == "free") continue;
             if (nested_mismatch(bare(a), said(pt, 1, t->base), t)) {
-                flat(loc, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
+                flat(loc, SafeC::LengthUnknown, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
                           "declare it with the annotation the parameter has", text(bare(a)->a), callee);
                 continue;
             }
             if (c.system && Libc::has(c.name, Libc::WantsEnd) && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) {
-                flat(loc, "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", callee, text(a));
+                flat(loc, SafeC::UncheckedCall,
+                     "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", callee, text(a));
                 continue;
             }
             if (c.system && Libc::has(c.name, Libc::StopsAtEnd) && !other_end(vals[where[i]].p)
@@ -3211,7 +3242,7 @@ struct Parser::StrictBounds {
         }
         if (Libc::has(c.name, Libc::TakesCharacter) && !numbers.empty() && proven
             && !(proves(plus(lin(-1), numbers[0], -1)) && proves(plus(numbers[0], -255))))
-            unproven(args[where[0]]->loc.line ? args[where[0]]->loc : e->loc,
+            unproven(args[where[0]]->loc.line ? args[where[0]]->loc : e->loc, SafeC::NotProven,
                      "cannot prove that the argument of '{}' is EOF or the value of an unsigned char (-1 to 255); "
                      "pass '(unsigned char)' of it", callee);
         if (!c.pointer) precondition(e, fn, in);
@@ -3226,7 +3257,8 @@ struct Parser::StrictBounds {
             for (const Expr* a : args)
                 if (const Expr* s = bare(a); s->kind == ExprKind::AddrOf && s->a->kind == ExprKind::Str) {
                     if (reads_without_end(p.lx_.strings[usize(s->a->ival)]))
-                        flat(e->loc, "{} with no width can write past the end of the buffer; write the width, as in {} for 16 bytes", "'%s' or '%['", "'%15s'");
+                        flat(e->loc, SafeC::FormatString,
+                             "{} with no width can write past the end of the buffer; write the width, as in {} for 16 bytes", "'%s' or '%['", "'%15s'");
                     break;
                 }
 
@@ -3431,7 +3463,7 @@ struct Parser::StrictBounds {
         if (!c.pointer && !only_for_call(c.fn, u32(i), seen)) {
             const Var* param = where[i] < c.fn->params.size() ? c.fn->params[where[i]] : c.type && i < c.type->vars.size() ? c.type->vars[i] : nullptr;
             const String name = param && param->name ? of_name(param->name) : "parameter " + std::to_string(i + 1);
-            made_up(loc, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
+            made_up(loc, SafeC::Terminator, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
                       "annotate '{}' '_Noescape', or pass a string", name, text(src), name);
         }
         const Var* buf = starts_from(src);
@@ -3444,7 +3476,8 @@ struct Parser::StrictBounds {
             && (ret->levels[0].has(Ann::Owned) || ret->levels[0].has(Ann::Static) || ret->levels[0].has(Ann::Unchecked));
         if (c.system) {
             if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
-                made_up(loc, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
+                made_up(loc, SafeC::Terminator,
+                        "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
                      c.name, text(src));
         } else if (!lasting && (e->ty->is_struct() || (e->ty->is_ptr() && said(ret, 0, e->ty).kind == Ptr::Terminated))) {
             bool first = true;
@@ -3456,7 +3489,8 @@ struct Parser::StrictBounds {
                 first &= !(t->is_struct() || (t->is_ptr() && !apart));
             }
             if (first)
-                made_up(loc, "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
+                made_up(loc, SafeC::Terminator,
+                        "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
         }
         for (usize k = 0; k < where.size(); ++k) {
             if (k == i) continue;
@@ -3465,14 +3499,16 @@ struct Parser::StrictBounds {
             Effects fx;
             effects(o, fx);
             const bool sets = fx.mem_write || !fx.field_writes.empty() || any_of(fx.writes, [](const Var* v) { return !v->is_temp; });
-            if (sets || (!ours && calls_ours(*this, o))) made_up(at, "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
+            if (sets || (!ours && calls_ours(*this, o))) made_up(at, SafeC::Terminator,
+                                                                 "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
             const Type* ot = o->ty;
             const Type* rt = ot->is_ptr() ? ot->base : ot;
             if (!opaque_struct(rt) && holds_writable(rt)) {
                 const StrictLevel* rec = rt->sd ? p.strict_ann(rt->sd) : nullptr;
                 const Var* root = starts_from(o, true);
                 if ((rec && rec->has(Ann::View)) || (root && root == starts_from(src, true))) {
-                    made_up(at, "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer",
+                    made_up(at, SafeC::Terminator,
+                            "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer",
                          text(o), text(src));
                     continue;
                 }
@@ -3484,10 +3520,12 @@ struct Parser::StrictBounds {
             const bool arrays = other && buf && other->ty->kind == TypeKind::Array && buf->ty->kind == TypeKind::Array;
             const bool apart = other && buf && other != buf
                 && (arrays || (local && is_param(other)) || (other->ty->kind == TypeKind::Array && !other->global && is_param(buf)) || owner(buf) || owner(other));
-            if (bytes && !apart) made_up(at, "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
+            if (bytes && !apart) made_up(at, SafeC::Terminator,
+                                         "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
         }
         if (!c.system && !ours)
-            made_up(loc, "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.pointer ? String("this function") : String(c.name), text(src));
+            made_up(loc, SafeC::Terminator,
+                    "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.pointer ? String("this function") : String(c.name), text(src));
     }
     bool opaque_struct(const Type* t) const { return !t->sd || !t->sd->def_pos || p.strict_declared_outside(p.toks_[t->sd->def_pos].line); }
     // '&local' where the callee stores a pointer: a local pointer keeps its bounds beside it.
@@ -3587,7 +3625,8 @@ struct Parser::StrictBounds {
             atoms(n->exprs[0], in, [&](const Lin& l, const Expr* what) {
                 if (failed || proves(l)) return;
                 failed = true;
-                unproven(e->loc, "cannot prove '{}', which '{}' requires of every caller; test it before the call", text(what), of_name(fn->name));
+                unproven(e->loc, SafeC::NotProven,
+                         "cannot prove '{}', which '{}' requires of every caller; test it before the call", text(what), of_name(fn->name));
             });
         }
     }
@@ -3791,7 +3830,8 @@ struct Parser::StrictBounds {
             for (const Expr* e : n->exprs) vars_in(e, in);
         for (const Var* w : in)
             if (!w->global && !p.strict_field_of(w).first && (scopes.empty() || !contains(scopes.back(), w)))
-                flat(d->loc, "the length of '{}' is '{}', which is not declared in the same block; copy it into a local next to '{}'",
+                flat(d->loc, SafeC::LengthUnknown,
+                     "the length of '{}' is '{}', which is not declared in the same block; copy it into a local next to '{}'",
                      of_name(v->name), of_name(w->name), of_name(v->name));
         if (!scopes.empty()) scopes.back().push_back(v);
     }
@@ -3806,7 +3846,7 @@ struct Parser::StrictBounds {
         if (!says && x.p.kind == Ptr::Terminated && v->ty->base->size == 1) var_kinds[v] = Ptr::Terminated;
         if (!says && x.p.unchecked && !points_to_nothing(e->b)) var_kinds[v] = Ptr::Unsafe;
         if (!says && x.p.ended)
-            flat(e->b->loc.line ? e->b->loc : e->loc, "'{}' is a string, and finding its length means reading to the terminator; "
+            flat(e->b->loc.line ? e->b->loc : e->loc, SafeC::Terminator, "'{}' is a string, and finding its length means reading to the terminator; "
                  "say so with '__null_terminated_to_indexable'", text(e->b));
         if (!says && x.p.kind == Ptr::Single && !assigned.contains(v) && sized(v->ty) && !x.p.counted) one_element.insert(v);
         const Said s = said_place(at);
@@ -3900,15 +3940,17 @@ struct Parser::StrictBounds {
             const SrcLoc loc = v->loc.line ? v->loc : f->loc;
             for (const Type* t = v->ty; t->is_ptr() || t->kind == TypeKind::Array; t = t->base)
                 if (t != v->ty && t->kind == TypeKind::Array && t->vla()) {
-                    flat(loc, "the row length of '{}' is another parameter, which nothing checks; pass one row at a time, or a flat array with "
-                              "'__counted_by(rows * cols)'", of_name(v->name));
+                    flat(loc, SafeC::LengthUnknown,
+                         "the row length of '{}' is another parameter, which nothing checks; pass one row at a time, or a flat array with "
+                         "'__counted_by(rows * cols)'", of_name(v->name));
                     break;
                 }
             const StrictDecl* d = p.strict_ann(v);
             if (const StrictNote* n = d ? count_note(&d->type) : nullptr)
                 if (any_of(n->exprs, [](const Expr* x) { return bare(x)->kind == ExprKind::Deref; }))
-                    flat(loc, "the count of '{}' is behind a pointer, where it can be changed through another name; pass it by value and "
-                              "return the new one", of_name(v->name));
+                    flat(loc, SafeC::CountChanged,
+                         "the count of '{}' is behind a pointer, where it can be changed through another name; pass it by value and "
+                         "return the new one", of_name(v->name));
         }
     }
 
@@ -3922,10 +3964,10 @@ struct Parser::StrictBounds {
             enter(), stmt(body);
             stable = !changed;
         }
-        if (!stable) return error(f->loc, "this function is too complicated to prove its bounds; split it up");
+        if (!stable) return strict_error(f->loc, SafeC::NoOwnershipRule, "this function is too complicated to prove its bounds; split it up");
         settled = true;
         parameters();
-        for (const Later& x : deferred) flat(x.loc, "{}", x.msg);
+        for (const Later& x : deferred) flat(x.loc, x.code, "{}", x.msg);
         enter(), stmt(body);
     }
 };
@@ -3987,7 +4029,7 @@ void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const St
     if (soft_depth > 0 || in_runtime()) return;
     const StrictNote* pre = d.own.get(Ann::Pre);
     if (!f) {
-        if (pre) error(pre->loc, "'_Pre' only applies to functions: it is what their callers prove");
+        if (pre) strict_error(pre->loc, SafeC::TrustedPromise, "'_Pre' only applies to functions: it is what their callers prove");
         return;
     }
     const String name(interner().name(f->name));
@@ -3995,10 +4037,11 @@ void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const St
     for (Ann a : {Ann::BoundsProven, Ann::BoundsUnproven, Ann::NoBoundsChecks})
         if (d.own.has(a) || (before && before->own.has(a))) kinds.push_back(a);
     if (kinds.size() > 1 && (!before || any_of(kinds, [&](Ann a) { return !before->own.has(a); })))
-        error(d.loc, "'{}' has two bounds annotations, '{}' and '{}', which say different things; keep one", name, ann_info(kinds[0]).text,
-              ann_info(kinds[1]).text);
+        strict_error(d.loc, SafeC::TrustedPromise,
+                     "'{}' has two bounds annotations, '{}' and '{}', which say different things; keep one", name, ann_info(kinds[0]).text,
+                     ann_info(kinds[1]).text);
     if (!pre) return;
-    if (name == "main") return error(pre->loc, "'main' has no caller to prove its '_Pre'; test the condition in its body");
+    if (name == "main") return strict_error(pre->loc, SafeC::NotProven, "'main' has no caller to prove its '_Pre'; test the condition in its body");
 
     auto atoms = [&](const StrictDecl& of, const StrictNote& n, bool report) {
         Vec<PreAtom> out;
@@ -4048,7 +4091,7 @@ void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const St
         };
         if (n.exprs.empty()) why = "it must be a comparison";
         else walk(walk, n.exprs[0]);
-        if (why && report) error(n.loc, "'{}' cannot be in a '_Pre': {}", n.text, why);
+        if (why && report) strict_error(n.loc, SafeC::NotProven, "'{}' cannot be in a '_Pre': {}", n.text, why);
         std::sort(out.begin(), out.end());
         out.erase(std::unique(out.begin(), out.end()), out.end());
         return why ? Vec<PreAtom>() : out;
@@ -4057,7 +4100,8 @@ void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const St
     if (now.empty() || (!before && !strict_.plain_funcs.contains(f))) return;
     const StrictNote* first = before ? before->own.get(Ann::Pre) : nullptr;
     if (!first || atoms(*before, *first, false) != now)
-        error(pre->loc, "this '_Pre' differs from the first declaration of '{}', which callers above it went by; write the same one there", name);
+        strict_error(pre->loc, SafeC::NotProven,
+                     "this '_Pre' differs from the first declaration of '{}', which callers above it went by; write the same one there", name);
 }
 
 }

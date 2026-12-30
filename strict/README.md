@@ -184,9 +184,9 @@ std::string twice(std::string s) {
 }
 ```
 
-C++ errors end in Safe C++'s code for the mistake, such as `[SCX0004]`. Its
-[error pages](https://github.com/safe-c-project/safe-c/blob/main/safe-c-docs/errors.md) show how to fix each one. Safe C has codes for C
-errors too (`[SC0023]`), and `--strict` doesn't print those yet.
+Errors end in the code Safe C (`[SC0023]`) or Safe C++ (`[SCX0004]`) gives the mistake. Their
+[error pages](https://github.com/safe-c-project/safe-c/blob/main/safe-c-docs/errors.md) show how to fix each one. A rule that Safe C
+doesn't have prints no code.
 
 There are also rules for null pointers, uninitialized variables, leaks, tagged unions, locks and unsafe casts.
 

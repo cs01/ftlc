@@ -299,7 +299,12 @@ struct OwnRules {
     bool pragma_file(SrcLoc loc, StringView word);
     bool types_file(SrcLoc loc) { return pragma_file(loc, "types"); }
     static bool legacy_file(SrcLoc loc) { return diag_line_in_legacy_file(loc.line); }
-    Vec<Pair<SrcLoc, String>> later; // found while parsing, reported if nothing else is wrong with the file
+    struct Late {
+        SrcLoc loc;
+        SafeC code;
+        String text;
+    };
+    Vec<Late> later; // found while parsing, reported if nothing else is wrong with the file
     void check_initializer(const Expr* e, SrcLoc loc);
     void declare(Func* f, usize from, const StrictDecl* d);
     void collect();

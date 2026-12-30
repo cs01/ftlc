@@ -433,7 +433,8 @@ void OwnRules::check_declared(const OwnFnDecl& d) {
         map_line(d.loc.line, &file, &line, false);
         // The compiler's own safec.h restates these for C libraries that annotate nothing.
         if ((counted || Libc::has(n, Libc::HeaderDeclares)) && !StringView(file).ends_with("strict/include/safec.h"))
-            error(d.loc, "'{}' is a library function: include its header, whose declaration says how much memory it touches", n);
+            strict_error(d.loc, SafeC::TrustedPromise,
+                         "'{}' is a library function: include its header, whose declaration says how much memory it touches", n);
     }
     // A types file with two parameters swapped would put each contract on the wrong one.
     for (u32 k : of[d.f]) {
@@ -452,8 +453,9 @@ void OwnRules::check_declared(const OwnFnDecl& d) {
             if (x.empty() || bare(library.names[i]) == x) continue;
             for (usize j = 0; j < library.names.size(); ++j)
                 if (bare(library.names[j]) == x)
-                    return error(types.names[i].loc, "'{}' is parameter {} here and parameter {} in the library's own declaration of '{}': write them in its order",
-                                 interner().name(types.names[i].sym), i + 1, j + 1, n);
+                    return strict_error(types.names[i].loc, SafeC::TrustedPromise,
+                                        "'{}' is parameter {} here and parameter {} in the library's own declaration of '{}': write them in its order",
+                                        interner().name(types.names[i].sym), i + 1, j + 1, n);
         }
         return;
     }
@@ -490,7 +492,8 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     for (; it != p.lx_.strict_recs.end() && it->at <= p.pos_; ++it) {
         // The compiler's own declaration of such a function has other parameters.
         if (it->kind == u8(Ann::InPoolOf) && !x.system && !x.body && compiler_knows(name(f)))
-            error(x.loc, "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
+            strict_error(x.loc, SafeC::PoolLifetime,
+                         "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
         if (it->kind != u8(Ann::Count) || it->args.empty()) continue;
         const Token& a = it->args[0];
         StringView n = a.kind == Tok::KwConst ? StringView("const") : interner().name(a.sym);
@@ -566,20 +569,22 @@ bool OwnRules::no_rule(const Func* f, bool report) {
     bool bad = false;
     auto it = of.find(f);
     const OwnFnDecl* d = it == of.end() ? nullptr : &decls[it->second.back()];
-    auto say = [&](SrcLoc at, const char* text) {
+    auto say = [&](SrcLoc at, SafeC code, const char* text) {
         bad = true;
-        if (report) error(at, text);
+        if (report) strict_error(at, code, text);
     };
     const OwnT r = ret(f);
-    if (ptr_ptr(r)) say(d ? d->loc : f->loc, "a pointer to a pointer is returned, and nothing says who owns either: return the inner pointer");
+    if (ptr_ptr(r)) say(d ? d->loc : f->loc, SafeC::NoOwnershipRule,
+                        "a pointer to a pointer is returned, and nothing says who owns either: return the inner pointer");
     for (usize i = 0; i < params(f); ++i) {
         const OwnT a = param(f, i);
         const SrcLoc at = d && i < d->param_locs.size() && d->param_locs[i].line ? d->param_locs[i] : d ? d->loc : f->loc;
         if (fn_ptr(a) && !marks(a))
-            say(at, "calls through this function pointer can't be checked: its parameters may not be pointers to pointers, function "
-                    "pointers, '...' or structs that own memory");
+            say(at, SafeC::FunctionType,
+                "calls through this function pointer can't be checked: its parameters may not be pointers to pointers, function "
+                "pointers, '...' or structs that own memory");
         else if (ptr_ptr(a) && !to_unchecked(a) && !to_static(a) && !owner_out(a) && name(f) != "main")
-            say(at, "nothing says who owns what this pointer to a pointer leads to: pass the struct that holds the pointer");
+            say(at, SafeC::NoOwnershipRule, "nothing says who owns what this pointer to a pointer leads to: pass the struct that holds the pointer");
     }
     return bad;
 }
@@ -596,7 +601,8 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
     auto at = [&](usize i) { return i < d.param_locs.size() && d.param_locs[i].line ? d.param_locs[i] : d.loc; };
     if (!unsafe(f)) no_rule(f, true);
     if (ptr(r) && kind(r) == OwnKind::Static && static_owns(to(r)))
-        error(d.loc, "a '_Static' result points to a struct that owns memory, which its owner could free: return something that owns nothing");
+        strict_error(d.loc, SafeC::StaticOnly,
+                     "a '_Static' result points to a struct that owns memory, which its owner could free: return something that owns nothing");
     auto is_borrow = [&](OwnT a) {
         const OwnKind k = kind(a);
         return view(a.t) || (ptr(a) && !fn_ptr(a) && k != OwnKind::Owned && k != OwnKind::Unchecked && k != OwnKind::Static);
@@ -605,30 +611,35 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
     for (usize i = 0; i < n && first < 0; ++i)
         if (is_borrow(par(d, i))) first = i32(i);
     const StructDef* rv = view(r.t);
-    if (indirect_view(r.t)) error(d.loc, "return the '_View' itself, not a pointer to it");
+    if (indirect_view(r.t)) strict_error(d.loc, SafeC::ReturnedBorrow, "return the '_View' itself, not a pointer to it");
     else if (rv && (view_pointers(rv).size() != 1 || first < 0))
-        error(d.loc, "a returned '_View' has one pointer, taken from the first parameter that is not '_Owned'");
+        strict_error(d.loc, SafeC::ReturnedBorrow, "a returned '_View' has one pointer, taken from the first parameter that is not '_Owned'");
     if (is_borrow(r) && first >= 0) {
         const OwnT a = par(d, usize(first));
         if (const StructDef* v = view(ptr(a) ? a.t->base : a.t); v && view_pointers(v).size() != 1)
-            error(d.loc, "the result could come from any pointer of the '_View': pass the pointer it comes from");
+            strict_error(d.loc, SafeC::ReturnedBorrow, "the result could come from any pointer of the '_View': pass the pointer it comes from");
     }
     if (!ptr(r) && has_owners(r) && !rv)
-        error(d.loc, "returning this struct by value copies the owners in it: fill one through a pointer");
+        strict_error(d.loc, SafeC::CopiesOwner, "returning this struct by value copies the owners in it: fill one through a pointer");
     const bool body = d.body;
     if (until_next_call(f) && body && !trusted(f))
-        error(d.loc, "'_Until_next_call' describes a library function whose body is not here: remove it, and annotate the result '_Static' "
+        strict_error(d.loc, SafeC::ReturnedBorrow,
+                     "'_Until_next_call' describes a library function whose body is not here: remove it, and annotate the result '_Static' "
                      "or '_Owned', or return a borrow of a parameter");
     const bool zeroed = fn_flag(f, Ann::Zeroed);
     if (kind(r) == OwnKind::InPool) {
-        if (!pool_allocator(f)) error(d.loc, "only an allocator returns a fresh '_In_pool' block: declare it '__attribute__((malloc))'");
-        else if (first < 0 || !ptr(par(d, usize(first)))) error(d.loc, "the first pointer parameter of an '_In_pool' allocator is the pool");
+        if (!pool_allocator(f)) strict_error(d.loc, SafeC::PoolLifetime,
+                                             "only an allocator returns a fresh '_In_pool' block: declare it '__attribute__((malloc))'");
+        else if (first < 0 || !ptr(par(d, usize(first)))) strict_error(d.loc, SafeC::PoolLifetime,
+                                                                       "the first pointer parameter of an '_In_pool' allocator is the pool");
         else if (pool_struct(par(d, usize(first)).t->base))
-            error(at(usize(first)), "a pool's handle is not itself a block of a pool: its struct may not have '_In_pool' fields");
+            strict_error(at(usize(first)), SafeC::PoolContents,
+                         "a pool's handle is not itself a block of a pool: its struct may not have '_In_pool' fields");
         else if (body && !trusted(f))
-            error(d.loc, "nothing checks that a pool allocator returns a block it never returned before: annotate it '__unsafe'");
+            strict_error(d.loc, SafeC::PoolLifetime,
+                         "nothing checks that a pool allocator returns a block it never returned before: annotate it '__unsafe'");
     } else if (zeroed) {
-        error(d.loc, "'_Zeroed' describes what an '_In_pool' allocator returns");
+        strict_error(d.loc, SafeC::PoolLifetime, "'_Zeroed' describes what an '_In_pool' allocator returns");
     }
     for (i32 i = -1; i < i32(n); ++i) {
         const OwnT a = i < 0 ? r : par(d, usize(i));
@@ -637,12 +648,15 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
         if (k == -1) continue;
         const OwnT pool = k >= 0 ? par(d, usize(k)) : OwnT{};
         const bool chain = k >= 0 && k != i && pool_param(f, k) != -1;
-        if (k < 0 || k == i) error(l, "'_In_pool_of(p)' names another parameter of this function: the pool the pointer is in");
-        else if (chain && pool_root(f, i) == -3) error(l, "these '_In_pool_of' annotations name each other, so none says which pool it is");
+        if (k < 0 || k == i) strict_error(l, SafeC::PoolLifetime,
+                                          "'_In_pool_of(p)' names another parameter of this function: the pool the pointer is in");
+        else if (chain && pool_root(f, i) == -3) strict_error(l, SafeC::PoolLifetime,
+                                                              "these '_In_pool_of' annotations name each other, so none says which pool it is");
         else if (!chain && (!ptr(pool) || fn_ptr(pool) || kind(pool) != OwnKind::None || ptr_ptr(pool)))
-            error(l, "the parameter '_In_pool_of' names is a plain pointer to the pool, with no ownership annotation of its own");
+            strict_error(l, SafeC::PoolLifetime,
+                         "the parameter '_In_pool_of' names is a plain pointer to the pool, with no ownership annotation of its own");
         else if (!ptr(a) || fn_ptr(a) || ptr_ptr(a) || view(a.t->base))
-            error(l, "'_In_pool_of' goes on a pointer to a block of the pool");
+            strict_error(l, SafeC::PoolLifetime, "'_In_pool_of' goes on a pointer to a block of the pool");
     }
     usize changed = 0;
     for (usize i = 0; i < n; ++i) changed += changes_view(par(d, i));
@@ -653,24 +667,27 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
                                     && p.strict_ann(d.d->type.fn->vars[i]) && p.strict_ann(d.d->type.fn->vars[i])->own.has(Ann::Send))
                                    || (l && l->has(Ann::Send)));
         if (sends) {
-            if (!ptr(a) || !owned(a)) error(at(i), "what a '_Send' parameter points to moves to the other thread, so it is '_Owned'");
+            if (!ptr(a) || !owned(a)) strict_error(at(i), SafeC::SentBorrow,
+                                                   "what a '_Send' parameter points to moves to the other thread, so it is '_Owned'");
             else if (auto [sd, k] = borrow_in(to(a)); sd)
-                error(at(i), "field '{}' is a borrow, and this thread could free what it points to while the thread this goes to uses it: "
+                strict_error(at(i), SafeC::SentBorrow,
+                             "field '{}' is a borrow, and this thread could free what it points to while the thread this goes to uses it: "
                              "make it '_Owned', or '_Static' for data that never changes", field_name(sd, k));
         }
         if (owner_out(a) && kind(a) == OwnKind::Empties && body && !trusted(f))
-            error(at(i), "nothing checks that this body leaves null in an '_Empties' owner: annotate the function '__unsafe'");
+            strict_error(at(i), SafeC::OwnerOutArgument,
+                         "nothing checks that this body leaves null in an '_Empties' owner: annotate the function '__unsafe'");
         if (fn_ptr(a) || ptr_ptr(a)) continue;
         if (ptr(a) && kind(a) == OwnKind::Static && static_owns(to(a))) {
-            error(at(i), "a '_Static' parameter points to a struct that owns memory, which its owner could free");
+            strict_error(at(i), SafeC::StaticOnly, "a '_Static' parameter points to a struct that owns memory, which its owner could free");
         } else if (changes_view(a)) {
             if (view_pointers(view(a.t->base)).size() == 1 && (changed > 1 || (!owned(r) && (ptr(r) || has_owners(r)))))
-                error(at(i), "a function that changes a '_View' changes only one, and returns a number, an owner or nothing");
-            else if (nullable(a)) error(at(i), "a '_View' that is changed is never null: remove '_Nullable'");
+                strict_error(at(i), SafeC::ViewUse, "a function that changes a '_View' changes only one, and returns a number, an owner or nothing");
+            else if (nullable(a)) strict_error(at(i), SafeC::ViewUse, "a '_View' that is changed is never null: remove '_Nullable'");
         } else if (indirect_view(a.t) && !const_view(a)) {
-            error(at(i), "pass a '_View' by value or as a pointer to it");
+            strict_error(at(i), SafeC::ViewUse, "pass a '_View' by value or as a pointer to it");
         } else if (!ptr(a) && has_owners(a) && !view(a.t)) {
-            error(at(i), "passing this struct by value copies the owners in it: pass a pointer");
+            strict_error(at(i), SafeC::CopiesOwner, "passing this struct by value copies the owners in it: pass a pointer");
         }
     }
     if (before && before->system && !d.system && !d.types_file && !d.body && !d.same_type && library(name(f)) == OwnLib::None) {
@@ -678,7 +695,8 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
         bool differs = mark(was) != mark(r);
         for (usize i = 0; i < n; ++i) differs |= mark(par(*before, i)) != mark(par(d, i));
         if (differs)
-            return error(d.loc, "this declaration of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a "
+            return strict_error(d.loc, SafeC::TrustedPromise,
+                                "this declaration of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a "
                                 "header that starts with '#pragma clang safe_c types'", name(f));
     }
     if (!before || d.same_type) return;
@@ -686,14 +704,14 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
         // The compiler has a contract of its own for this one, which the declaration may not contradict.
         const OwnLib made = library(name(f));
         if (d.types_file && !before->d && ptr(r) && kind(r) == OwnKind::Static && (made == OwnLib::Owner || made == OwnLib::ZeroedOwner || made == OwnLib::Reallocs))
-            error(d.loc, "an earlier declaration of '{}' annotates the result differently", name(f));
+            strict_error(d.loc, SafeC::FunctionType, "an earlier declaration of '{}' annotates the result differently", name(f));
         return;
     }
     const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};
-    if (mark(was) != mark(r)) error(d.loc, "an earlier declaration of '{}' annotates the result differently", name(f));
+    if (mark(was) != mark(r)) strict_error(d.loc, SafeC::FunctionType, "an earlier declaration of '{}' annotates the result differently", name(f));
     for (usize i = 0; i < n; ++i)
         if (mark(par(*before, i)) != mark(par(d, i)))
-            error(at(i), "an earlier declaration of '{}' annotates this parameter differently", name(f));
+            strict_error(at(i), SafeC::FunctionType, "an earlier declaration of '{}' annotates this parameter differently", name(f));
 }
 
 static bool own_const(const Type* t) {
@@ -707,7 +725,8 @@ bool OwnRules::check_pool_field(const StructDef* sd, usize i, SrcLoc loc) {
     const OwnT a = field(sd, i), e = elem(a);
     const OwnKind k = kind(a);
     auto refuse = [&](const char* what) {
-        error(loc, "'{}' is {}: a struct with '_In_pool' fields holds only numbers, '_In_pool' and '_Static' pointers, and structs of "
+        strict_error(loc, SafeC::PoolContents,
+                     "'{}' is {}: a struct with '_In_pool' fields holds only numbers, '_In_pool' and '_Static' pointers, and structs of "
                    "those, since ending its pool frees nothing else", field_name(sd, i32(i)), what);
         return false;
     };
@@ -718,7 +737,8 @@ bool OwnRules::check_pool_field(const StructDef* sd, usize i, SrcLoc loc) {
                 if (x->kind == ExprKind::Var)
                     for (const Field& f : sd->fields)
                         if (f.name == x->var->name && !f.is_const && !own_const(f.ty)) {
-                            error(loc, "declare '{}' 'const': it counts '{}', and two pointers to one block could change the count under "
+                            strict_error(loc, SafeC::CountChanged,
+                                         "declare '{}' 'const': it counts '{}', and two pointers to one block could change the count under "
                                        "each other", String(interner().name(f.name)), field_name(sd, i32(i)));
                             return false;
                         }
@@ -746,45 +766,54 @@ void OwnRules::check_field(const Member& m) {
     const bool in_union = sd->is_union && members > 1;
     const StrictDecl* d = p.strict_ann(sd, sd->fields[i]);
     if (d && (d->own.has(Ann::GuardedBy) || d->own.has(Ann::PtGuardedBy)) && interner().name(sd->name).empty())
-        error(m.loc, "name the struct that holds '{}': a guarded field of a struct with no name can't be followed", n);
+        strict_error(m.loc, SafeC::Guarded, "name the struct that holds '{}': a guarded field of a struct with no name can't be followed", n);
     if (pool_rec(sd) && !check_pool_field(sd, i, m.loc)) return;
     if (view(e.t) || indirect_view(a.t))
-        return error(m.loc, "a '_View' lives only in local variables and parameters: keep what '{}' needs as owners or indexes", n);
+        return strict_error(m.loc, SafeC::ViewUse,
+                            "a '_View' lives only in local variables and parameters: keep what '{}' needs as owners or indexes", n);
     if (view_rec(sd)) {
         const bool plain = fn_ptr(a) ? marks(a) : ptr(a) && k == OwnKind::None && !ptr_ptr(a);
         if (has_owners(a) && !plain)
-            error(m.loc, "a '_View' holds numbers and plain borrows: '{}' has an ownership annotation, or points to a pointer", n);
+            strict_error(m.loc, SafeC::ViewUse,
+                         "a '_View' holds numbers and plain borrows: '{}' has an ownership annotation, or points to a pointer", n);
         return;
     }
     const bool leaf = fn_ptr(e) || (ptr(e) && ptr_ptr(e));
     if (!e.t->is_ptr()) {
-        if (in_union && has_owners(e)) error(m.loc, "a union member that holds owners could be read as another member: use a struct");
+        if (in_union && has_owners(e)) strict_error(m.loc, SafeC::UnionDeclaration,
+                                                    "a union member that holds owners could be read as another member: use a struct");
         return;
     }
     if (k == OwnKind::InPoolOf) {
         const i32 of = pool_of(sd, i);
         const StrictLevel* l = level(e);
         if (of < 0 || !ptr(field(sd, usize(of))) || !owned(field(sd, usize(of))))
-            error(m.loc, "'_In_pool_of(p)' names the field of this struct that owns the pool: 'T *_Owned _Nullable p'");
-        else if (in_union || leaf) error(m.loc, "an '_In_pool_of' field points to data in the pool, not to a function or a pointer");
-        else if (!l || !l->has(Ann::Nullable)) error(m.loc, "'{}' is null while its pool is gone: declare it '_Nullable'", n);
+            strict_error(m.loc, SafeC::PoolLifetime, "'_In_pool_of(p)' names the field of this struct that owns the pool: 'T *_Owned _Nullable p'");
+        else if (in_union || leaf) strict_error(m.loc, SafeC::PoolContents,
+                                                "an '_In_pool_of' field points to data in the pool, not to a function or a pointer");
+        else if (!l || !l->has(Ann::Nullable)) strict_error(m.loc, SafeC::MayBeNull,
+                                                            "'{}' is null while its pool is gone: declare it '_Nullable'", n);
         return;
     }
     if (k == OwnKind::InPool) {
-        if (in_union || leaf) error(m.loc, "an '_In_pool' field points to data in its struct's pool, not to a function or a pointer");
+        if (in_union || leaf) strict_error(m.loc, SafeC::PoolContents,
+                                           "an '_In_pool' field points to data in its struct's pool, not to a function or a pointer");
         return;
     }
     if (fn_ptr(e) && !in_union) {
         if (!marks(e))
-            error(m.loc, "calls through '{}' can't be checked: its parameters may not be pointers to pointers, function pointers, '...' or "
+            strict_error(m.loc, SafeC::FunctionType,
+                         "calls through '{}' can't be checked: its parameters may not be pointers to pointers, function pointers, '...' or "
                          "structs that own memory", n);
         return;
     }
-    if (in_union) return error(m.loc, "a pointer in a union could be read as another member: use a struct with one field per member");
+    if (in_union) return strict_error(m.loc, SafeC::UnionDeclaration,
+                                      "a pointer in a union could be read as another member: use a struct with one field per member");
     if (k == OwnKind::Static && !static_owns(to(e))) return;
     if (k == OwnKind::Unchecked && !ptr_ptr(e)) return;
     if (!owned_everywhere(a))
-        error(m.loc, "'{}' keeps a borrow, which nothing ends when what it points to is freed: declare it '_Owned' if the struct frees it, "
+        strict_error(m.loc, SafeC::OutlivesReferent,
+                     "'{}' keeps a borrow, which nothing ends when what it points to is freed: declare it '_Owned' if the struct frees it, "
                      "'_Static' if it points to a literal or a global, or annotate the struct '_View' if it lives only in local variables", n);
 }
 void OwnRules::check_fields() {
@@ -796,14 +825,15 @@ void OwnRules::check_fields() {
 void OwnRules::check_local(const Var* v, SrcLoc loc) {
     const StrictDecl* d = p.strict_ann(v);
     const OwnT a{v->ty, d ? &d->type : nullptr, 0}, e = elem(a);
-    auto bad = [&](const char* text) { later.push_back({loc, "'" + String(name(v)) + "' " + text}); };
+    auto bad = [&](SafeC code, const char* text) { later.push_back({loc, code, "'" + String(name(v)) + "' " + text}); };
     const bool array = v->ty->kind == TypeKind::Array;
     if (fn_ptr(e) && (array || !marks(e)))
-        return bad("is a function pointer whose calls can't be checked: call the function by name");
-    if (indirect_view(a.t)) return bad("is a '_View' in an array or behind a pointer: use the variable itself");
+        return bad(SafeC::NoOwnershipRule, "is a function pointer whose calls can't be checked: call the function by name");
+    if (indirect_view(a.t)) return bad(SafeC::ViewUse, "is a '_View' in an array or behind a pointer: use the variable itself");
     if (ptr(e) && !fn_ptr(e) && (array || ptr_ptr(e)) && !owned_everywhere(a))
-        bad(array ? "is an array of pointers that are not owners, and nothing ends them when their owner does: a table that never changes is "
-                    "'static const char *const names[] = {...}'"
+        bad(SafeC::OutlivesReferent,
+            array ? "is an array of pointers that are not owners, and nothing ends them when their owner does: a table that never changes is "
+            "'static const char *const names[] = {...}'"
                   : "points to a pointer that is not an owner, and nothing ends that when its owner does: use the pointer itself");
 }
 
@@ -811,8 +841,9 @@ void OwnRules::check_local(const Var* v, SrcLoc loc) {
 void OwnRules::check_initializer(const Expr* e, SrcLoc loc) {
     if (!e) return;
     if (const Func* f = p.strict_named(e); f && !(has_body(f) && mine(f)) && (!mine(f) || compiler_knows(name(f))))
-        return later.push_back({e->loc.line ? e->loc : loc, "nothing says what this library function frees or keeps when it is called "
-                                                            "through a pointer: write a small function that calls it"});
+        return later.push_back({e->loc.line ? e->loc : loc, SafeC::UncheckedCall,
+                                "nothing says what this library function frees or keeps when it is called "
+                                "through a pointer: write a small function that calls it"});
     if (e->a) check_initializer(e->a, loc);
     if (e->kind == ExprKind::InitList)
         for (const Expr* x : e->args()) check_initializer(x, loc);
@@ -827,12 +858,13 @@ void OwnRules::check_shared(const Object& g) {
     if (v->tls || g.unsafe || v->is_const || (v->cv & Var::obj_const) || own_const(a.t) || all_atomic(v->ty) || capability(elem(a).t)) return;
     String n(name(v));
     if (usize dot = n.rfind('.'); g.is_static_local && dot != String::npos) n.resize(dot);
-    error(g.loc, "two threads could change '{}' at the same time: declare it '_Thread_local', '_Atomic', '_Guarded_by(lock)', or "
+    strict_error(g.loc, SafeC::SharedMutable,
+                 "two threads could change '{}' at the same time: declare it '_Thread_local', '_Atomic', '_Guarded_by(lock)', or "
                  "'const' if it never changes; annotate it '__unsafe' if it is only set before other threads start", n);
 }
 
 void OwnRules::check_globals() {
-    for (auto& [loc, text] : later) error(loc, "{}", text);
+    for (const Late& x : later) strict_error(x.loc, x.code, "{}", x.text);
     for (const Object& g : globals) {
         const Var* v = g.v;
         if (!mine(g.loc)) continue;
@@ -846,14 +878,17 @@ void OwnRules::check_globals() {
             for (const Expr* l : by->exprs) {
                 while (l->kind == ExprKind::AddrOf || l->kind == ExprKind::Cast) l = l->a;
                 if (l->kind == ExprKind::Var && (l->var->tls || !l->var->global))
-                    error(g.loc, "'{}' is guarded by a lock each thread has its own copy of, so two threads can both hold it: make the lock one global "
+                    strict_error(g.loc, SafeC::Guarded,
+                                 "'{}' is guarded by a lock each thread has its own copy of, so two threads can both hold it: make the lock one global "
                                  "that every thread shares", n);
             }
         if (!g.is_static_local) check_shared(g);
         if (!has_owners(a) || table(a, is_const) || shareable(a) || unsafe) continue;
-        if (g.is_static_local) error(g.loc, "'{}' is a static variable that holds a pointer, and nothing says what keeps that valid: pass it "
+        if (g.is_static_local) strict_error(g.loc, SafeC::NoOwnershipRule,
+                                            "'{}' is a static variable that holds a pointer, and nothing says what keeps that valid: pass it "
                                             "as a parameter", n);
-        else error(g.loc, "the whole program shares '{}', and it holds a pointer that nothing keeps valid: keep it in a struct that 'main' "
+        else strict_error(g.loc, SafeC::NoOwnershipRule,
+                          "the whole program shares '{}', and it holds a pointer that nothing keeps valid: keep it in a struct that 'main' "
                           "owns and pass that{}", n, e.t->is_ptr() ? "; or make the pointer itself 'const' if it never changes" : "");
     }
 }

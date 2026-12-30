@@ -4252,7 +4252,7 @@ Stmt* Parser::statement_inner() {
             Stmt* s = mk_stmt(StmtKind::Goto, loc);
             if (accept(Tok::Star))
             {
-                if (strict_rules) strict_refuse(loc, "--strict has no rule for a jump to a computed address: use a 'switch'");
+                if (strict_rules) strict_refuse(loc, SafeC::KindNotChecked, "--strict has no rule for a jump to a computed address: use a 'switch'");
                 s->expr = rvalue(expression());
             }
             else s->label = label_sym(expect(Tok::Ident).sym), body_label_uses_.push_back({u32(s->label), loc});
@@ -4546,8 +4546,9 @@ void Parser::warn_discarded(Expr* e, SrcLoc loc, usize from) {
         if (t->kind == TypeKind::Void) return;
         if ((e->fn->attrs & FnAttr::NoDiscard) || (t->is_class() && t->sd && t->sd->nodiscard) || n == "malloc" || n == "calloc" || n == "realloc"
             || n == "reallocf" || n == "aligned_alloc")
-            return error(loc, "the result of '{}' is thrown away, and its declaration says it must be looked at: use it, or cast the call to '(void)'",
-                         String(n));
+            return strict_error(loc, SafeC::IgnoredResult,
+                                "the result of '{}' is thrown away, and its declaration says it must be looked at: use it, or cast the call to '(void)'",
+                                String(n));
     }
     auto attach = [&] {
         if (diag_quiet()) return;

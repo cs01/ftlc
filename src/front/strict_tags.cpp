@@ -53,8 +53,8 @@ struct Parser::StrictTagFlow {
     int quiet = 0;
 
     template <class T, class... Ts>
-    void report(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (settled && !quiet && st.live && told.insert(u64{loc.line} << 32 | loc.col).second) error(loc, fmt, a, as...);
+    void report(SrcLoc loc, SafeC code, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
+        if (settled && !quiet && st.live && told.insert(u64{loc.line} << 32 | loc.col).second) strict_error(loc, code, fmt, a, as...);
     }
     static String of(u32 sym) { return String(interner().name(sym)); }
 
@@ -190,15 +190,17 @@ struct Parser::StrictTagFlow {
         if (!on || !on->has(Ann::TaggedBy)) return;
         // An unnamed union's members are fields of the struct that holds the tag.
         const Expr* holder = members == sd ? skip(m->a) : m;
-        if (holder->kind != ExprKind::Member) return report(m->loc, "'{}' is reached through something whose tag cannot be followed here: "
-                                                                    "reach it from the struct that holds the tag", of(x->name));
+        if (holder->kind != ExprKind::Member) return report(m->loc, SafeC::UnionMember,
+                                                            "'{}' is reached through something whose tag cannot be followed here: "
+                                                            "reach it from the struct that holds the tag", of(x->name));
         const StrictBan::Tag* t = nullptr;
         for (const auto& k : p.strict_ban().tags)
             if (k.members == members && k.in == holder->a->ty->sd) t = &k;
         if (!t) return;
         TagPath at = path(holder->a);
-        if (!at) return report(m->loc, "'{}' is reached through something whose tag cannot be followed here (an array element, or what a call "
-                                       "returned): take a pointer to the struct first, and test the tag through it", of(x->name));
+        if (!at) return report(m->loc, SafeC::UnionMember,
+                               "'{}' is reached through something whose tag cannot be followed here (an array element, or what a call "
+                               "returned): take a pointer to the struct first, and test the tag through it", of(x->name));
         at.names.push_back(t->field), at.overlaps.push_back(false);
         Vec<i64> mine;
         for (auto [v, name] : t->values)
@@ -209,8 +211,9 @@ struct Parser::StrictTagFlow {
             && std::ranges::all_of(known->values, [&](i64 v) { return contains(mine, v); });
         if (ok && write) known->written = true;
         else if (ok && !known->written)
-            report(m->loc, "the tag '{}' now names '{}', but '{}' has not been written since the tag changed, so it holds another member's bytes: "
-                           "assign the whole member first", of(t->field), of(x->name), of(x->name));
+            report(m->loc, SafeC::UnionMember,
+                   "the tag '{}' now names '{}', but '{}' has not been written since the tag changed, so it holds another member's bytes: "
+                   "assign the whole member first", of(t->field), of(x->name), of(x->name));
         if (ok) return;
         const Field* tag = tag_field(*t);
         String want = std::to_string(mine[0]);
@@ -218,7 +221,8 @@ struct Parser::StrictTagFlow {
         else if (const Vec<Pair<u32, i64>>* all = tag ? p.enum_scope(Types::unqual(tag->ty)) : nullptr)
             for (auto [sym, v] : *all)
                 if (v == mine[0]) want = of(sym);
-        report(m->loc, "{} '{}' needs the tag '{}' known to be {} here, or the union's bytes could be another member's: test it first",
+        report(m->loc, SafeC::UnionMember,
+               "{} '{}' needs the tag '{}' known to be {} here, or the union's bytes could be another member's: test it first",
                write ? "writing" : "reading", of(x->name), of(t->field), want);
     }
 
@@ -422,10 +426,12 @@ struct Parser::StrictTagFlow {
             else if (!values(init, tag->ty, now) || now.size() != 1) now.clear();
             const SrcLoc loc = filled && filled->loc.line ? filled->loc : list->loc;
             if (now.empty() && filled)
-                report(loc, "the tag '{}' is known only at run time here, so nothing shows that '{}' is the member it names: test the tag, and "
-                            "assign the member where it is known", of(t.field), of(member));
+                report(loc, SafeC::UnionMember,
+                       "the tag '{}' is known only at run time here, so nothing shows that '{}' is the member it names: test the tag, and "
+                       "assign the member where it is known", of(t.field), of(member));
             else if (filled && std::ranges::none_of(t.values, [&](const auto& x) { return x.first == now[0] && x.second == member; }))
-                report(loc, "this initializer sets the tag to {} but fills '{}', which is not the member that value names", now[0], of(member));
+                report(loc, SafeC::UnionMember,
+                       "this initializer sets the tag to {} but fills '{}', which is not the member that value names", now[0], of(member));
             TagPath at;
             at.root = v, at.names.push_back(t.field), at.overlaps.push_back(false);
             set(at, std::move(now), true);
@@ -570,7 +576,7 @@ struct Parser::StrictTagFlow {
             st = {}, stmt(body);
             return;
         }
-        error(f->loc, "this function is too complicated to follow its tagged unions; split it up");
+        strict_error(f->loc, SafeC::NoOwnershipRule, "this function is too complicated to follow its tagged unions; split it up");
     }
 };
 

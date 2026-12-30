@@ -473,6 +473,7 @@ bool diag_source_attr_before(u32 line, u32 col, const char* text) {
 }
 void diag_set_error_limit(int n) { diag_state().error_limit = n < 1 ? 1 << 30 : n; }
 Warn diag_forced = Warn::Count;
+const char* diag_forced_code = nullptr;
 
 bool warn_on(Warn w) {
     DiagState& d = diag_state();
@@ -703,6 +704,7 @@ static void warning_text(Warn w, SrcLoc loc, const Message& m) {
         return;
     }
     bool as_error = level == PragmaError || (level == PragmaNone && warning_is_error(warn_name(int(w))));
+    const char* code = w == diag_forced ? diag_forced_code : nullptr;
     String msg = m.text();
     const char* file;
     u32 line;
@@ -712,6 +714,7 @@ static void warning_text(Warn w, SrcLoc loc, const Message& m) {
         d.pend = Pending{};
         return;
     }
+    if (code) msg += code; // after the check for one already printed, which the same warning without a code also is
     if (w == Warn::SignCompare) ++d.sign_reported;
     if (w == Warn::Perf && ++d.perf_shown > 10) {
         ++d.perf_hidden;
@@ -720,7 +723,7 @@ static void warning_text(Warn w, SrcLoc loc, const Message& m) {
     }
     if (as_error) ++d.errors, ++d.warning_errors;
     else ++d.warnings;
-    report(as_error, warn_name(int(w)), loc, std::move(msg), int(w));
+    report(as_error, code ? nullptr : warn_name(int(w)), loc, std::move(msg), int(w));
 }
 DIAG_ENTRIES(warning, (Warn w, SrcLoc loc,), (w, loc,))
 

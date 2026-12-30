@@ -342,8 +342,9 @@ void Parser::apply_desig(Type* ty, Expr* r, Expr* d, Vec<Expr*>* L, usize* li) {
         while (v->kind == ExprKind::Desig) v = v->a;
         Expr* pre = nullptr;
         if (strict_rules && v->kind != ExprKind::InitList && strict_refuses(d->loc) && (has_effects(v) || !strict_plain(v->ty, true)))
-            error(d->loc, "'[a ... b] = x' runs 'x' once and copies the result into every element, which an owner or a call there would then "
-                          "share: use a constant, or set the elements in a loop");
+            strict_error(d->loc, SafeC::PartlyReplaced,
+                         "'[a ... b] = x' runs 'x' once and copies the result into every element, which an owner or a call there would then "
+                         "share: use a constant, or set the elements in a loop");
         if (fn_ && v->kind != ExprKind::InitList && (value_temp(v->ty) || !cxx()) && has_effects(v)) {
             Var* t = new_temp(v->ty, v->loc);
             pre = assign(var_ref(t, v->loc), rvalue(v));
@@ -380,8 +381,9 @@ void Parser::apply_desig(Type* ty, Expr* r, Expr* d, Vec<Expr*>* L, usize* li) {
         Expr* old = i < r->args().size() ? r->args()[i] : nullptr;
         bool keep = old && old->kind == ExprKind::InitList && old->ty != void_type;
         if (strict_rules && old && !keep && strict_refuses(d->loc))
-            error(d->loc, "this replaces part of a value given whole, and the rest of it may depend on that part: write the whole value, or each "
-                          "field");
+            strict_error(d->loc, SafeC::PartlyReplaced,
+                         "this replaces part of a value given whole, and the rest of it may depend on that part: write the whole value, or each "
+                         "field");
         Expr* sub = keep ? old : mk(ExprKind::InitList, st, d->loc);
         if (old && old->kind == ExprKind::Str && st->kind == TypeKind::Array && st->base->size == 1) {
             const String& bytes = lx_.strings[old->ival];

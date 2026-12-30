@@ -99,8 +99,11 @@ A `--strict` error ends in the code Safe C (`[SC0023]`) or Safe C++ (`[SCX0095]`
 on each code serve here too. The code is an argument where the error is reported, not a lookup by text.
 
 - C++: done. `strict/codes.sh` fails when the two compilers give a line different codes and
-  `strict/baseline/codes.txt` doesn't list it.
-- C: not started. It waits for the work on those files to be merged.
+  `strict/baseline/codes.txt` doesn't list it, or when it compared too few lines.
+- C: done, with the same helper (`with_code` in `src/front/strict_codes.h`) and the same check. Of 1,762 lines that both
+  compilers refuse, 1,738 share a code (98.6%). The other 24 are listed: each compiler reported another mistake of the
+  same line first, or Safe C words a missing terminator as a conversion.
+- An ordinary error of the front end (an undeclared name, an `int` stored in a pointer) has no code.
 
 ## Speed: after correctness
 

@@ -4,6 +4,7 @@
 // would drift apart, so a rule asks here and keeps no names of its own.
 
 #pragma once
+#include "front/strict_codes.h"
 
 namespace Ftl {
 
@@ -49,6 +50,7 @@ enum class Ban : u8 {
 };
 struct Reason {
     StringView why, instead;
+    SafeC code = SafeC::UncheckedCall;
 };
 constexpr Reason reasons[] = {
     {},
@@ -99,7 +101,7 @@ constexpr Reason reasons[] = {
     {"is undefined for a number too big", // TooBig
      "use 'strtol'"},
     {"may write its text into one buffer every thread shares", // ErrorText
-     "use 'strerror_r', or 'perror'"},
+     "use 'strerror_r', or 'perror'", SafeC::SharedMutable},
 };
 
 // A buffer whose size the header doesn't say: the parameter, the one holding

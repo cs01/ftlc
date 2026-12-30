@@ -483,7 +483,7 @@ void Parser::strict_unattached(LexResult::StrictRec& x) {
         "it goes before a function, a declaration or a statement",
         "it goes before a parenthesized expression",
     };
-    error(x.loc, "'{}' does nothing here: {}", i.text, goes[usize(i.place)]);
+    strict_error(x.loc, SafeC::TrustedPromise, "'{}' does nothing here: {}", i.text, goes[usize(i.place)]);
 }
 
 void Parser::strict_end_top(usize from) {
@@ -509,8 +509,8 @@ void Parser::strict_knr(usize from, usize to) {
     auto& recs = lx_.strict_recs;
     auto it = std::ranges::lower_bound(recs, u32(from), {}, &LexResult::StrictRec::at);
     for (; it != recs.end() && it->at <= to; ++it) {
-        if (!it->used) error(it->loc, "'{}' on an old-style parameter: declare the parameter inside the parentheses",
-                             ann_info(Ann(it->kind)).text);
+        if (!it->used) strict_error(it->loc, SafeC::FunctionType, "'{}' on an old-style parameter: declare the parameter inside the parentheses",
+                                    ann_info(Ann(it->kind)).text);
         it->used = true, it->kind = u8(Ann::Count);
     }
 }
@@ -564,7 +564,7 @@ void Parser::strict_resolve(StrictNote& n) {
     }
     if (!ok && !soft_depth) {
         const int before = diag_errors();
-        error(n.loc, "cannot read the argument of '{}({})': it must name what is declared next to it or before it",
+        strict_error(n.loc, n.kind == Ann::TaggedBy ? SafeC::UnionDeclaration : SafeC::TrustedPromise, "cannot read the argument of '{}({})': it must name what is declared next to it or before it",
               ann_info(n.kind).text, n.text);
         if (n.kind == Ann::InPoolOf) strict_told_early(before);
     }
@@ -641,8 +641,8 @@ struct StrictMerge {
         for (const StrictNote* n : to.notes)
             if (ann_bit(n->kind) & group) {
                 diag_note_at(was.loc, "declared '{}' here", ann_info(was.kind).text);
-                error(n->loc, "'{}' differs from the '{}' of an earlier declaration", ann_info(n->kind).text,
-                      ann_info(was.kind).text);
+                strict_error(n->loc, SafeC::FunctionType, "'{}' differs from the '{}' of an earlier declaration", ann_info(n->kind).text,
+                             ann_info(was.kind).text);
                 return;
             }
     }
@@ -778,7 +778,8 @@ void Parser::strict_count_beside(const StructDef* sd, const StrictDecl& d) {
     if (d.type.levels.empty()) return;
     for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull})
         if (const StrictNote* n = d.type.levels[0].get(a); n && !n->exprs.empty() && far(far, n->exprs[0]))
-            return error(n->loc, "the count of '{}' is in an unnamed struct or union; declare both in the same one", interner().name(d.name));
+            return strict_error(n->loc, SafeC::LengthUnknown,
+                                "the count of '{}' is in an unnamed struct or union; declare both in the same one", interner().name(d.name));
 }
 
 // The fields of an unnamed member are fields of the struct around it, so what

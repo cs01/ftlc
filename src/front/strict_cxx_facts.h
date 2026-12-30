@@ -4,6 +4,7 @@
 // annotations) and what is known of the standard library.
 
 #include "front/lexer.h"
+#include "front/strict_codes.h"
 #include "front/ast.h"
 
 namespace Ftl {
@@ -104,9 +105,7 @@ struct CxxSays {
     const char* text;
 };
 inline void cxx_error(SrcLoc at, int code, const String& text) {
-    if (!code) return error(at, "{}", text);
-    const String n = std::to_string(code);
-    error(at, "{} [SCX{}]", text, String(4 - n.size(), '0') + n);
+    error(at, "{}", with_code(text, "SCX", code));
 }
 
 inline bool cxx_reserved(StringView n) { return n.starts_with("__") || (n.size() > 1 && n[0] == '_' && n[1] >= 'A' && n[1] <= 'Z'); }

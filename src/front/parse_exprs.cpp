@@ -1581,7 +1581,7 @@ Expr* Parser::unary_full() {
         case Tok::AmpAmp:
             if (label_fn_ && peek(1).kind == Tok::Ident) {
                 next();
-                if (strict_rules) strict_refuse(loc, "--strict has no rule for the address of a label: use a 'switch'");
+                if (strict_rules) strict_refuse(loc, SafeC::KindNotChecked, "--strict has no rule for the address of a label: use a 'switch'");
                 u32 sym = label_sym(next().sym);
                 if (label_fn_ == fn_) body_label_uses_.push_back({sym, loc});
                 auto& ls = label_fn_->rare.own().label_addrs;
@@ -1773,7 +1773,8 @@ Expr* Parser::unary_full() {
                     return postfix(lit);
                 }
                 if (!cxx() && fn_ && t->is_ptr() && has_vla(t->base)) [[unlikely]] {
-                    if (strict_rules) strict_refuse(loc, "an array length in this cast is known only at run time and nothing checks it: use a constant length");
+                    if (strict_rules) strict_refuse(loc, SafeC::LengthUnknown,
+                                                    "an array length in this cast is known only at run time and nothing checks it: use a constant length");
                     bool effects = false;
                     for (Type* a = t->base; a->kind == TypeKind::Array; a = a->base) effects |= has_effects(a->vla());
                     if (Expr* pre = effects ? freeze_vla_bounds(t, loc) : nullptr)
