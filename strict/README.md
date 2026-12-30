@@ -221,11 +221,12 @@ compiler they build is an arm64 Linux program that runs in a container.
 strict/bootstrap.sh   # once: builds a first compiler with GCC, takes minutes
 strict/build.sh       # builds build/ftlc, takes seconds
 podman run --rm -v "$PWD:/w" -w /w ftlc-llvm \
-  build/ftlc --strict -fsyntax-only -include strict/include/safec.h FILE.c
+  build/ftlc --strict -fsyntax-only FILE.c      # or FILE.cpp
 ```
 
-For C++, leave out `-include strict/include/safec.h`. On another machine, build FTLC as [docs/build.md](../docs/build.md)
-says and pass the same flags.
+`--strict` knows the annotations without an include. Code that other compilers build too includes
+[safec.h](include/safec.h), where they expand to nothing. On another machine, build FTLC as
+[docs/build.md](../docs/build.md) says and pass the same flags.
 
 ## Tests
 

@@ -165,3 +165,13 @@ two fresh generator seeds of 5,000 with none accepted only by `--strict`; and on
 | An owner class seen through its private base | 3 | owner-private-base 8, 14, 19 |
 | Two iterator parameters that may point to the same place | 2 | iterator-params-alias 8, 23 |
 | One each | 5 | const-unique-ptr-star 46, pmr-default-resource 90, range-one-container 14, rewrite-hints 51, static-const-table 19 |
+
+## Found with Safe C's playground examples (2026-12-30)
+
+8 of 11 give the same error lines as Safe C. The others:
+
+- `assert(p && "text"); p->n = 1;` is refused although `assert` has just tested `p`: a false error on ordinary code.
+- When a class that holds a borrow is refused for lacking lifetime parameters, its locals and temporaries are not refused
+  again (late-init.cpp 78, 81). The program is refused either way.
+- After a non-null member is given a value that may be null, reading through it is not a second error
+  (smart-pointer-contracts.cpp 25). The program is refused either way.

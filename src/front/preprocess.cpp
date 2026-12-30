@@ -3451,12 +3451,15 @@ struct Preprocessor {
     // sets came from the compiler or its built-in library, or from the command line (user_macros).
     UnorderedSet<u32> strict_program, strict_header, strict_ours;
     String strict_ours_dir; // where safec.h is, which may set its own names up
+    bool strict_ours_head = false; // past __FTLC_STRICT__, the driver's own macros follow every -D: they are safec.h's
     static StringView dir_of(StringView f) { return f.substr(0, f.rfind('/') == StringView::npos ? 0 : f.rfind('/')); }
     void strict_macro_change(u32 name, SrcLoc loc, bool undef) {
         const StringView file = map_file(loc.line), n = interner().name(name);
         if (!undef && n == "__SAFE_C__" && file.ends_with("safec.h") && !macros.find(name)) strict_ours_dir = String(dir_of(file)) + "/";
         const bool header = diag_line_in_system_header(loc.line);
-        const bool ours = !header && !strict_ours_dir.empty() && String(dir_of(file)) + "/" == strict_ours_dir;
+        const bool head = file == "<command line>";
+        if (head && n == "__FTLC_STRICT__") strict_ours_head = true;
+        const bool ours = head ? strict_ours_head : !header && !strict_ours_dir.empty() && String(dir_of(file)) + "/" == strict_ours_dir;
         // EOF, INT_MAX and the like are kept outside the table and count as defined without their header,
         // so they are the program's to define until it includes some header.
         const bool known = macros.find(name) || (is_defined(name) && (dynamic_macro(name) || !lx.includes.empty()));
