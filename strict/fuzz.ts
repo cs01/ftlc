@@ -41,6 +41,6 @@ const rows = r.stdout.trim().split("\n").filter(Boolean).map(l => l.split(" "));
 const bad = rows.filter(w => Number(w[1]) > 1), ours = bad.filter(w => Number(w[2]) <= 1);
 const clean = rows.filter(w => w[1] === "0").length;
 console.log(`seed ${seed}: ${rows.length} programs, ${clean} accepted, ${bad.length - ours.length} crash with and without --strict, ${ours.length} with --strict only`);
-for (const w of ours) console.log(`  build/fuzz/${w[0]} rc=${w[1]}`);
+for (const w of bad) console.log(`  build/fuzz/${w[0]} rc=${w[1]}${Number(w[2]) > 1 ? " (also without --strict)" : ""}`);
 if (rows.length !== n) { console.log(`only ${rows.length} of ${n} ran`); process.exit(1); }
 process.exit(ours.length ? 1 : 0);
