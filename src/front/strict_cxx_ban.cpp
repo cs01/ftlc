@@ -209,7 +209,7 @@ struct CxxTokens {
             Name d = declared(b);
             if (d.what != 'f') return;
             fn(d.at).pre = true;
-            if (kind(b) != Tok::KwExtern && !diag_line_in_system_header(t[b].line)) error(r.loc, "nothing proves a '_Pre' for C++: check the condition in the body, or take a type that cannot break it");
+            if (kind(b) != Tok::KwExtern && !diag_line_in_system_header(t[b].line)) cxx_error(r.loc, 231, "nothing proves a '_Pre' for C++: check the condition in the body, or take a type that cannot break it");
             return;
         }
         // On a class: between its key and its name.
@@ -261,7 +261,7 @@ struct CxxTokens {
             if (!cls.empty() && d.what == 'v') cxx_unit.classes[cls].field_lifetime[t[d.at].sym] = word(r.args[2]);
             return;
         }
-        if (a == Ann::BoundsProven && (d.what != 'f' || code)) return error(r.loc, "'__bounds_proven' goes before a function's return type");
+        if (a == Ann::BoundsProven && (d.what != 'f' || code)) return cxx_error(r.loc, 0, "'__bounds_proven' goes before a function's return type");
         if (d.what != 'f' || code) return;
         if (a == Ann::BoundsProven) fn(d.at).proven = true;
         if (a == Ann::BoundsUnproven || a == Ann::NoBoundsChecks) fn(d.at).unproven = true;
@@ -338,7 +338,7 @@ struct CxxTokens {
             if (i == stmt && k != Tok::KwNamespace && !is(i, "inline") && k != Tok::RBrace && k != Tok::Semi && posing(in.back())
                 && !diag_line_in_system_header(t[i].line) && !(k == Tok::KwExtern && kind(i + 1) == Tok::StrLit))
                 if (Name d = declared(i); d.at && !customizable(interner().name(t[d.at].sym)))
-                    error(t[d.at].loc(), in.back().path.starts_with("std") ? "a declaration in namespace std would be trusted as the library's own: "
+                    cxx_error(t[d.at].loc(), 40, in.back().path.starts_with("std") ? "a declaration in namespace std would be trusted as the library's own: "
                                                                             "declare it in a namespace of your own"
                                                                           : "names starting with __ or _ and a capital are the library's, and calls into "
                                                                             "them are trusted: give the namespace another name");
@@ -347,7 +347,7 @@ struct CxxTokens {
                     usize b = d.at;
                     while (b > 1 && t[b - 1].kind == Tok::ColonColon && t[b - 2].kind == Tok::Ident) b -= 2;
                     if (cxx_plain_name(String(interner().name(t[b].sym))) == "std" && !customizable(interner().name(t[d.at].sym)))
-                        error(t[d.at].loc(), "a specialization of a library class would be trusted as the library's own: write a class of your own");
+                        cxx_error(t[d.at].loc(), 42, "a specialization of a library class would be trusted as the library's own: write a class of your own");
                 }
             if (k == Tok::LParen || k == Tok::LBrack) ++parens;
             if ((k == Tok::RParen || k == Tok::RBrack) && parens) --parens;
@@ -367,37 +367,37 @@ struct CxxTokens {
 
     // ---- Constructs refused wherever they stand
 
-    static const char* word_banned(StringView n) {
-        static constexpr struct { StringView name; const char* text; } table[] = {
-            {"goto", "'goto' is not checked: use a loop with break or continue, or return"},
-            {"_Generic", "'_Generic' is not checked: use overloads or 'if constexpr'"},
-            {"__builtin_choose_expr", "'__builtin_choose_expr' is not checked: use 'if constexpr'"},
-            {"typeid", "'typeid' is not checked: use a virtual function"},
-            {"__builtin_offsetof", "'offsetof' is not checked: name the member"},
-            {"offsetof", "'offsetof' is not checked: name the member"},
-            {"__array_rank", "this trait is not checked: use std::rank"},
-            {"__array_extent", "this trait is not checked: use std::extent"},
-            {"__is_lvalue_expr", "this trait is not checked: remove it"},
-            {"__is_rvalue_expr", "this trait is not checked: remove it"},
-            {"__builtin_LINE", "a source location builtin is not checked: use std::source_location"},
-            {"__builtin_COLUMN", "a source location builtin is not checked: use std::source_location"},
-            {"__builtin_FILE", "a source location builtin is not checked: use std::source_location"},
-            {"__builtin_FUNCTION", "a source location builtin is not checked: use std::source_location"},
-            {"__builtin_shufflevector", "vector builtins are not checked: use std::array"},
-            {"__builtin_convertvector", "vector builtins are not checked: use std::array"},
-            {"__builtin_va_arg", "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"},
-            {"va_arg", "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"},
-            {"reinterpret_cast", "'reinterpret_cast' reads memory as a type it does not hold: use std::bit_cast on values"},
-            {"const_cast", "'const_cast' lets code write an object others hold as const: pass a non-const reference instead"},
-            {"new", "a pointer from 'new' could be freed twice or used after it is freed: use std::make_unique, or a container"},
-            {"delete", "'delete' could free an object twice or while it is in use: keep it in a std::unique_ptr"},
-            {"union", "nothing records which member of a union is live: use std::variant"},
+    static CxxSays word_banned(StringView n) {
+        static constexpr struct { StringView name; CxxSays says; } table[] = {
+            {"goto", {220, "'goto' is not checked: use a loop with break or continue, or return"}},
+            {"_Generic", {220, "'_Generic' is not checked: use overloads or 'if constexpr'"}},
+            {"__builtin_choose_expr", {220, "'__builtin_choose_expr' is not checked: use 'if constexpr'"}},
+            {"typeid", {220, "'typeid' is not checked: use a virtual function"}},
+            {"__builtin_offsetof", {220, "'offsetof' is not checked: name the member"}},
+            {"offsetof", {220, "'offsetof' is not checked: name the member"}},
+            {"__array_rank", {220, "this trait is not checked: use std::rank"}},
+            {"__array_extent", {220, "this trait is not checked: use std::extent"}},
+            {"__is_lvalue_expr", {220, "this trait is not checked: remove it"}},
+            {"__is_rvalue_expr", {220, "this trait is not checked: remove it"}},
+            {"__builtin_LINE", {220, "a source location builtin is not checked: use std::source_location"}},
+            {"__builtin_COLUMN", {220, "a source location builtin is not checked: use std::source_location"}},
+            {"__builtin_FILE", {220, "a source location builtin is not checked: use std::source_location"}},
+            {"__builtin_FUNCTION", {220, "a source location builtin is not checked: use std::source_location"}},
+            {"__builtin_shufflevector", {220, "vector builtins are not checked: use std::array"}},
+            {"__builtin_convertvector", {220, "vector builtins are not checked: use std::array"}},
+            {"__builtin_va_arg", {68, "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"}},
+            {"va_arg", {68, "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"}},
+            {"reinterpret_cast", {50, "'reinterpret_cast' reads memory as a type it does not hold: use std::bit_cast on values"}},
+            {"const_cast", {51, "'const_cast' lets code write an object others hold as const: pass a non-const reference instead"}},
+            {"new", {48, "a pointer from 'new' could be freed twice or used after it is freed: use std::make_unique, or a container"}},
+            {"delete", {49, "'delete' could free an object twice or while it is in use: keep it in a std::unique_ptr"}},
+            {"union", {186, "nothing records which member of a union is live: use std::variant"}},
         };
-        for (auto& [name, text] : table)
-            if (n == name) return text;
+        for (auto& [name, says] : table)
+            if (n == name) return says;
         if (n.starts_with("__atomic_") || n.starts_with("__c11_atomic_") || n.starts_with("__sync_"))
-            return "atomic builtins are not checked: use std::atomic";
-        return nullptr;
+            return {220, "atomic builtins are not checked: use std::atomic"};
+        return {};
     }
 
     // True when the '{' at i holds statements, not an initializer list.
@@ -413,12 +413,12 @@ struct CxxTokens {
         auto covered = [&](usize i) { return strict_covered(lx, from, i); };
         u32 line = 0;
         bool system = false;
-        UnorderedMap<u32, const char*> words;
+        UnorderedMap<u32, CxxSays> words;
         for (usize i = from; i < t.size(); ++i) {
             if (t[i].line != line) line = t[i].line, system = diag_line_in_system_header(line);
             if (system) continue;
-            auto refuse = [&](usize at, const char* text) {
-                if (!covered(at)) error(t[at].loc(), text);
+            auto refuse = [&](usize at, int code, const char* text) {
+                if (!covered(at)) cxx_error(t[at].loc(), code, text);
             };
             const Tok k = t[i].kind, p = i > from ? t[i - 1].kind : Tok::Semi, n = kind(i + 1);
             const bool starts = i == from || !cxx_ends_operand(t[i - 1]);
@@ -436,49 +436,49 @@ struct CxxTokens {
                 continue;
             }
             if (k == Tok::Ident) {
-                auto [it, made] = words.try_emplace(t[i].sym, nullptr);
+                auto [it, made] = words.try_emplace(t[i].sym);
                 if (made) it->second = word_banned(interner().name(t[i].sym));
-                if (const char* text = it->second) {
+                if (const CxxSays banned = it->second; banned.text) {
                     const bool op = i > from && t[i - 1].kind == Tok::Ident && t[i - 1].sym == S_operator;
-                    if (op) refuse(i, "an allocation function of our own is trusted for memory it may not have: remove it");
+                    if (op) refuse(i, 167, "an allocation function of our own is trusted for memory it may not have: remove it");
                     else if (p != Tok::Dot && p != Tok::Arrow && p != Tok::ColonColon
                              && !(t[i].sym == S_delete && p == Tok::Assign) && !(t[i].sym == S_union && n == Tok::Semi))
-                        refuse(i, text);
+                        refuse(i, banned.code, banned.text);
                 }
                 // A label.
                 if (n == Tok::Colon && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::Colon)
                     && !cxx_one_of(interner().name(t[i].sym), {"public", "private", "protected", "default"}))
-                    refuse(i, "a label is not checked: use a loop with break or continue, or return");
+                    refuse(i, 220, "a label is not checked: use a loop with break or continue, or return");
                 if (t[i].sym == S_mutable && p != Tok::RParen)
-                    refuse(i, "code that shares the object as const could see a 'mutable' field change: make the method non-const, or use std::atomic");
+                    refuse(i, 188, "code that shares the object as const could see a 'mutable' field change: make the method non-const, or use std::atomic");
                 if (t[i].sym == S_catch && n == Tok::LParen) {
                     usize e = close(i + 1);
                     bool cst = false, ref = false;
                     for (usize j = i + 2; j < e; ++j) cst |= t[j].kind == Tok::KwConst, ref |= t[j].kind == Tok::Amp;
-                    if (ref && !cst) refuse(i + 2, "the exception may still be held elsewhere: catch it by const reference");
+                    if (ref && !cst) refuse(i + 2, 65, "the exception may still be held elsewhere: catch it by const reference");
                 }
                 if (n == Tok::LParen && is(i, "getenv")) environment(i, refuse);
-                if (n == Tok::ColonColon && kind(i + 2) == Tok::Star) refuse(i, "nothing follows a pointer to a member: call the member by name, or use a lambda");
-                if (is(i, "cin") && p == Tok::ColonColon && i > from + 2 && is(i - 2, "std") && !console(i, n)) refuse(i, "every thread shares this stream's settings unlocked: only read a number with >>, or a line with std::getline");
+                if (n == Tok::ColonColon && kind(i + 2) == Tok::Star) refuse(i, 177, "nothing follows a pointer to a member: call the member by name, or use a lambda");
+                if (is(i, "cin") && p == Tok::ColonColon && i > from + 2 && is(i - 2, "std") && !console(i, n)) refuse(i, 45, "every thread shares this stream's settings unlocked: only read a number with >>, or a line with std::getline");
                 if (cxx_plain_name(String(interner().name(t[i].sym))) == "std" && n == Tok::ColonColon && p != Tok::ColonColon) library_name(i, refuse);
             }
             if (k == Tok::LParen && n == Tok::LBrace && (starts || p == Tok::RParen) && has_statement(i + 1))
-                refuse(i, "a statement expression is not checked: use a lambda called in place");
-            if (k == Tok::Question && n == Tok::Colon) refuse(i, "'?:' without a middle operand is not checked: write 'a ? a : b'");
-            if (k == Tok::Caret && starts && (n == Tok::LBrace || n == Tok::LParen)) refuse(i, "a block is not checked: use a lambda");
-            if (k == Tok::Caret && n == Tok::Caret) refuse(i, "reflection is not checked: remove it"), ++i;
+                refuse(i, 220, "a statement expression is not checked: use a lambda called in place");
+            if (k == Tok::Question && n == Tok::Colon) refuse(i, 220, "'?:' without a middle operand is not checked: write 'a ? a : b'");
+            if (k == Tok::Caret && starts && (n == Tok::LBrace || n == Tok::LParen)) refuse(i, 220, "a block is not checked: use a lambda");
+            if (k == Tok::Caret && n == Tok::Caret) refuse(i, 220, "reflection is not checked: remove it"), ++i;
             if (k == Tok::AmpAmp && n == Tok::Ident && (starts && p != Tok::LParen && p != Tok::Comma && (p < Tok::KwInt || p == Tok::KwReturn)))
-                refuse(i, "the address of a label is not checked: use a switch");
+                refuse(i, 220, "the address of a label is not checked: use a switch");
             if (k == Tok::Ellipsis && n == Tok::LBrack && p == Tok::Ident && kind(i + 2) != Tok::LBrack)
-                refuse(i, "indexing a pack is not checked: use std::get on a tuple");
+                refuse(i, 220, "indexing a pack is not checked: use std::get on a tuple");
             if (k == Tok::RParen && n == Tok::LBrace) {
                 usize o = this->open(i);
                 if (const Tok b = o > from ? t[o - 1].kind : Tok::Semi; b == Tok::KwReturn || b == Tok::Assign)
-                    if (kind(o + 1) != Tok::RParen && kind(o + 1) != Tok::LBrace) refuse(o, "a compound literal is not checked: use a braced temporary, T{...}");
+                    if (kind(o + 1) != Tok::RParen && kind(o + 1) != Tok::LBrace) refuse(o, 220, "a compound literal is not checked: use a braced temporary, T{...}");
             }
             if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
-                refuse(i, "a designator into a member that is already set replaces part of it: initialize each member once");
-            if (k == Tok::KwGoto) refuse(i, word_banned("goto"));
+                refuse(i, 220, "a designator into a member that is already set replaces part of it: initialize each member once");
+            if (k == Tok::KwGoto) refuse(i, 220, word_banned("goto").text);
             // The loop's own iterators have no name for the flow walk to report.
             if (k == Tok::KwFor && n == Tok::LParen) {
                 const usize end = close(i + 1);
@@ -496,16 +496,16 @@ struct CxxTokens {
                 } while (kind(to + 1) == Tok::KwElse);
                 for (usize j = end; range && j < to; ++j)
                     if (is(j, "co_await")) {
-                        refuse(i, "the coroutine may go on in another thread, and this loop's iterators would go with it: loop over an index");
+                        refuse(i, 224, "the coroutine may go on in another thread, and this loop's iterators would go with it: loop over an index");
                         break;
                     }
             }
             // A call on this object: a declaration has a type before the name.
             if (k == Tok::Ident && t[i].sym == S_operator && n == Tok::LBrack
                 && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn))
-                refuse(i, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
+                refuse(i, 150, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
             if (k == Tok::KwTemplate) own_fields(i, refuse);
-            if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, "an expansion statement is not checked: use a loop or a fold");
+            if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, 220, "an expansion statement is not checked: use a loop or a fold");
         }
     }
 
@@ -544,7 +544,7 @@ struct CxxTokens {
             if (t[k].kind == Tok::LBrace || t[k].kind == Tok::LParen) k = close(k);
             else if (t[k].kind == Tok::Ident && types.contains(t[k].sym) && kind(k + 1) == Tok::Ident && (kind(k + 2) == Tok::Semi || kind(k + 2) == Tok::Comma)
                      && (t[k - 1].kind == Tok::Semi || t[k - 1].kind == Tok::LBrace || t[k - 1].kind == Tok::RBrace || t[k - 1].kind == Tok::Colon))
-                if (!given(t[k + 1].sym)) refuse(k + 1, "this field has no value until something sets it when T is a number: give it one, as in 'T t{};'");
+                if (!given(t[k + 1].sym)) refuse(k + 1, 16, "this field has no value until something sets it when T is a number: give it one, as in 'T t{};'");
         }
     }
     // The text can go when anything calls setenv, and there may be none: 'if (const char *h = std::getenv("HOME"))' alone keeps it to where it is known to be there.
@@ -569,7 +569,7 @@ struct CxxTokens {
                 for (usize k = then + 2; k < last; ++k) ok &= !(t[k].kind == Tok::Ident && t[k].sym == var);
             }
         }
-        if (!ok) refuse(i, "the variable may not be there, and a later setenv can free its text: name it in a condition, 'if (const char *v = std::getenv(...))', and use it only there");
+        if (!ok) refuse(i, 154, "the variable may not be there, and a later setenv can free its text: name it in a condition, 'if (const char *v = std::getenv(...))', and use it only there");
     }
     // std::ranges::f(...) is an object whose operator() runs, so the call itself names nothing.
     template <class R>
@@ -580,13 +580,13 @@ struct CxxTokens {
         if (kind(k) != Tok::Ident) return;
         StringView n = interner().name(t[k].sym);
         if (ranges && kind(k + 1) == Tok::LParen && !cxx_lib_function_listed(n) && !cxx_one_of(n, {"advance", "distance", "next", "prev"}))
-            refuse(i, "this library algorithm is not on the list of ones known to be safe: use a loop, or a listed algorithm");
+            refuse(i, 28, "this library algorithm is not on the list of ones known to be safe: use a loop, or a listed algorithm");
         // An awaited suspend_always hands nothing to anyone.
         if (const bool awaited = i > from && is(i - 1, "co_await"); k == i + 2 && !awaited && n != "byte"
             && ((cxx_unit.own_std.contains(String(n)) && !cxx_lib_class(n) && !cxx_lib_type_listed(n) && !cxx_lib_function_listed(n) && !customizable(n)) || cxx_one_of(n, {"coroutine_handle", "suspend_always", "suspend_never", "noop_coroutine", "move_only_function", "copyable_function"})))
-            refuse(i, "this library class is not on the list of ones known to be safe: use a listed class, or one of your own");
+            refuse(i, 28, "this library class is not on the list of ones known to be safe: use a listed class, or one of your own");
         if (is(i + 2, "execution") && cxx_one_of(n, {"seq", "par", "par_unseq", "unseq"}))
-            refuse(i, "a parallel algorithm runs the callable on several threads at once: leave out the execution policy");
+            refuse(i, 120, "a parallel algorithm runs the callable on several threads at once: leave out the execution policy");
     }
 };
 

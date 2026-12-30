@@ -194,7 +194,7 @@
         const Expr* e = strip(position);
         // *v.data(), which is v[0] without its check.
         if (!index && position->kind == ExprKind::Cast)
-            if (const Expr* o = cxx_owner_word(e); (o && e->ival == data_word) || cxx_string_data(e)) return report(at, "nothing checks that there is an element here: use front() or an index");
+            if (const Expr* o = cxx_owner_word(e); (o && e->ival == data_word) || cxx_string_data(e)) return report(at, 126, "nothing checks that there is an element here: use front() or an index");
         bool any = false, moved = index;
         if (e->kind == ExprKind::Add) moved = !(e->b->kind == ExprKind::Int && !e->b->ival), e = strip(e->a);
         const Var* v = iterator_in(e, &any);
@@ -202,8 +202,8 @@
         if (!any || (v && loop_temps.contains(v))) return;
         const Type* t = CxxTypes::pointee(v ? v->ty : e->ty);
         if (const CxxClass* k = ty.cls(t); k && k->view && !k->name.contains("contig_iter") && !k->name.ends_with("reverse_iterator"))
-            return report(at, "nothing checks an iterator of this container against its end: use a range-for loop, or look the key up with contains() and at()");
-        if (!v || moved || !st.in_range.contains(v)) report(at, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
+            return report(at, 145, "nothing checks an iterator of this container against its end: use a range-for loop, or look the key up with contains() and at()");
+        if (!v || moved || !st.in_range.contains(v)) report(at, 145, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
     }
     // Set while evaluating what a reference is made from: *it is then just the pointer inside the iterator, read by nobody yet.
     bool referring = false;
@@ -219,7 +219,7 @@
         if (v) st.in_range.erase(v);
         if (const Expr* x = strip(e->a); x->kind == ExprKind::Var) st.sizes.drop({var_of(x), {}});
         if (!any && e->a->ty->is_ptr() && !(strip(e->a)->kind == ExprKind::Var && strip(e->a)->var->is_temp))
-            report(e->loc, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
+            report(e->loc, 55, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
         return r;
     }
     // After 'it != v.end()', it can be read.
@@ -310,7 +310,7 @@
     }
     void needs_element(const CxxLoans& l, SrcLoc at) {
         CxxPlace of;
-        if (!holds_element(l) || (proving && !(container_at(l, &of) && st.sizes.asked.contains(of)))) report(at, "nothing checks that there is an element to remove: test empty() just before");
+        if (!holds_element(l) || (proving && !(container_at(l, &of) && st.sizes.asked.contains(of)))) report(at, 4, "nothing checks that there is an element to remove: test empty() just before");
     }
     // After push_back() there is one.
     void library_added(const Expr* e) {
@@ -396,22 +396,22 @@
             // A container or span made from a pointer, for as many elements as it is told.
             if (made && (made->name == "std::span" || (made->lib && made->lib->members.size() > 8)) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i)
                 && made->name != "std::basic_string" && made->name != "std::basic_string_view")
-                return report(e->args()[i]->loc, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
+                return report(e->args()[i]->loc, 30, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
             const SrcLoc at = e->args()[i]->loc;
             if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[i])); k && !k->name.contains("contig_iter") && !k->name.ends_with("reverse_iterator") && !k->name.ends_with("move_iterator"))
-                return report(at, "nothing checks an iterator of this container against its end: pass the container to a std::ranges function, use a range-for loop, or erase by key");
+                return report(at, 145, "nothing checks an iterator of this container against its end: pass the container to a std::ranges function, use a range-for loop, or erase by key");
             const Spot x = spot(e->args()[i]);
             const bool text = c.method && !c.ctor && c.cls == "std::basic_string", position = c.method && !c.ctor && !cxx_one_of(c.member, {"assign", "append"}) && i == first;
             if (i + 1 < n && iter(i + 1) && !(position && c.member != "erase" && c.member != "replace")) {
                 usize last = i + 1;
                 Spot y = spot(e->args()[last]);
                 if (last + 1 < n && iter(last + 1) && cxx_one_of(c.member, {"rotate", "nth_element", "partial_sort", "inplace_merge"})) {
-                    if (y.kind == '?' || !one_container(x, y)) return report(e->args()[last]->loc, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
+                    if (y.kind == '?' || !one_container(x, y)) return report(e->args()[last]->loc, 133, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
                     y = spot(e->args()[++last]);
                 }
                 if (text || (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
-                    return report(at, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
+                    return report(at, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
                 i = last;
                 continue;
             }
@@ -419,20 +419,20 @@
                 const Spot here{'b', value_quiet(e->args()[self]).loans};
                 const bool adds = c.member.starts_with("insert") || c.member.starts_with("emplace");
                 const bool ok = !text && one_container(x, here) && (adds ? x.kind == 'b' || x.kind == 'e' : x.kind == 'v' || (x.kind == 'b' && holds_element(here.of)));
-                if (!ok) return report(at, adds ? "nothing checks that this position is inside the container: insert at begin() or end()" : "nothing checks that there is an element at this position: compare the iterator with end() first, or use std::erase");
+                if (!ok) return report(at, 133, adds ? "nothing checks that this position is inside the container: insert at begin() or end()" : "nothing checks that there is an element at this position: compare the iterator with end() first, or use std::erase");
                 continue;
             }
             // An algorithm that writes over the range it reads.
             if (x.kind == 'b' && i >= first + 2 && !c.method && iter(i - 2) && one_container(x, spot(e->args()[i - 2])) && spot(e->args()[i - 2]).kind == 'b') continue;
-            if (x.kind != 'v' && !(c.member == "iter_swap" && x.kind == 'b' && holds_element(x.of))) report(at, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
+            if (x.kind != 'v' && !(c.member == "iter_swap" && x.kind == 'b' && holds_element(x.of))) report(at, 133, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
         }
     }
     // Members that take an element away without looking whether there is one, and views made longer than what they view.
     void unchecked(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize first, usize n) {
         if (!c.std || !c.method || !ty.built_in_call(e->fn)) return;
-        if (c.member == "operator[]" && (c.cls == "std::unique_ptr" || c.cls == "std::shared_ptr")) return report(e->loc, "a smart pointer to an array does not know its length, so nothing checks this index: use std::vector");
+        if (c.member == "operator[]" && (c.cls == "std::unique_ptr" || c.cls == "std::shared_ptr")) return report(e->loc, 147, "a smart pointer to an array does not know its length, so nothing checks this index: use std::vector");
         if (c.cls == "std::array" && (c.member == "front" || c.member == "back") && std::ranges::any_of(CxxTypes::bare(f->cls)->sd->fields, [](const Field& x) { return x.ty->kind == TypeKind::Array && !x.ty->count; }))
-            return report(e->loc, "this array has no elements");
+            return report(e->loc, 36, "this array has no elements");
         if (c.cls == "std::span") {
             // A span's length as part of its type is taken on trust when the span is made from one that has its own.
             auto extent = [](const Type* t) {
@@ -445,7 +445,7 @@
             const bool trims = !c.ctor && n == first && cxx_one_of(c.member, {"first", "last", "subspan"});
             const Type* pt = c.ctor && n > first ? CxxTypes::pointee(f->ty->params[first]) : nullptr;
             const bool sized = pt && (pt->kind == TypeKind::Array || (pt->sd && ty.cls(pt)->name == "std::array") || (pt->sd && ty.cls(pt)->name == "std::span" && !extent(pt)));
-            if (trims || (c.ctor && n > first && !extent(f->cls) && !sized)) report(e->loc, "nothing checks that the span is this long: use a span of any length, and its members that take a count");
+            if (trims || (c.ctor && n > first && !extent(f->cls) && !sized)) report(e->loc, 28, "nothing checks that the span is this long: use a span of any length, and its members that take a count");
             return;
         }
         if (!(c.member.starts_with("pop") || c.member.starts_with("remove_"))) return;
@@ -477,7 +477,7 @@
                     if (o->kind == ExprKind::AddrOf) o = strip(o->a);
                     for (usize k = c.method ? n : self; k < n; ++k)
                         if (k != i && (std::ranges::any_of(inner[k], [&](const CxxHeld& y) { return y.loan.place.held_by(x); }) || std::ranges::any_of(direct[k], [&](const CxxHeld& y) { return !y.loan.place.root->is_temp && overlaps(y.loan.place, x); })))
-                            report(e->loc, "this adds to the container it is reading, which can move what it reads: collect the new elements in another one first");
+                            report(e->loc, 1, "this adds to the container it is reading, which can move what it reads: collect the new elements in another one first");
                     change(x, e->loc, true, o->kind == ExprKind::Var ? var_of(o) : nullptr);
                     // What the algorithm read may be, or may hold, what the new elements borrow.
                     if (!ty.borrows(CxxTypes::element_of(CxxTypes::pointee(x.root->ty)))) continue;
@@ -517,7 +517,7 @@
         if (cxx_string_data(e)) return true;
         return e->kind != ExprKind::Var || e->var->is_temp;
     }
-    void no_rule(SrcLoc at, const String& what) { report(at, "--strict has no rule for " + what + " yet: use another way to write this"); }
+    void no_rule(SrcLoc at, const String& what) { report(at, 28, "--strict has no rule for " + what + " yet: use another way to write this"); }
     // The library's classes whose fields are part of what they promise; the others' are read by their own functions only.
     bool library_storage(const Type* t) {
         const CxxClass* k = ty.cls(t);
@@ -553,7 +553,7 @@
             if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
             for (const CxxHeld& a : self)
                 for (const CxxHeld& b : with)
-                    if (!a.loan.place.root->is_temp && overlaps(a.loan.place, b.loan.place)) return report(x->loc, "this argument is part of what the call changes, or may be: copy it to a variable first");
+                    if (!a.loan.place.root->is_temp && overlaps(a.loan.place, b.loan.place)) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
         }
     }
 
@@ -580,10 +580,10 @@
         // An iterator of a list, map, set or deque says nothing of where its container ends.
         if (name.starts_with("__ftl_range_assign") && args.size() >= 3)
             if (const CxxClass* k = ty.cls(CxxTypes::pointee(e->fn->ty->params.back())); k && k->std && std::ranges::any_of(Vec<StringView>{"list", "map", "set", "deque", "tree", "hash", "node"}, [&](StringView w) { return k->name.contains(w); }))
-                report(e->loc, "nothing checks that these two iterators belong to one container: add the elements in a loop");
+                report(e->loc, 144, "nothing checks that these two iterators belong to one container: add the elements in a loop");
         if (name.starts_with("__ftl_range_assign") && args.size() >= 3)
             if (const Spot x = spot(args[args.size() - 2]), y = spot(args.back()); (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
-                report(args[args.size() - 2]->loc, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
+                report(args[args.size() - 2]->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
         Vec<CxxLoans> a(args.size());
         CxxLoans read_from;
         auto does = [&](usize i) {
@@ -599,9 +599,9 @@
             use(a[i]);
             if (d == '.' || (strip(args[i])->ty->is_arith() && a[i].empty())) continue;
             if (d == 't' && !sized_text(args[i], i + 1 < args.size() ? args[i + 1] : nullptr))
-                report(e->loc, "nothing checks where the text at this raw pointer ends: use a std::string_view");
+                report(e->loc, 30, "nothing checks where the text at this raw pointer ends: use a std::string_view");
             if (d == 'z' && !ends_in_zero(args[i]))
-                report(e->loc, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
+                report(e->loc, 30, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
             for (const CxxHeld& h : a[i]) read(h.loan.place, args[i]->loc, true);
             if (d == 'r' || d == 't') cxx_add(read_from, content(a[i]));
             for (usize k = 0; k < i; ++k)
@@ -609,7 +609,7 @@
                     for (const CxxHeld& x : a[k])
                         for (const CxxHeld& y : a[i])
                             if (overlaps(x.loan.place, y.loan.place) && !x.loan.place.root->is_temp)
-                                report(e->loc, "what is read here is part of what this changes, or may be: copy it to a variable first");
+                                report(e->loc, 1, "what is read here is part of what this changes, or may be: copy it to a variable first");
         }
         // An argument read here can borrow from the string or vector that is about to change; it was read first.
         const bool emptied = args.size() > 1 && does(0) == 'o' && strip(args[1])->kind == ExprKind::Int && !strip(args[1])->ival && rule.contains('0');

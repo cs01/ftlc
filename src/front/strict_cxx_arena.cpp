@@ -39,10 +39,11 @@ struct CxxArena {
     const Var* ret = nullptr;
     UnorderedSet<u64> told;
 
-    void report(SrcLoc at, const String& text) {
+    void report(SrcLoc at, const CxxSays& s) { report(at, s.code, s.text); }
+    void report(SrcLoc at, int code, const String& text) {
         if (!cxx_unit.sites.contains(CxxUnit::key(at))) at = now;
         if (!cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || diag_line_in_system_header(at.line) || !told.insert(CxxUnit::key(at)).second) return;
-        error(at, "{}", text);
+        cxx_error(at, code, text);
     }
     static const Expr* strip(const Expr* e) {
         while ((e->kind == ExprKind::Cast && e->a) || (e->kind == ExprKind::Comma && e->b)) e = e->kind == ExprKind::Cast ? e->a : e->b;
@@ -124,8 +125,8 @@ struct CxxArena {
     }
     static bool taken(const Type* t) { return t->copy_in || (t->kind == TypeKind::Ref && t->rref) || t->kind == TypeKind::Struct; }
 
-    static constexpr const char* held_text = "this holds a container that is on an arena, and nothing says so: use the std::pmr container, which gives its elements its own memory resource, or put copies in";
-    static constexpr const char* member_text = "a std::pmr member is taken to be on the default memory resource, and this one may be on an arena: copy the elements into it";
+    static constexpr CxxSays held_text = {26, "this holds a container that is on an arena, and nothing says so: use the std::pmr container, which gives its elements its own memory resource, or put copies in"};
+    static constexpr CxxSays member_text = {214, "a std::pmr member is taken to be on the default memory resource, and this one may be on an arena: copy the elements into it"};
     void held(const Var* into) {
         const auto at = declared.find(into);
         report(at != declared.end() && !into->is_temp ? at->second : now, held_text);
@@ -139,12 +140,12 @@ struct CxxArena {
     void returned(const Origin& o) {
         if (!container(ret->ty)) return;
         for (const Var* v : o.on)
-            if (!(resource(v->ty) && param(v))) report(o.at, resource(v->ty) ? "this container is returned, and its memory is in an arena that is destroyed when the function returns: return a copy" : "the container this is taken from may be on its caller's arena: return a copy");
+            if (!(resource(v->ty) && param(v))) report(o.at, 215, resource(v->ty) ? "this container is returned, and its memory is in an arena that is destroyed when the function returns: return a copy" : "the container this is taken from may be on its caller's arena: return a copy");
     }
     // A container is built at dest.
     void built(const Expr* dest, Origin o, SrcLoc loc) {
         if (!o.plain() && !o.at.line) o.at = declared.contains(whole(dest)) ? now : loc;
-        if (o.unseen) report(loc, "nothing shows how long this memory resource lives: use std::pmr::get_default_resource(), an arena declared in this function, or a parameter marked [[clang::lifetimebound]]");
+        if (o.unseen) report(loc, 211, "nothing shows how long this memory resource lives: use std::pmr::get_default_resource(), an arena declared in this function, or a parameter marked [[clang::lifetimebound]]");
         o.unseen = false;
         const Var* d = whole(dest);
         if (d && d == ret) return returned(o);
@@ -187,7 +188,7 @@ struct CxxArena {
             if (y < n && (on || container(f->ty->params[self]))) {
                 const Origin a = of(e->args()[self]), b = of(e->args()[y]);
                 const bool same = !a.unseen && !b.unseen && !(a.moved && !a.plain()) && !(b.moved && !b.plain()) && a.on.size() == b.on.size() && a.on.size() <= 1 && std::ranges::equal(a.on, b.on);
-                if (!same) report(e->loc, "these containers may be on different memory resources, and each would then free memory of the other: copy the elements across");
+                if (!same) report(e->loc, 212, "these containers may be on different memory resources, and each would then free memory of the other: copy the elements across");
                 return;
             }
         }
@@ -202,7 +203,7 @@ struct CxxArena {
         for (usize i = first; i < n; ++i) {
             const Type* pt = f->ty->params[i];
             if (resource(pt) && c.std && !(own && resource(own)) && !of(e->args()[i]).plain())
-                report(e->loc, "this makes an object on an arena out of sight: declare the container here, from the arena");
+                report(e->loc, 32, "this makes an object on an arena out of sight: declare the container here, from the arena");
             if (!container(pt) || !taken(pt)) continue;
             // A container on a resource gives its elements the same one, and assignment keeps the target's.
             if (on && !c.op_assign) continue;
@@ -210,8 +211,7 @@ struct CxxArena {
             if (o.on.empty() || (on && whole_object(e->args()[self]))) continue;
             const Var* into = own && c.std ? root(e->args()[self]) : nullptr;
             const auto at = declared.find(into);
-            report(at != declared.end() && !into->is_temp ? at->second : e->loc, into ? held_text
-                                                      : "a std::pmr parameter taken by value is on the default memory resource, and this one may be on an arena: pass a copy");
+            report(at != declared.end() && !into->is_temp ? at->second : e->loc, into ? held_text : CxxSays{214, "a std::pmr parameter taken by value is on the default memory resource, and this one may be on an arena: pass a copy"});
         }
         if (c.sret) {
             Origin o;
@@ -264,8 +264,8 @@ struct CxxArena {
         if (s->kind == StmtKind::Decl && s->var) declared[s->var] = now;
         if (s->kind == StmtKind::Decl && s->var && s->var->loc.line && !s->var->is_temp) {
             const Type* t = s->var->ty;
-            if (allocator(t)) report(s->var->loc, "nothing follows an allocator kept on its own: give the container the memory resource");
-            else if (resource(t) && t->kind == TypeKind::Ptr) report(s->var->loc, "nothing follows a pointer to a memory resource: pass the arena itself where the container is declared");
+            if (allocator(t)) report(s->var->loc, 28, "nothing follows an allocator kept on its own: give the container the memory resource");
+            else if (resource(t) && t->kind == TypeKind::Ptr) report(s->var->loc, 211, "nothing follows a pointer to a memory resource: pass the arena itself where the container is declared");
         }
         stmt(s->init), expr(s->expr);
         // 'return V(&arena)' builds the result in place, as a value nothing in the tree uses.
@@ -283,7 +283,7 @@ struct CxxArena {
         stmt(body);
         for (const Release& r : releases)
             for (const Var* w : r.on)
-                if (w != r.arena && last[w] > r.when) report(made[w].at, "the arena this is on is released while the container is still there, and its destructor reads that memory: end the container's scope first");
+                if (w != r.arena && last[w] > r.when) report(made[w].at, 4, "the arena this is on is released while the container is still there, and its destructor reads that memory: end the container's scope first");
     }
 };
 //@end

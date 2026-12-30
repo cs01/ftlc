@@ -97,6 +97,17 @@ bool cxx_builtin_known(StringView cls, StringView member);
 StringView cxx_runtime_effects(StringView name);
 bool cxx_lib_type_listed(StringView name);
 bool cxx_lib_function_listed(StringView name);
+// Safe C++'s number for the mistake (SafeCXXErrors.def there), which its page of errors explains; 0 when it has none.
+struct CxxSays {
+    int code;
+    const char* text;
+};
+inline void cxx_error(SrcLoc at, int code, const String& text) {
+    if (!code) return error(at, "{}", text);
+    const String n = std::to_string(code);
+    error(at, "{} [SCX{}]", text, String(4 - n.size(), '0') + n);
+}
+
 inline bool cxx_reserved(StringView n) { return n.starts_with("__") || (n.size() > 1 && n[0] == '_' && n[1] >= 'A' && n[1] <= 'Z'); }
 
 // A qualified name with the unit's own library back under its real name and inline namespaces left out.

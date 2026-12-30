@@ -112,7 +112,7 @@
             default: return;
         }
     }
-    static constexpr const char* unproven = "nothing before this shows it is inside the container, which __bounds_proven asks for: test the index against size() first";
+    static constexpr CxxSays unproven = {228, "nothing before this shows it is inside the container, which __bounds_proven asks for: test the index against size() first"};
     static i64 array_count(const Type* t) {
         t = CxxTypes::pointee(t);
         const Type* of = CxxTypes::element_of(t);
@@ -160,7 +160,7 @@
         if (c.member == "operator*" || c.member == "operator->") {
             const Expr* o = strip(args[self]);
             if (o->kind == ExprKind::AddrOf) o = strip(o->a);
-            if (k->name.contains("iter") && !(o->kind == ExprKind::Var && o->var->is_temp)) report(e->loc, "nothing shows this iterator is inside its container, which __bounds_proven asks for: index the container instead");
+            if (k->name.contains("iter") && !(o->kind == ExprKind::Var && o->var->is_temp)) report(e->loc, 228, "nothing shows this iterator is inside its container, which __bounds_proven asks for: index the container instead");
             return;
         }
         const bool map = k->name.contains("map"), known = container_at(value_quiet(args[self]).loans, &of);
@@ -176,7 +176,7 @@
             } else if (k->name != "std::array" && !(known && (c.member == "operator[]" ? n > self + 1 && inside(term(args[self + 1]), of, false) : inside({nullptr, 0, true}, of, true)))) report(e->loc, unproven);
         } else if (cxx_one_of(c.member, {"subspan", "first", "last", "remove_prefix", "remove_suffix"})) {
             const i64 a = constant(self + 1), b = c.member == "subspan" && !(n > self + 2 && widened(args[self + 2])->kind == ExprKind::Int && widened(args[self + 2])->ival == -1) ? constant(self + 2) : 0;
-            if (!known || a < 0 || b < 0 || !(st.sizes.enough(of, a + b) || (a + b <= 1 && st.sizes.asked.contains(of)))) report(e->loc, "nothing before this shows the view is this long, which __bounds_proven asks for: test size() first");
+            if (!known || a < 0 || b < 0 || !(st.sizes.enough(of, a + b) || (a + b <= 1 && st.sizes.asked.contains(of)))) report(e->loc, 228, "nothing before this shows the view is this long, which __bounds_proven asks for: test size() first");
         }
     }
     // A view made shorter by a constant.

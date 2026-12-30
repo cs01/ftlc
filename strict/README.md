@@ -86,7 +86,7 @@ int grow(std::vector<int> &v) {
 ```
 
 ```
-error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value
+error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
 ```
 
 Accepted, with the reference taken after the vector grows:
@@ -116,7 +116,7 @@ std::string_view name() {
 ```
 
 ```
-error: 's' is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value
+error: 's' is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value [SCX0215]
 ```
 
 Accepted, returning the string itself:
@@ -141,7 +141,7 @@ int third(const int *p) {
 ```
 
 ```
-error: nothing checks that this index is inside the array: use std::array, std::vector or std::span
+error: nothing checks that this index is inside the array: use std::array, std::vector or std::span [SCX0036]
 ```
 
 Accepted, with a span, whose index is checked when the program runs:
@@ -169,7 +169,7 @@ std::string twice(std::string s) {
 ```
 
 ```
-error: 's' was moved from and is used again: assign it a new value first, or use the object it moved to
+error: 's' was moved from and is used again: assign it a new value first, or use the object it moved to [SCX0217]
 ```
 
 Accepted, with a copy:
@@ -183,6 +183,10 @@ std::string twice(std::string s) {
     return t + s;
 }
 ```
+
+C++ errors end in Safe C++'s code for the mistake, such as `[SCX0004]`. Its
+[error pages](https://github.com/safe-c-project/safe-c/blob/main/safe-c-docs/errors.md) show how to fix each one. C errors
+don't have codes yet.
 
 There are also rules for null pointers, uninitialized variables, leaks, tagged unions, locks and unsafe casts.
 
