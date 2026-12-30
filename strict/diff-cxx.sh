@@ -6,7 +6,7 @@
 set -u
 top=$(cd "$(dirname "$0")/.." && pwd); cd "$top" || exit 2
 # A new name each run: the podman VM can go on serving what a path held before, a compiler too.
-rm -rf "$top/build/diff-cxx"; name=build/diff-cxx/$$ out=$top/build/diff-cxx/$$; mkdir -p "$out/cases"
+rm -rf "$top"/build/diff-cxx*; name=build/diff-cxx-$$ out=$top/$name; mkdir -p "$out/cases"
 [ -x build/ftlc-base ] || { echo "no build/ftlc-base: copy build/ftlc there before the change"; exit 2; }
 bun strict/gen-cxx.ts --n "${N:-4000}" --seed "${SEED:-1}" --write "$out/cases" || exit 2
 cp strict/tests/cxx/*.cpp "$out/cases"

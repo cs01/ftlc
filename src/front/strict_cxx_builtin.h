@@ -378,7 +378,8 @@
         };
         return a.of.size() == 1 && b.of.size() == 1 && root(a) == root(b);
     }
-    void library_iterators(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize first, usize n) {
+    void library_iterators(const CxxSite& site) {
+        const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
         if (!ty.built_in_call(f)) return;
         // They may be compared and assigned.
         if (!c.ctor && !c.dtor && c.op != CxxOp::Equal && c.op != CxxOp::Unequal && !c.op_assign)
@@ -427,7 +428,8 @@
         }
     }
     // Members that take an element away without looking whether there is one, and views made longer than what they view.
-    void unchecked(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize first, usize n) {
+    void unchecked(const CxxSite& x) {
+        auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
         if (!c.std || !c.method || !ty.built_in_call(e->fn)) return;
         if (c.op == CxxOp::Index && ty.is(f->cls, CxxIs::Smart)) return report(e->loc, 147, "a smart pointer to an array does not know its length, so nothing checks this index: use std::vector");
         if (ty.is(f->cls, CxxIs::Array) && c.does(CxxAct::Ends) && std::ranges::any_of(CxxTypes::bare(f->cls)->sd->fields, [](const Field& x) { return x.ty->kind == TypeKind::Array && !x.ty->count; }))
@@ -450,7 +452,8 @@
         if (c.does(CxxAct::TakesOne)) needs_element(value_quiet(e->args()[self]).loans, e->loc);
     }
     // A call that may move an iterator, or shorten a view, it is given.
-    void moved_on(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize n) {
+    void moved_on(const CxxSite& site) {
+        const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
         for (usize i = self; i < n; ++i) {
             const Expr* o = strip(e->args()[i]);
             if (o->kind == ExprKind::AddrOf) o = strip(o->a);
@@ -461,8 +464,9 @@
         }
     }
     // Writing through a std::back_inserter changes the container.
-    void inserting(const Expr* e, const Func* f, const CxxCallee& c, const Vec<CxxLoans>& direct, const Vec<CxxLoans>& inner, usize self, usize n) {
-        if (c.ctor || c.dtor) return;
+    void inserting(const CxxSite& site) {
+        const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
+        if (!c.std || c.ctor || c.dtor) return;
         for (usize i = self; i < n; ++i)
             if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[i])); k && k->is(CxxIs::Inserter)) {
                 CxxLoans into = inner[i];
@@ -491,14 +495,13 @@
     }
 
     // A std::string put where the element type is a view: the element is made from it, and borrows it.
-    void view_of_owner(const Expr*, const Func* f, const CxxCallee& c, usize i, const CxxLoans& direct, CxxLoans& inner) {
-        const Type* pt = f->ty->params[i];
+    void view_of_owner(CxxSite& x, usize i) {
+        const Type* pt = x.f->ty->params[i];
         const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
         if (!k || !k->owner || k->borrows || pt->kind != TypeKind::Ref) return;
         bool views = false;
-        CxxTypes::each_bound(c.on ? c.on : CxxTypes::bare(f->cls)->sd, [&](const Type* t) { views |= ty.borrows(t); });
-        if (!views) return;
-        for (CxxHeld h : direct) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(inner, {h});
+        CxxTypes::each_bound(x.c.on ? x.c.on : CxxTypes::bare(x.f->cls)->sd, [&](const Type* t) { views |= ty.borrows(t); });
+        if (views) cxx_add(x.inner[i], stepped(x.direct[i]));
     }
 
     // ---- Calls of the runtime
