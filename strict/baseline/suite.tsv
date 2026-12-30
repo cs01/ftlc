@@ -33,7 +33,7 @@ cxx:SemaCXX/safe-cxx-bounds-proven.cpp#flag.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-bounds-proven.cpp#use.cpp	1	40	0	0
 cxx:SemaCXX/safe-cxx-call-view-containers.cpp#use.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-callable-result.cpp#use.cpp	1	16	4	0
-cxx:SemaCXX/safe-cxx-capture-by-param.cpp#use.cpp	1	9	1	0
+cxx:SemaCXX/safe-cxx-capture-by-param.cpp#use.cpp	1	10	0	0
 cxx:SemaCXX/safe-cxx-captureless-lambda.cpp#use.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-cast-move.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-catch-fail-closed.cpp	1	12	0	0
@@ -44,7 +44,7 @@ cxx:SemaCXX/safe-cxx-census-refused.cpp#objc.mm	1	0	1	1
 cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	0	0	2	0
 cxx:SemaCXX/safe-cxx-census-refused.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#only-tasks.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-co-await.cpp#use.cpp	1	17	2	0
+cxx:SemaCXX/safe-cxx-co-await.cpp#use.cpp	1	18	1	0
 cxx:SemaCXX/safe-cxx-compare-addresses.cpp	1	9	0	0
 cxx:SemaCXX/safe-cxx-comparison-writes.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-conditional-uninitialized.cpp	1	1	0	0
@@ -57,7 +57,7 @@ cxx:SemaCXX/safe-cxx-coro-shareable.cpp#use.cpp	1	8	3	0
 cxx:SemaCXX/safe-cxx-coroutine-generator.cpp#use.cpp	1	14	0	0
 cxx:SemaCXX/safe-cxx-ctor-base-delegating-escape.cpp#use.cpp	1	4	0	0
 cxx:SemaCXX/safe-cxx-dangling-inferred-contract.cpp	1	1	1	0
-cxx:SemaCXX/safe-cxx-deep-base-callable.cpp#use.cpp	0	0	1	0
+cxx:SemaCXX/safe-cxx-deep-base-callable.cpp#use.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-emptied-param.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-erased-call-and-owner-arrow.cpp#use.cpp	1	9	0	0
 cxx:SemaCXX/safe-cxx-exchange-view-containers.cpp#use.cpp	1	3	1	0
@@ -72,12 +72,12 @@ cxx:SemaCXX/safe-cxx-invalid-noreturn.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-invalidation-message.cpp#use.cpp	1	2	0	1
 cxx:SemaCXX/safe-cxx-issues-225-228.cpp#use.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-issues-231-232.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-iterator-pair-overlap.cpp#use.cpp	1	2	1	0
-cxx:SemaCXX/safe-cxx-iterator-params-alias.cpp#use.cpp	0	0	3	0
+cxx:SemaCXX/safe-cxx-iterator-pair-overlap.cpp#use.cpp	1	3	0	0
+cxx:SemaCXX/safe-cxx-iterator-params-alias.cpp#use.cpp	1	1	2	0
 cxx:SemaCXX/safe-cxx-lambda-capture-ref-param.cpp#use.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-library-apinotes.cpp#use.cpp	1	2	0	0
-cxx:SemaCXX/safe-cxx-library-callable-contract.cpp#use.cpp	1	7	1	0
-cxx:SemaCXX/safe-cxx-library-callable-views.cpp#use.cpp	1	1	1	0
+cxx:SemaCXX/safe-cxx-library-callable-contract.cpp#use.cpp	1	8	0	0
+cxx:SemaCXX/safe-cxx-library-callable-views.cpp#use.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-library-default-borrow.cpp#use.cpp	1	10	0	0
 cxx:SemaCXX/safe-cxx-library-effect-notes.cpp#spelled.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-library-kind-attr.cpp	1	3	0	0
@@ -85,7 +85,7 @@ cxx:SemaCXX/safe-cxx-library-list-siblings.cpp#use.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-library-roles.cpp	1	3	1	0
 cxx:SemaCXX/safe-cxx-main-args.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-merge-points.cpp#coro.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-merge-points.cpp#use.cpp	1	10	2	0
+cxx:SemaCXX/safe-cxx-merge-points.cpp#use.cpp	1	11	1	0
 cxx:SemaCXX/safe-cxx-move-out-of-element.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-nonnull-members-ok.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-nonnull-members.cpp	1	47	0	0
@@ -93,10 +93,10 @@ cxx:SemaCXX/safe-cxx-nonnull-ref-params-ok.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-nonnull-ref-params.cpp	1	19	0	0
 cxx:SemaCXX/safe-cxx-null-result.cpp	1	8	0	0
 cxx:SemaCXX/safe-cxx-nullability-errors.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	6	1	0
+cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	7	0	0
 cxx:SemaCXX/safe-cxx-optional-rvalue-element-assign.cpp#use.cpp	1	5	1	0
 cxx:SemaCXX/safe-cxx-other-compilers.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-outparam-flow.cpp#use.cpp	1	6	2	1
+cxx:SemaCXX/safe-cxx-outparam-flow.cpp#use.cpp	1	7	1	1
 cxx:SemaCXX/safe-cxx-overlap-single-error.cpp#use.cpp	1	14	0	0
 cxx:SemaCXX/safe-cxx-owner-assign-other.cpp#use.cpp	1	4	0	0
 cxx:SemaCXX/safe-cxx-owner-private-base.cpp#use.cpp	1	2	3	0
@@ -137,9 +137,9 @@ cxx:SemaCXX/safe-cxx-unwind-extended-temporary.cpp	1	8	0	0
 cxx:SemaCXX/safe-cxx-use-after-move-reinit.cpp	1	6	0	0
 cxx:SemaCXX/safe-cxx-view-container-loop.cpp#use.cpp	1	12	1	0
 cxx:SemaCXX/safe-cxx-view-container-overlap.cpp#use.cpp	1	27	3	1
-cxx:SemaCXX/safe-cxx-view-element-return.cpp#use.cpp	1	4	1	0
+cxx:SemaCXX/safe-cxx-view-element-return.cpp#use.cpp	1	5	0	0
 cxx:SemaCXX/safe-cxx-view-field-fix.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-view-self-return.cpp#use.cpp	1	1	2	0
+cxx:SemaCXX/safe-cxx-view-self-return.cpp#use.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-view-substr-return.cpp	1	3	0	0
 cxx:SemaCXX/safe-cxx-void-cast-discard.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-x86-asm.cpp	1	23	0	0
