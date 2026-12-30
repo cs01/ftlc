@@ -627,6 +627,9 @@ void Parser::check_views(Func* f, usize body_start) {
             view_cands_[w++] = c;
             continue;
         }
+        // --strict looks at some functions only after this, and it finds every borrow this does.
+        if (strict_cxx && strict_cxx_prologue() && !cxx_unit.in_unsafe(toks_[c.vec_at].loc())) continue;
+        if (strict_cxx_told_.contains(CxxUnit::key(toks_[c.vec_at].loc()))) continue;
         StringView vn = interner().name(c.vec);
         if (c.ref == 0 || c.loop) {
             usize k = c.from;

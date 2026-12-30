@@ -187,6 +187,9 @@ units.forEach((u, i) => {
       const d = JSON.parse(l);
       if (d.severity !== "error") continue;
       // An error in a header that is not part of the test is a refusal of the unit, on no line of its own.
+      // Safe C++ puts an error about a borrow the caller made at the parameter; ours is at the use and shows the parameter.
+      const given = d.notes?.find((n: {message: string}) => n.message == "given to the function here");
+      if (given) d.line = given.line;
       const own = d.file && String(d.file).endsWith("/" + file), cut = `/tmp/s/${i}/`;
       const at = own ? `${d.line}` : String(d.file).startsWith(cut) ? `${String(d.file).slice(cut.length)}:${d.line}` : "0";
       if (outside.get(u.id)?.has(at)) continue;

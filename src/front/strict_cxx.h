@@ -25,6 +25,7 @@
         return const_cast<Var*>(v)->bf() || any_of(lambdas_, [v](const LambdaCtx* L) { return any_of(L->init_exprs, [v](const auto& x) { return x.first == v; }); });
     }
     usize strict_cxx_inits_ = 0; // how many of them had their field initializers parsed
+    UnorderedSet<u64> strict_cxx_told_; // borrows with an error that shows them, so that -Witerator-invalidation does not say it again
     void strict_cxx_classes();
     void strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc);
     void strict_cxx_globals();

@@ -28,6 +28,9 @@ echo "#include <noted_wrong/lib.h>" > /tmp/wrong.cpp
 want=$(grep -n "# refused" strict/tests/cxx/sys/$n | cut -d: -f1 | sort)
 got=$(build/ftlc -std=c++20 -ferror-limit=0 --strict -fsyntax-only -isystem strict/tests/cxx/sys -fapinotes -include strict/include/safec.h /tmp/wrong.cpp 2>&1 | grep -o "$n:[0-9]*" | sed "s/.*://" | sort -u)
 [ -n "$want" ] && [ "$want" = "$got" ] || { echo "$n: errors expected at lines" $want", found at" $got; bad=1; }
+# What a borrow error shows.
+m=strict/tests/cxx/messages/borrow
+build/ftlc -std=c++20 -ferror-limit=0 --strict -fsyntax-only $m.cpp 2>&1 | diff $m.txt - || { echo "$m.cpp: the messages changed"; bad=1; }
 # Indexes are left to checks made as the program runs, so those have to be in the build.
 checks=$(grep -c "^        case .*: return" strict/tests/cxx/checked-access.cpp) set=
 if build/ftlc -std=c++20 --strict -I strict/include -isystem strict/tests/cxx/sys -fapinotes -include strict/include/safec.h strict/tests/cxx/checked-access.cpp -o /tmp/checked >/dev/null 2>&1 && [ "$(/tmp/checked)" = "read 0" ]; then

@@ -593,6 +593,7 @@ struct CxxLoan {
     bool iter = false;  // an iterator, which ends when elements are added
     bool writes = true; // what it points to can change through it
     u8 frozen = 0;      // reached through 1: a const unique_ptr, 2: a shared_ptr, 3: a reference already refused
+    SrcLoc made{};      // where a borrow through a reference was made, for messages: two that differ only in this are the same
     bool operator==(const CxxLoan& o) const {
         return place == o.place && CxxUnit::key(at) == CxxUnit::key(o.at) && iter == o.iter && writes == o.writes && frozen == o.frozen;
     }
@@ -749,7 +750,8 @@ struct CxxFlow {
     const Var* ret = nullptr;
     const Var* frame = nullptr; // a coroutine's parameters, which live in it
     const Var* extended = nullptr;
-    SrcLoc now{}; // the statement being followed
+    SrcLoc now{};  // the statement being followed
+    SrcLoc seen{}; // the last expression of it looked at
 
     // The variable e names. A range-for's iterators are built by begin() and end() in place, under a second name for the same variable.
     static const Var* var_of(const Expr* e) {
@@ -758,10 +760,26 @@ struct CxxFlow {
         return v;
     }
     void report(SrcLoc at, const CxxSays& s) { report(at, s.code, s.text); }
-    void report(SrcLoc at, int code, const String& text) {
-        if (!cxx_unit.sites.contains(CxxUnit::key(at))) at = now; // code the front end made has no place of its own
+    // Another place an error shows, and what happens there.
+    struct Also {
+        SrcLoc at;
+        const char* what;
+    };
+    UnorderedSet<u64> lent_at; // where the parameters are that borrow
+    SrcLoc written(SrcLoc at) const { return cxx_unit.sites.contains(CxxUnit::key(at)) ? at : now; } // code the front end made has no place of its own
+    void report(const CxxLoan& l, int code, const String& text, InitList<Also> also = {}) { report(l.at, code, text, also, &l); }
+    void report(SrcLoc at, int code, const String& text, InitList<Also> also = {}, const CxxLoan* borrowed = nullptr) {
+        at = written(at);
+        // The caller made a parameter's borrow, so the error is where it is borrowed again, or used.
+        const SrcLoc borrow = at;
+        if (borrowed && lent_at.contains(CxxUnit::key(at))) at = written(borrowed->made.line ? borrowed->made : seen);
         if (strict_dump && !reported_off) std::printf("  report %d:%d%s: %s\n", int(file_line(at.line)), int(at.col), cxx_unit.sites.contains(CxxUnit::key(at)) ? "" : " (not the unit's)", text.c_str());
-        if (reported_off || !cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || !reported.insert(at.line).second) return;
+        if (reported_off || !cxx_unit.sites.contains(CxxUnit::key(borrow)) || cxx_unit.in_unsafe(borrow) || !reported.insert(borrow.line).second) return;
+        const auto show = [&](const Also& x) {
+            if (const usize k = cxx_token(p.toks_, p.user_start_, x.at); k && CxxUnit::key(x.at) != CxxUnit::key(at)) diag_secondary(x.at, p.tokens_len(k, k), "{}", x.what);
+        };
+        if (borrowed) show({borrow, "given to the function here"}), p.strict_cxx_told_.insert(CxxUnit::key(at));
+        for (const Also& x : also) show(x);
         cxx_error(at, code, text);
     }
     static String name(const Var* v) { return by_capture(v) ? String("what this lambda captured") : v && v->name && !v->is_temp ? "'" + String(interner().name(v->name)) + "'" : String("a temporary"); }
@@ -783,16 +801,25 @@ struct CxxFlow {
         for (const CxxHeld& h : l) {
             if (h.end == CxxEnd::Live || ty.holds_pmr(h.loan.place.root->ty)) continue; // the second is refused where it is declared
             const String what = name(h.loan.place.root);
+            const Also used{written(seen), "used here"};
             switch (h.end) {
-                case CxxEnd::Scope: report(h.loan.at, 215, what + " is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value"); break;
-                case CxxEnd::Temporary: report(h.loan.at, 215, "this borrows a temporary, which is destroyed at the end of the statement: keep it in a variable first"); break;
-                case CxxEnd::Moved: report(h.loan.at, 4, "this borrows " + what + ", which is moved before the borrow is last used: take the borrow after the move"); break;
-                case CxxEnd::Handler: report(h.loan.at, 215, "this borrow is taken inside a try block, and the handler may run after what it points to is gone: take it again in the handler"); break;
-                default: report(h.loan.at, 4, "this borrows from " + what + ", which is changed before the borrow is last used: take the borrow after the change, or copy the value");
+                case CxxEnd::Scope: report(h.loan, 215, what + " is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value", {{end_of(h.loan.place.root), "destroyed here"}, used}); break;
+                case CxxEnd::Temporary: report(h.loan, 215, "this borrows a temporary, which is destroyed at the end of the statement: keep it in a variable first", {used}); break;
+                case CxxEnd::Moved: report(h.loan, 4, "this borrows " + what + ", which is moved before the borrow is last used: take the borrow after the move", {{h.why, "moved here"}, used}); break;
+                case CxxEnd::Handler: report(h.loan, 215, "this borrow is taken inside a try block, and the handler may run after what it points to is gone: take it again in the handler", {used}); break;
+                default: report(h.loan, 4, "this borrows from " + what + ", which is changed before the borrow is last used: take the borrow after the change, or copy the value", {{h.why, "changed here"}, used});
             }
         }
     }
+    // The '}' that ends the life of a variable.
+    SrcLoc end_of(const Var* v) const {
+        const usize k = cxx_token(p.toks_, p.user_start_, v->loc), open = k ? p.enclosing_open(k, p.user_start_) : SIZE_MAX;
+        if (open == SIZE_MAX || p.toks_[open].kind != Tok::LBrace) return {};
+        const usize close = p.closer(open);
+        return close < p.toks_.size() ? p.toks_[close].loc() : SrcLoc{};
+    }
     void end(const std::function<bool(const CxxLoan&)>& which, CxxEnd how, SrcLoc at, const Var* except = nullptr) {
+        at = written(at);
         for (auto& [v, l] : st.held) {
             if (v == except) continue;
             bool any = false;
@@ -912,6 +939,7 @@ struct CxxFlow {
         if (e->kind == ExprKind::Member && std::ranges::any_of(named, captured_whole)) used_up(e, named);
         for (CxxPlace& x : named) {
             CxxHeld h{{x, at}};
+            h.loan.made = at;
             // A borrow through a reference is still the borrow the reference holds.
             for (const CxxHeld& t : through)
                 if (x.within(t.loan.place)) h.loan.at = t.loan.place.root == frame || by_capture(t.loan.place.root) ? at : t.loan.at, h.loan.iter = t.loan.iter, h.loan.writes = t.loan.writes, h.loan.frozen = t.loan.frozen, h.end = t.end;
@@ -984,6 +1012,7 @@ struct CxxFlow {
         CxxValue r;
         if (!e) return r;
         prove(e);
+        if (!reported_off && CxxUnit::key(e->loc) >= CxxUnit::key(now) && cxx_unit.sites.contains(CxxUnit::key(e->loc))) seen = e->loc;
         if (!cxx_unit.named.empty() && !reported_off) shares(e);
         const bool made = std::exchange(referring, false);
         if (made) reference_made(e);
@@ -1094,6 +1123,8 @@ struct CxxFlow {
         return l;
     }
     void set(const Var* v, CxxLoans l) {
+        for (CxxHeld& h : l)
+            if (!h.loan.made.line) h.loan.made = seen;
         st.in_range.erase(v);
         st.sizes.drop({v, {}});
         // An owner's size changes only through change(), which its initializer has been through.
@@ -1671,8 +1702,9 @@ struct CxxFlow {
             }
     }
     static bool overlaps(const CxxPlace& a, const CxxPlace& b) { return a.within(b) || b.within(a); }
-    void freed_by_call(const CxxLoan& l) {
-        report(l.at, 1, "this borrows from " + name(l.place.root) + ", and a call that takes both can free what it borrows: pass a copy, or make the calls apart");
+    void freed_by_call(CxxLoan l, SrcLoc call) {
+        l.made = call;
+        report(l, 1, "this borrows from " + name(l.place.root) + ", and a call that takes both can free what it borrows: pass a copy, or make the calls apart");
     }
     void library_overlap(const CxxSite& site) {
         const auto& [e, f, c, obj, self, after, n, replaces, a, direct, inner] = site;
@@ -1702,7 +1734,7 @@ struct CxxFlow {
                     const bool inside = q.held_by(o), part = inside && (deep > 1 || (deep && !pt->rref && c.does(CxxAct::Resizes)) || (q == o && pt->kind == TypeKind::Ref && !pt->copy_in) || (pt->rref && !y.loan.place.root->is_temp));
                     if (swaps ? (inside || o.held_by(q) || (q == o && pt->rref)) : part)
                         report(e->args()[i]->loc, 1, "this argument is part of what the call changes, which can free it before it is read: move it to a variable first"),
-                            (swaps || pt->rref) ? freed_by_call(inside ? y.loan : x.loan) : void();
+                            (swaps || pt->rref) ? freed_by_call(inside ? y.loan : x.loan, e->loc) : void();
                 }
         // A range of the container's own elements, read while it grows. The position to insert at is not read.
         if (!swaps && !c.does(CxxAct::Removes))
@@ -1738,7 +1770,7 @@ struct CxxFlow {
                         if (wy && x.place.held_by(y.place)) freed.push_back({x});
                     });
                 });
-                for (const CxxHeld& h : freed) freed_by_call(h.loan);
+                for (const CxxHeld& h : freed) freed_by_call(h.loan, e->loc);
                 if (bad)
                     return report(e->args()[j]->loc, 1, "two arguments of this call may refer to the same memory and the function can write through one of "
                                                      "them: pass a copy of one, or pass the whole object once");
@@ -2373,7 +2405,7 @@ struct CxxFlow {
         std::fwrite(o.data(), 1, o.size(), stdout);
     }
     void stmt(const Stmt* s) {
-        if (s && cxx_unit.sites.contains(CxxUnit::key(s->loc))) now = s->loc;
+        if (s && cxx_unit.sites.contains(CxxUnit::key(s->loc))) now = seen = s->loc;
         walk(s);
         if (strict_dump && s && s->kind != StmtKind::Block) trace(s);
     }
@@ -2832,9 +2864,9 @@ struct CxxFlow {
             }
             if (interner().name(v->name) == "__ftl_pr") frame = fn->params[0];
             if (!ty.borrows(copy_param(v) ? v->ty->base : v->ty)) continue;
-            SrcLoc at = fn->loc;
-            if (facts && i >= fn->hidden && i - fn->hidden < facts->param_locs.size()) at = facts->param_locs[i - fn->hidden];
+            const SrcLoc at = i < fn->hidden ? fn->loc : ty.param_loc(fn, facts, i - fn->hidden);
             const bool view = v->ty->kind == TypeKind::Struct || copy_param(v);
+            lent_at.insert(CxxUnit::key(at));
             st.held[v] = {{{{v, {CxxPlace::target}}, at, false, !view || ty.writes(copy_param(v) ? v->ty->base : v->ty)}}};
         }
         whole = body;
