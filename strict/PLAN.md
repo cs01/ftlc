@@ -146,3 +146,6 @@ Each step has to leave every verdict the same (`strict/diff-base.sh`) and remove
 FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. The C++ `--strict` error for the same
 mistake points only at the borrow, and for a range-for at the function. Give it the same three places, and print one of
 the two when both fire.
+
+Error codes, 2026-12-30: done for both languages. C agrees on 1,738 of 1,762 lines and C++ on 858 of 901; the rest are
+listed in `baseline/codes.txt`.

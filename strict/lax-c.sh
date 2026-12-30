@@ -13,7 +13,7 @@ export SDKROOT=$(xcrun --show-sdk-path)
 [ -x "$C" ] || { echo "no Safe C compiler at $C"; exit 1; }
 # Safe C's own library headers, but with this tree's safec.h; and a mach/mach.h with nothing in it, so that a test
 # which includes the Mac's is compared up to its end and the lines that use it name things nobody declared.
-mkdir -p "$D/std" "$D/mac/mach"; cp ../../safe-c-std/*.h "$D/std"; rm -f "$D/std/safec.h"; echo '// empty' > "$D/mac/mach/mach.h"
+mkdir -p "$D/std"; cp ../../safe-c-std/*.h "$D/std"; rm -f "$D/std/safec.h"
 # split-file tests hold several files in one; x86 assembly is an error of its own on an Arm Mac.
 # Each line: a file, then the include flags. Mock library headers count as the C library only where the test says
 # -isystem: Safe C trusts a declaration of memcpy in a system header and no other. The language is the test's, or
@@ -31,7 +31,7 @@ export -f one
 xargs -P 4 -I{} bash -c 'one {}' < "$D/files.txt" &
 for mode in proven runtime; do
 podman run --rm -i --network none -v "$top:/w" -v "$T/../..:/t:ro" -w /t/clang/test -e MODE=$mode -e FTLC_NOCACHE=1 ftlc-llvm bash -c '
-  while read f flags; do flags=${flags%%--target=*}; flags="${flags/..\/..\/safe-c-std//w/build/lax/std} -isystem /w/build/lax/mac"; timeout 30 /w/build/ftlc --strict --strict-bounds=$MODE -fsyntax-only -ferror-limit=0 -I /w/strict/include $flags -include /w/strict/include/safec.h $f 2>&1 < /dev/null |
+  while read f flags; do flags=${flags%%--target=*}; flags="${flags/..\/..\/safe-c-std//w/build/lax/std} -isystem /w/strict/include/mac"; timeout 30 /w/build/ftlc --strict --strict-bounds=$MODE -fsyntax-only -ferror-limit=0 -I /w/strict/include $flags -include /w/strict/include/safec.h $f 2>&1 < /dev/null |
     grep -E "^$f:[0-9]+:[0-9]+: error" > /w/build/lax/$MODE/${f//\//_}; done' < "$D/files.txt" &
 done
 wait

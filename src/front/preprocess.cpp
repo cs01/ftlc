@@ -8,6 +8,7 @@
 #include "front/intarith.h"
 #include "front/lexer_raw.cpp"
 #include "front/ast.h"
+#include "front/strict_codes.h"
 
 namespace Ftl {
 inline int binary_precedence(Tok k, ExprKind& op) {

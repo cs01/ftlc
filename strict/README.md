@@ -27,7 +27,7 @@ int sum(const int *__counted_by(n) p, int n) {
 ```
 
 ```
-error: cannot prove that 'p[i]' is in bounds; test the index against 0 and the length first
+error: cannot prove that 'p[i]' is in bounds; test the index against 0 and the length first [SC0031]
 ```
 
 Accepted, with `i < n` in place of `i <= n`:
@@ -55,7 +55,7 @@ void twice(void) {
 ```
 
 ```
-error: 'p' is freed after it was freed on line 5; use it before that, or get it again after
+error: 'p' is freed after it was freed on line 5; use it before that, or get it again after [SC0001]
 ```
 
 Accepted:
