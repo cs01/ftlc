@@ -953,7 +953,12 @@ struct CxxFlow {
         for (const CxxHeld& h : value_quiet(o).loans)
             if (auto it = st.held.find(h.loan.place.root); it != st.held.end())
                 for (const CxxHeld& x : CxxLoans(it->second))
-                    if (x.loan.writes) change(x.loan.place, at, true, h.loan.place.root);
+                    if (x.loan.writes) {
+                        CxxPlace o = x.loan.place;
+                        // What an __unsafe class points to is the object it was given, not only what that holds.
+                        if (k->unsafe && !o.path.empty() && o.path.back() == CxxPlace::elem) o.path.pop_back();
+                        change(o, at, true, h.loan.place.root);
+                    }
     }
     static bool overlaps(const CxxPlace& a, const CxxPlace& b) { return a.within(b) || b.within(a); }
     void freed_by_call(const CxxLoan& l) {
