@@ -313,10 +313,6 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                  site.callee.empty() ? String() : " before '" + site.callee + "' reads it as a string");
     }
 
-    static bool opaque_file(const Type* t) {
-        static constexpr StringView names[] = {"FILE", "_IO_FILE", "__sFILE", "__ftl_FILE"};
-        return t->base->sd && contains(names, interner().name(t->base->sd->name));
-    }
     static bool holds_pointer(const Type* t) {
         while (t->kind == TypeKind::Array) t = t->base;
         return t->sd && !t->sd->is_union && any_of(t->sd->fields, [](const Field& x) { return x.ty->is_ptr() || holds_pointer(x.ty); });
@@ -358,7 +354,7 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                      "cannot prove that the argument of '{}' is EOF or the value of an unsigned char (-1 to 255); "
                      "pass '(unsigned char)' of it", c.said);
         if (!c.pointer) precondition(c.e, c.fn, in);
-        if (!c.name.ends_with("scanf")) return;
+        if (!Libc::has(c.name, Libc::Scans) && c.name != Libc::Runtime::scan) return;
         for (const Expr* a : c.e->args())
             if (const Expr* s = bare(a); s->kind == ExprKind::AddrOf && s->a->kind == ExprKind::Str) {
                 if (reads_without_end(p.lx_.strings[usize(s->a->ival)]))
@@ -383,11 +379,11 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                     site.bytes = z.times >= 0 && usize(z.times) < c.numbers.size() ? times_known(c.numbers[usize(z.size)], c.numbers[usize(z.times)]) : c.numbers[usize(z.size)];
                 }
         const bool string = x.kind == Ptr::Terminated;
-        if (s.kind == Ptr::Unsafe && (c.name == "free" || (string && Libc::has(c.name, Libc::TakesStrings)))) return;
+        if (s.kind == Ptr::Unsafe && (Libc::has(c.name, Libc::AnySize) || (string && Libc::has(c.name, Libc::TakesStrings)))) return;
         if (s.kind == Ptr::Unsafe && string && !x.literal)
             return flat(loc, SafeC::Terminator,
                         "'{}' is a string, and '{}' would read it with no limit; use a function that takes a string", text(a), c.said);
-        if (c.system && c.name == "free") return;
+        if (c.system && Libc::has(c.name, Libc::AnySize)) return;
         if (nested_mismatch(bare(a), said(pt, 1, t->base), t))
             return flat(loc, SafeC::LengthUnknown, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
                         "declare it with the annotation the parameter has", text(bare(a)->a), c.said);
@@ -395,12 +391,12 @@ struct Parser::BoundsRules : Parser::BoundsBase {
             return flat(loc, SafeC::UncheckedCall,
                         "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", c.said, text(a));
         if (c.system && Libc::has(c.name, Libc::StopsAtEnd) && !other_end(x) && (string || x.ended)) return;
-        if (s.kind == Ptr::Terminated && x.kind == Ptr::Wide && !x.literal) as_string(c.e, c, c.where, i, x, loc);
+        if (s.kind == Ptr::Terminated && x.kind == Ptr::Wide && !x.literal) as_string(c, u32(i), x);
         give(x, s, t, a, loc, Argument, site);
     }
     Said param_said(const Call& c, const StrictType* pt, usize i, const Type* t) const {
         Said s = said(pt, 0, t);
-        if (!pt && c.system && t->base->kind == TypeKind::Char && c.name == "free") s.kind = Ptr::None;
+        if (!pt && c.system && t->base->kind == TypeKind::Char && Libc::has(c.name, Libc::AnySize)) s.kind = Ptr::None;
         const StrictFn* fn = c.type;
         const Var* v = fn && i < fn->vars.size() ? fn->vars[i] : !c.pointer && i + c.fn->hidden < c.fn->params.size() ? c.fn->params[i + c.fn->hidden] : nullptr;
         if (v && s.kind == Ptr::Single && !s.single_written)
@@ -452,76 +448,63 @@ struct Parser::BoundsRules : Parser::BoundsBase {
         const StrictDecl* d = v->global ? nullptr : p.strict_ann(v);
         return d && owned(&d->type);
     }
-    void as_string(const Expr* e, const Call& c, const Vec<u32>& where, usize i, const Ptr& x, SrcLoc loc) {
-        const auto& args = e->args();
-        const Expr* src = args[where[i]];
+    // Argument i is a buffer the callee reads as a string, so its terminator has to stay where it was found until the
+    // call is over: nothing keeps the pointer, returns it, or can write to the buffer meanwhile.
+    void as_string(const Call& c, u32 i, const Ptr& x) {
+        const Expr* src = c.arg(i);
         Vec<Pair<const Func*, u32>> seen;
-        if (!c.pointer && !only_for_call(c.fn, u32(i), seen)) {
-            const Var* param = where[i] < c.fn->params.size() ? c.fn->params[where[i]] : c.type && i < c.type->vars.size() ? c.type->vars[i] : nullptr;
+        if (!c.pointer && !only_for_call(c.fn, i, seen)) {
+            const Var* param = c.where[i] < c.fn->params.size() ? c.fn->params[c.where[i]] : c.type && i < c.type->vars.size() ? c.type->vars[i] : nullptr;
             const String name = param && param->name ? of_name(param->name) : "parameter " + std::to_string(i + 1);
-            made_up(loc, SafeC::Terminator, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
-                      "annotate '{}' '_Noescape', or pass a string", name, text(src), name);
+            made_up(c.loc(i), SafeC::Terminator, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
+                   "annotate '{}' '_Noescape', or pass a string", name, text(src), name);
         }
-        const Var* buf = starts_from(src);
-        const bool local = buf && !buf->global && !is_param(buf) && buf->ty->kind == TypeKind::Array;
-        const Var* in = var_of(x.local);
+        // Whether a result or an argument of this type has nothing to do with the buffer.
+        const auto outside = [](const StrictType* t) { return t && !t->levels.empty() && (t->levels[0].has(Ann::Owned) || t->levels[0].has(Ann::Static) || t->levels[0].has(Ann::Unchecked)); };
+        const Type* result = c.e->ty;
+        const StrictType* ret = c.type ? &c.type->ret : nullptr;
+        if (c.system) {
+            if (result->is_ptr() && result->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
+                made_up(c.loc(i), SafeC::Terminator, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead", c.said, text(src));
+        } else if (!outside(ret) && (result->is_struct() || (result->is_ptr() && said(ret, 0, result).kind == Ptr::Terminated))) {
+            bool first = true;
+            for (u32 k = 0; k < i; ++k) first &= !(c.arg(k)->ty->is_struct() || (c.arg(k)->ty->is_ptr() && !outside(c.param(k))));
+            if (first) made_up(c.loc(i), SafeC::Terminator, "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
+        }
+        const Var *buf = starts_from(src), *in = var_of(x.local);
+        const auto array = [](const Var* v) { return v->ty->kind == TypeKind::Array; };
+        const bool local = buf && !buf->global && !is_param(buf) && array(buf);
         // No global leads to it, so only the arguments do.
         const bool ours = local || (in && !in->global) || x.mem == Mem::Alloc || (buf && owner(buf));
-        const StrictType* ret = c.type ? &c.type->ret : nullptr;
-        const bool lasting = ret && !ret->levels.empty()
-            && (ret->levels[0].has(Ann::Owned) || ret->levels[0].has(Ann::Static) || ret->levels[0].has(Ann::Unchecked));
-        if (c.system) {
-            if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
-                made_up(loc, SafeC::Terminator,
-                        "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
-                     c.name, text(src));
-        } else if (!lasting && (e->ty->is_struct() || (e->ty->is_ptr() && said(ret, 0, e->ty).kind == Ptr::Terminated))) {
-            bool first = true;
-            for (usize k = 0; k < i; ++k) {
-                const Type* t = args[where[k]]->ty;
-                const StrictType* pt = c.type && k < c.type->params.size() ? &c.type->params[k] : nullptr;
-                const bool apart = pt && !pt->levels.empty()
-                    && (pt->levels[0].has(Ann::Owned) || pt->levels[0].has(Ann::Static) || pt->levels[0].has(Ann::Unchecked));
-                first &= !(t->is_struct() || (t->is_ptr() && !apart));
-            }
-            if (first)
-                made_up(loc, SafeC::Terminator,
-                        "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
-        }
-        for (usize k = 0; k < where.size(); ++k) {
-            if (k == i) continue;
-            const Expr* o = args[where[k]];
-            const SrcLoc at = o->loc.line ? o->loc : e->loc;
-            Effects fx;
-            effects(o, fx);
-            const bool sets = fx.mem_write || !fx.field_writes.empty() || any_of(fx.writes, [](const Var* v) { return !v->is_temp; });
-            if (sets || (!ours && calls_ours(o))) made_up(at, SafeC::Terminator,
-                                                                 "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
-            const Type* ot = o->ty;
-            const Type* rt = ot->is_ptr() ? ot->base : ot;
-            if (!opaque_struct(rt) && holds_writable(rt)) {
-                const StrictLevel* rec = rt->sd ? p.strict_ann(rt->sd) : nullptr;
-                const Var* root = starts_from(o, true);
-                if ((rec && rec->has(Ann::View)) || (root && root == starts_from(src, true))) {
-                    made_up(at, SafeC::Terminator,
-                            "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer",
-                         text(o), text(src));
-                    continue;
-                }
-            }
-            const Type* to = where[k] < c.fn->ty->params.size() && c.fn->ty->params[where[k]]->is_ptr() ? c.fn->ty->params[where[k]] : ot->is_ptr() ? ot : nullptr;
-            if (!to || to_const(to) || to->base->kind == TypeKind::Func) continue;
-            const bool bytes = to->base->kind == TypeKind::Char || (c.system && to->base->kind == TypeKind::Void);
-            const Var* other = starts_from(o);
-            const bool arrays = other && buf && other->ty->kind == TypeKind::Array && buf->ty->kind == TypeKind::Array;
-            const bool apart = other && buf && other != buf
-                && (arrays || (local && is_param(other)) || (other->ty->kind == TypeKind::Array && !other->global && is_param(buf)) || owner(buf) || owner(other));
-            if (bytes && !apart) made_up(at, SafeC::Terminator,
-                                         "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
-        }
+        for (u32 k = 0; k < c.where.size(); ++k)
+            if (k != i) beside(c, k, src, buf, local, ours);
         if (!c.system && !ours)
-            made_up(loc, SafeC::Terminator,
-                    "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.pointer ? String("this function") : String(c.name), text(src));
+            made_up(c.loc(i), SafeC::Terminator, "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.said, text(src));
+    }
+    // Argument k of a call that reads the buffer src as a string.
+    void beside(const Call& c, u32 k, const Expr* src, const Var* buf, bool local, bool ours) {
+        const Expr* o = c.arg(k);
+        const SrcLoc at = c.loc(k);
+        const Type *t = o->ty, *inner = t->is_ptr() ? t->base : t, *param = c.where[k] < c.fn->ty->params.size() ? c.fn->ty->params[c.where[k]] : t;
+        Effects x;
+        effects(o, x);
+        if (x.mem_write || !x.field_writes.empty() || any_of(x.writes, [](const Var* v) { return !v->is_temp; }) || (!ours && calls_ours(o)))
+            made_up(at, SafeC::Terminator, "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
+        if (!opaque_struct(inner) && holds_writable(inner)) {
+            const StrictLevel* view = inner->sd ? p.strict_ann(inner->sd) : nullptr;
+            const Var* root = starts_from(o, true);
+            if ((view && view->has(Ann::View)) || (root && root == starts_from(src, true)))
+                return made_up(at, SafeC::Terminator,
+                               "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer", text(o), text(src));
+        }
+        const Type* to = param->is_ptr() ? param : t;
+        if (!to->is_ptr() || to_const(to) || !(to->base->kind == TypeKind::Char || (c.system && to->base->kind == TypeKind::Void))) return;
+        const Var* other = starts_from(o);
+        const auto array = [](const Var* v) { return v->ty->kind == TypeKind::Array; };
+        const bool apart = other && buf && other != buf
+            && ((array(other) && array(buf)) || (local && is_param(other)) || (array(other) && !other->global && is_param(buf)) || owner(buf) || owner(other));
+        if (!apart)
+            made_up(at, SafeC::Terminator, "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
     }
     bool opaque_struct(const Type* t) const { return !t->sd || !t->sd->def_pos || p.strict_declared_outside(p.toks_[t->sd->def_pos].line); }
     // '&local' where the callee stores a pointer: a local pointer keeps its bounds beside it.

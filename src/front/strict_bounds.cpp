@@ -130,7 +130,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
                 if (o != no_step) user[o] = i;
             const Expr* e = s.node.expr();
             if (s.kind == EK::Value && moves(e)) unscaled(on[pointer_first(e)], unit_of(e->ty));
-            if (s.kind == EK::Call && e->fn && interner().name(e->fn->name) == "__ftl_alloc") unscaled(on[0], 0);
+            if (s.kind == EK::Call && e->fn && interner().name(e->fn->name) == Libc::Runtime::alloc) unscaled(on[0], 0);
             if (s.kind == EK::Merge && logical(e)) condition(e, {e, nullptr, false, i});
             if (s.kind == EK::Merge && e->kind == ExprKind::Cond) condition(e->a, {e->a, nullptr, false, i});
         }
@@ -189,7 +189,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
     void note_string_uses() {
         UnorderedSet<const Var*> printed; // temporaries printf reads a string from
         for (const Element& s : in.elements)
-            if (s.kind == EK::Call && s.node.name().starts_with("__ftl_put_"))
+            if (s.kind == EK::Call && Libc::Runtime::puts(s.node.name()))
                 for (const Expr* a : s.node.expr()->args())
                     if (a->kind == ExprKind::Var && a->var->is_temp) printed.insert(a->var);
         Vec<StrictTables::StringUse> uses(f->params.size() - f->hidden);
@@ -940,7 +940,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             if (fd.ty->is_struct()) copy_struct(a, b, depth + 1);
         }
     }
-    static bool wide_call(const Expr* e) { return e->kind == ExprKind::Call && e->fn && interner().name(e->fn->name).starts_with("__ftl_u128_"); }
+    static bool wide_call(const Expr* e) { return e->kind == ExprKind::Call && e->fn && Libc::Runtime::wide(interner().name(e->fn->name)); }
     u32 whole(u32 at) {
         const u32 c = child(at, Cell::Field, ~u64{0}, places[at].ty->sd, Types::long_type);
         return id(Known::Num, c);
@@ -1327,7 +1327,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         for (usize k = fn->hidden; k < args.size(); ++k)
             if (!(c.pointer && k == fn->fp_id)) c.numbers.push_back(c.vals[k].n), c.where.push_back(u32(k));
         may_call(c);
-        if (c.name == "__ftl_sink_open" && c.vals.size() > 2) {
+        if (c.name == Libc::Runtime::sink_open && c.vals.size() > 2) {
             const Ptr& b = c.vals[1].p;
             holds(b, c.numbers[2], args[1], args[1]->loc, {unknown(), "snprintf"});
             written_by_call(b);
@@ -1341,17 +1341,17 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
     Val call_wide(const Call& c) {
         Vec<u32> at;
         for (usize i = 0; i < c.vals.size(); ++i) at.push_back(c.e->args()[i]->ty->is_integer() ? 0 : object(c.vals[i]));
-        if (c.name.ends_with("cmp")) {
+        if (Libc::Runtime::wide_compares(c.name)) {
             auto number = [&](u32 q) { return followed(q) && is_wide(places[q].ty) ? lin_var(whole(q)) : unknown(); };
             Test t;
-            t.a = number(at[0]), t.b = number(at[1]), t.by_call = true, t.as_unsigned = c.name.ends_with("ucmp");
+            t.a = number(at[0]), t.b = number(at[1]), t.by_call = true, t.as_unsigned = Libc::Runtime::wide_unsigned(c.name);
             st->tests.set(now, std::move(t));
             return any_number(c.e);
         }
         hold_all();
         for (u32 q : at)
             if (q && is_wide(places[q].ty)) kill(whole(q));
-        if (const Lin n = at.size() > 1 ? c.vals[1].n : unknown(); c.name == "__ftl_u128_from" && followed(at[0]) && n.ok && (proves(times(n, -1)) || (at.size() > 2 && is_const(c.vals[2].n, 1))))
+        if (const Lin n = at.size() > 1 ? c.vals[1].n : unknown(); c.name == Libc::Runtime::wide_from && followed(at[0]) && n.ok && (proves(times(n, -1)) || (at.size() > 2 && is_const(c.vals[2].n, 1))))
             set(whole(at[0]), n);
         return any_number(c.e);
     }
@@ -1368,7 +1368,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         for (usize i = 0; !nothing && i < c.where.size(); ++i) {
             const Type* t = c.arg(i)->ty;
             if (!t->is_ptr() || to_const(t)) continue;
-            written_by_call(c.ptr(i), holds_pointer(t->base) || opaque_file(t)); // a FILE holds no text of the program
+            written_by_call(c.ptr(i), holds_pointer(t->base) || (t->base->sd && Libc::file(interner().name(t->base->sd->name))));
         }
     }
     void written_by_call(const Ptr& v, bool no_text = false) {
@@ -1396,7 +1396,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             }
             v = any_number(c.e);
             if (!c.system) return v;
-            if (c.name == "__ftl_sink_close" && sink.second && sink.first == c.vals[0].p.local) st->zeros.push_back({sink.second, 0, v.n.t[0].v});
+            if (c.name == Libc::Runtime::sink_close && sink.second && sink.first == c.vals[0].p.local) st->zeros.push_back({sink.second, 0, v.n.t[0].v});
             if (Libc::has(c.name, Libc::ReturnsCharacter)) learn(plus(v.n, -255)), learn(plus(lin(-1), v.n, -1));
             if (c.lib && c.lib->most >= 0 && numbers.size() > usize(c.lib->most))
                 learn(minus(v.n, numbers[usize(c.lib->most)])), learn(plus(lin(-1), v.n, -1));
@@ -1424,7 +1424,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         if (const auto [a, b] = p.strict_alloc_size(c.fn); a > 0 && s.kind == Ptr::Single) sized(a - 1, b - 1);
         else if (c.lib && c.lib->made.size >= 0) sized(c.lib->made.size, c.lib->made.times);
         // A variable-length array: its size is what the program asked for, or the allocation fails.
-        else if (c.system && c.name == "__ftl_alloc") size = times(numbers[0], scale_of(c.e->args()[0], 0)), learn(times(size, -1));
+        else if (c.system && c.name == Libc::Runtime::alloc) size = times(numbers[0], scale_of(c.e->args()[0], 0)), learn(times(size, -1));
         else return v;
         v.p.kind = Ptr::Wide, v.p.counted = true, v.p.off = lin(0), v.p.cnt = size, v.p.known = size.ok;
         v.p.mem = c.lib && !Libc::new_memory(c.name) ? Mem::Any : Mem::Alloc;

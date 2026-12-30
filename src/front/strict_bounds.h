@@ -1,7 +1,7 @@
 // MIT License, see LICENSE
 // --strict: what the bounds rules know and how they name it: places, pointers, and what declarations say of them.
 //
-// The rules are three layers, each a struct on top of the one before: BoundsBase here, BoundsRules (strict_bounds_rules.cpp),
+// The rules are three layers, each a struct on top of the one before: BoundsBase here, BoundsRules (strict_bounds_rules.h),
 // which refuses, and StrictBounds (strict_bounds.cpp), which says what each step of the flow graph does. Under them is
 // Prover (strict_prove.h), which knows only numbers.
 
@@ -177,7 +177,7 @@ bool same(const Expr* a, const Expr* b) {
 // For the order of operands: what the compiler works out itself has no effects, and what printf and its kin are
 // lowered to writes only to the buffer __ftl_sink_open is given.
 bool no_effects(StringView n) {
-    return Libc::has(n, Libc::WritesNothing) || n.starts_with("__builtin_") || n.starts_with("__ftl_put_") || n.starts_with("__ftl_sink_");
+    return Libc::has(n, Libc::WritesNothing) || n.starts_with("__builtin_") || Libc::Runtime::prints(n);
 }
 bool stops_here(const Func* f) {
     return (f->attrs & FnAttr::NoReturn) || Libc::has(interner().name(f->name), Libc::Ends);
@@ -295,6 +295,8 @@ struct Parser::BoundsBase : Prover {
     }
     // ---- Places
 
+    // main's argv, which the C standard says holds argc strings.
+    bool main_args(const Var* v) const { return f->params.size() > 1 && f->params[1] == v && f->name == interner().intern("main"); }
     u32 root(const Var* v) {
         auto [it, fresh] = roots.try_emplace(v, u32(places.size()));
         if (fresh) {
@@ -302,7 +304,7 @@ struct Parser::BoundsBase : Prover {
             Cell x;
             x.var = v, x.type = d ? &d->type : nullptr, x.ty = v->ty->kind == TypeKind::Ref ? v->ty->base : v->ty;
             x.followed = !v->global && !v->tls && !(v->cv & Var::obj_vol) && !v->ty->vol && !v->ty->atomic && (!escapes.contains(v) || (v->is_temp && is_wide(v->ty)));
-            if (!x.type && f->params.size() > 1 && f->params[1] == v && f->name == interner().intern("main")) x.type = strings();
+            if (!x.type && main_args(v)) x.type = strings();
             places.push_back(std::move(x));
         }
         return it->second;
@@ -370,7 +372,7 @@ struct Parser::BoundsBase : Prover {
     // 128-bit integers are structs here, worked on by calls that take their address.
     // Each is known by one number, its value read as signed.
     static bool is_wide(const Type* t) {
-        return t->sd && (interner().name(t->sd->name) == "__ftl_u128" || interner().name(t->sd->name) == "__ftl_i128");
+        return t->sd && Libc::Runtime::wide_type(interner().name(t->sd->name));
     }
 
     // The number a place holds.
@@ -523,7 +525,7 @@ struct Parser::BoundsBase : Prover {
                     s.kind = Ptr::Wide, s.count = it->second, s.unit = unit_of(x.ty);
                     return s;
                 }
-                if (x.var->ty->is_ptr() && f->name == interner().intern("main") && f->params.size() > 1 && f->params[1] == x.var) {
+                if (x.var->ty->is_ptr() && main_args(x.var)) {
                     Said s;
                     s.kind = Ptr::Wide, s.count = p.var_ref(f->params[0], f->loc), s.unit = unit_of(x.ty);
                     return s;

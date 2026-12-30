@@ -40,6 +40,8 @@ enum Fact : u32 {
     ReturnsLength = 1u << 19, // returns where the terminator of its string is
     Terminates = 1u << 20, // ends the text it writes, unless it fails
     StopsAtEnd = 1u << 21, // stops at the terminator or at its limit, whichever comes first
+    Scans = 1u << 22, // writes to its extra arguments what a format string says
+    AnySize = 1u << 23, // takes back memory of any size
 };
 
 // Why no call is allowed; the texts are in 'reasons'.
@@ -252,10 +254,10 @@ constexpr Fn functions[] = {
     {"fputc", WritesArguments, OwnLib::Reads},
     {"fputs", WritesArguments | TakesStrings | ReadsString, OwnLib::Reads},
     {"fread", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}, {}, 2},
-    {"free", WritesNothing | CompilerKnows, OwnLib::Frees},
+    {"free", WritesNothing | CompilerKnows | AnySize, OwnLib::Frees},
     {"freopen", MayBeNull | ReadsString, OwnLib::None, Ban::Reopen},
     {"frexp", CompilerKnows, OwnLib::Reads},
-    {"fscanf", CompilerKnows, OwnLib::Reads},
+    {"fscanf", CompilerKnows | Scans, OwnLib::Reads},
     {"fseek", 0, OwnLib::Reads},
     {"fsetpos", 0, OwnLib::Reads},
     {"fstat", 0, OwnLib::Reads},
@@ -424,7 +426,7 @@ constexpr Fn functions[] = {
     {"sbrk", 0, OwnLib::None, Ban::Break},
     {"scalb", AnyThread}, {"scalbln", AnyThread}, {"scalblnf", AnyThread}, {"scalblnl", AnyThread}, {"scalbn", AnyThread},
     {"scalbnf", AnyThread}, {"scalbnl", AnyThread},
-    {"scanf", CompilerKnows, OwnLib::Reads},
+    {"scanf", CompilerKnows | Scans, OwnLib::Reads},
     {"sched_get_priority_max", AnyThread}, {"sched_get_priority_min", AnyThread}, {"sched_yield", AnyThread},
     {"select", 0, OwnLib::Reads},
     {"semget", AnyThread},
@@ -476,7 +478,7 @@ constexpr Fn functions[] = {
     {"sranddev", 0, OwnLib::None, Ban::Generator},
     {"srandom", 0, OwnLib::None, Ban::Generator},
     {"srandomdev", 0, OwnLib::None, Ban::Generator},
-    {"sscanf", ReadsString | Prints | CompilerKnows, OwnLib::Reads},
+    {"sscanf", ReadsString | Prints | CompilerKnows | Scans, OwnLib::Reads},
     {"stat", ReadsString, OwnLib::Reads},
     {"stpcpy", CompilerKnows, OwnLib::None, Ban::AnyLength},
     {"stpncpy", CompilerKnows},
@@ -545,12 +547,12 @@ constexpr Fn functions[] = {
     {"valloc", 0, OwnLib::None, Ban::NotZeroed},
     {"vfork", CompilerKnows, OwnLib::None, Ban::Vfork},
     {"vfprintf", ReadsString | CompilerKnows},
-    {"vfscanf", CompilerKnows},
+    {"vfscanf", CompilerKnows | Scans},
     {"vprintf", ReadsString | CompilerKnows},
-    {"vscanf", CompilerKnows},
+    {"vscanf", CompilerKnows | Scans},
     {"vsnprintf", ReadsString | CompilerKnows, OwnLib::None, Ban::None, "", {{0, 1}}},
     {"vsprintf", CompilerKnows, OwnLib::None, Ban::AnyLength},
-    {"vsscanf", CompilerKnows},
+    {"vsscanf", CompilerKnows | Scans},
     {"waitpid", 0, OwnLib::Reads},
     {"wcscmp", CompilerKnows},
     {"wcslen", CompilerKnows},
@@ -585,6 +587,23 @@ constexpr bool has(StringView n, u32 facts) {
 constexpr bool new_memory(StringView n) {
     const Fn* f = find(n);
     return f && f->made.size >= 0 && f->own != OwnLib::Reallocs;
+}
+
+// The struct behind 'FILE', by the names C libraries give it. It holds no text of the program.
+constexpr bool file(StringView tag) { return tag == "FILE" || tag == "_IO_FILE" || tag == "__sFILE" || tag == "__ftl_FILE"; }
+
+// What FTLC itself turns the source into: its runtime's names, which no program can use.
+namespace Runtime {
+constexpr StringView alloc = "__ftl_alloc";                                                 // the memory of a variable-length array
+constexpr StringView sink_open = "__ftl_sink_open", sink_close = "__ftl_sink_close";        // around what one printf writes
+constexpr StringView scan = "__ftl_scanf";                                                 // a scanf whose format says more than simple numbers
+constexpr bool puts(StringView n) { return n.starts_with("__ftl_put_"); }                   // one argument of a printf
+constexpr bool prints(StringView n) { return puts(n) || n.starts_with("__ftl_sink_"); }     // writes only to the buffer sink_open is given
+constexpr bool wide(StringView n) { return n.starts_with("__ftl_u128_"); }                  // arithmetic on 128-bit integers
+constexpr bool wide_type(StringView n) { return n == "__ftl_u128" || n == "__ftl_i128"; }
+constexpr bool wide_compares(StringView n) { return wide(n) && n.ends_with("cmp"); }
+constexpr bool wide_unsigned(StringView n) { return n.ends_with("ucmp"); }
+constexpr StringView wide_from = "__ftl_u128_from";
 }
 
 consteval bool sorted() {
