@@ -339,7 +339,14 @@ struct Parser::StrictBounds {
     String text(const Expr* e, int depth = 0) const {
         e = bare(e);
         if (depth > 6) return "...";
-        auto two = [&](const char* op) { return text(e->a, depth + 1) + op + text(e->b, depth + 1); };
+        auto side = [&](const Expr* x) {
+            const ExprKind k = bare(x)->kind;
+            const bool sum = k == ExprKind::Add || k == ExprKind::Sub, group = sum || k == ExprKind::BitAnd || k == ExprKind::LogOr;
+            const String s = text(x, depth + 1);
+            const bool alone = e->kind == ExprKind::LogAnd || e->kind == ExprKind::LogOr ? k != ExprKind::LogOr : (sum && x == e->a && e->kind == ExprKind::Add);
+            return group && !alone && !bare(x)->ty->is_ptr() ? "(" + s + ")" : s;
+        };
+        auto two = [&](const char* op) { return side(e->a) + op + side(e->b); };
         switch (e->kind) {
             case ExprKind::Var: return e->var->name && !e->var->is_temp ? of_name(e->var->name) : String("...");
             case ExprKind::Int: return std::to_string(e->ival);
@@ -1127,7 +1134,8 @@ struct Parser::StrictBounds {
     }
     bool fits_side(const Lin& l, const Type* t, i64 limit, bool up) {
         if (limit != none && limit != -none) return up ? proves(plus(l, -limit)) : proves(plus(lin(limit), l, -1));
-        if (up ? proves(plus(l, -(big - 1))) : proves(plus(lin(-(big - 1)), l, -1))) return true;
+        // Half of what 'plus' can hold, so that adding l's own constant stays inside it.
+        if (up ? proves(plus(l, -(big / 2))) : proves(plus(lin(-(big / 2)), l, -1))) return true;
         // Below something the type already holds.
         Vec<u32> seen;
         auto holds = [&](u32 v) {
@@ -1242,6 +1250,17 @@ struct Parser::StrictBounds {
             return r.mem_read && w.mem_write;
         };
         return disturbs(x, y) || disturbs(y, x);
+    }
+
+    // The order FTLC runs them in is not one to rest a proof on.
+    void unordered(const Expr* a, const Expr* b, SrcLoc loc) {
+        if (!proven || (!impure(a) && !impure(b))) return;
+        Effects x, y;
+        effects(a, x), effects(b, y);
+        for (const bool first : {true, false})
+            for (const Var* v : (first ? x : y).writes)
+                if (!v->is_temp && contains((first ? y : x).reads, v))
+                    return unproven(loc, "'{}' is changed by one operand and read by the other, in no fixed order; change it in a statement of its own", of_name(v->name));
     }
 
     // ---- Pointers
@@ -1530,6 +1549,7 @@ struct Parser::StrictBounds {
                 Val a = eval(e->a);
                 if (impure(e->b)) hold(a, e);
                 Val b = eval(e->b);
+                unordered(e->a, e->b, e->loc);
                 if (!e->ty->is_integer()) return v;
                 if (collide(e->a, e->b)) return v.n = any_value(e), v;
                 return v.n = arithmetic(e, a.n, b.n), v;
@@ -2209,6 +2229,7 @@ struct Parser::StrictBounds {
             return {};
         }
         begin(e);
+        if (lv->kind != ExprKind::Var && !(lv->kind == ExprKind::Deref && lv->a->kind == ExprKind::Var && lv->a->var->is_temp)) unordered(lv, e->b, e->loc);
         Val v = eval(e->b);
         if (impure(lv)) hold(v, e);
         const Lv l = lvalue(lv);
