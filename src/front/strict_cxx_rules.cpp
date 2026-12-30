@@ -122,6 +122,12 @@ void Parser::strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc) {
     error(loc, "this reads what a view class borrows from outside the class, where nothing ties it to what it came from: add a method that returns it, or annotate the field [[clang::lifetime(name)]]");
 }
 
+// 'std::function<std::string_view()>', where the type is written: nothing says which argument or capture the result came from.
+void Parser::strict_cxx_function_type(const Type* sig, SrcLoc loc) {
+    if (in_pattern_ || !sig || sig->kind != TypeKind::Func || !strict_refuses(loc)) return;
+    if (CxxTypes{*this, {}, {}}.borrows(sig->base)) error(loc, "nothing follows what the result of a std::function points to: return a value");
+}
+
 // std::swap and std::invoke, which become what they do before any call is seen.
 void Parser::strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc) {
     if (!strict_refuses(loc) || in_pattern_ || unevaluated()) return;

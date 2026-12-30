@@ -1026,6 +1026,18 @@ struct CxxFlow {
         if (const Expr* o = cxx_owner_word(strip(e->a))) return owner_store(e, o);
         referring = refers(e->a->ty) || (e->a->kind == ExprKind::Var && (refers(e->a->var->ty) || (e->a->var->is_temp && e->a->var->ty->is_ptr() && strip(e->b)->kind == ExprKind::Member))) || (e->a->kind == ExprKind::Member && e->a->ty->is_ptr() && ty.cls(e->a->a->ty) && ty.cls(e->a->a->ty)->closure);
         CxxValue v = value(e->b);
+        // std::swap of two containers: '*a = *b' through temporaries.
+        const auto through_temp = [](const Expr* x) { x = strip(x); return x->kind == ExprKind::Deref && strip(x->a)->kind == ExprKind::Var && strip(x->a)->var->is_temp; };
+        if (const CxxClass* k = ty.cls(e->a->ty); k && k->std && k->owner && k->borrows && k->writes && !reported_off && through_temp(e->a) && through_temp(e->b))
+            for (const CxxPlace& x : places(e->a))
+                if (auto it = st.held.find(x.root); it != st.held.end())
+                    for (const CxxHeld& p : CxxLoans(it->second))
+                        for (const CxxHeld& q : v.loans)
+                            if ((p.loan.writes || q.loan.writes) && overlaps(p.loan.place, q.loan.place)) {
+                                report(e->loc, "both of these may point to the same memory, and code given both could free what one points to through the other: keep them apart, or store indices");
+                                goto told;
+                            }
+    told:
         if (CxxTypes::bare(e->a->ty)->is_owning()) {
             // The bits of a whole string or vector: what the old value held is gone.
             const Var* via = nullptr;
@@ -1235,6 +1247,8 @@ struct CxxFlow {
                 // What a container's views point to is found through the container.
                 const bool element = ref_result && !(k && k->view) && ty.borrows(CxxTypes::pointee(rt));
                 CxxLoans in = element ? CxxLoans() : inner[i];
+                // 'return *this' of a view gives the view itself.
+                if (ref_result && k && k->view && CxxTypes::pointee(rt)->is_struct() && CxxTypes::pointee(rt)->sd == CxxTypes::pointee(pt)->sd && !pt->copy_in) cxx_add(in, direct[i]);
                 // A reference to a view gives what the view points to, and the view itself only when the result refers to it.
                 if (!(k && k->view) && (!(k && k->borrows) || ref_result || k->owner || (k->facts && k->facts->noted)) && !(c.ctor && k == obj))
                     for (CxxHeld h : direct[i]) {
@@ -1279,12 +1293,12 @@ struct CxxFlow {
                 }
             }
         // Through a pointer or a span a function may store what the other arguments point to, unless it says what it stores.
-        // Through a reference its own body is checked for that.
         if (!c.std && !c.system && !(c.facts && !c.facts->stores.empty()))
             for (usize i = first; i < n; ++i) {
                 const Type* pt = f->ty->params[i];
                 const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
-                const bool span = k && k->name == "std::span" && k->writes, ptr = pt->kind == TypeKind::Ptr && !CxxTypes::is_const(pt->base);
+                const bool span = k && k->name == "std::span" && k->writes, ptr = pt->kind == TypeKind::Ptr && !CxxTypes::is_const(pt->base)
+                    || (pt->kind == TypeKind::Ref && !pt->copy_in && !pt->rref && k && k->std && k->owner && ty.param_writes(f, i) && !f->body); // a body here is checked for what it stores
                 if (!(span || ptr) || !ty.borrows(span ? CxxTypes::element_of(CxxTypes::pointee(pt)) : pt->base)) continue;
                 for (usize j = first; j < n; ++j) {
                     if (j == i) continue;
@@ -1516,10 +1530,13 @@ struct CxxFlow {
                 if (c.ctor && i == self) continue;
                 bool bad = false;
                 CxxLoans freed;
+                // Two iterators the caller gave may be into one container; a function called with them is checked for that, and an object that keeps them is not.
+                const bool kept = c.ctor && iterator(CxxTypes::pointee(f->ty->params[i])) && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]));
+                const auto may_alias = [&](const CxxPlace& x, const CxxPlace& y) { return kept && x.from_caller() && y.from_caller(); };
                 each(i, [&](const CxxLoan& x, bool wx) {
                     // A pair of iterators is one range, when they are of one type.
                     each(j, [&](const CxxLoan& y, bool wy) { 
-                        if (!(wx || wy) || (x.iter && y.iter && !c.ctor && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]))) || !overlaps(x.place, y.place)) return;
+                        if (!(wx || wy) || (x.iter && y.iter && !c.ctor && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]))) || !(overlaps(x.place, y.place) || may_alias(x.place, y.place))) return;
                         bad = true;
                         if (wx && y.place.held_by(x.place)) freed.push_back({y});
                         if (wy && x.place.held_by(y.place)) freed.push_back({x});
