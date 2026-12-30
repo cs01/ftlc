@@ -2,19 +2,17 @@
 // --strict: a pointer that may be null is tested before it is used, and null never
 // reaches a place declared nonnull.
 //
-// One walk over a body carries what is known about each place (a variable, or a
-// field reached from one) and joins it where paths meet. States at loop heads and
-// labels only ever lose facts, so the walk is repeated until none of them changes,
-// and errors come from one last walk over the settled states.
+// An analysis over the graph of plugin/analysis.h: the state is what is known about
+// each place (a variable, or a field reached from one) and the values read but not
+// used yet. All order and all control flow are the graph's and the driver's.
 
 #include "front/parser_impl.h"
+#include "plugin/analysis.h"
 
 namespace Ftl {
 
 namespace {
 
-// Unset is a pointer that was declared and given nothing: null to whoever reads it,
-// but its address may go to a function that fills it in.
 enum Nullness : u8 { NullUnknown, NonNull, MayBeNull, Unset, Unchecked };
 
 // Places are nodes of a tree: 'd->a[i].z' is the field z of element i of what
@@ -40,30 +38,38 @@ struct Implied {
     bool operator==(const Implied&) const = default;
 };
 
+struct NullValue {
+    u8 null = NonNull;
+    bool zero = false;    // a constant 0 or null
+    bool boolean = false; // 0 or 1
+    bool plain_var = false;
+    bool can_true = true, can_false = true;
+    u32 place = 0; // the pointer it was read from, which still holds it
+    u32 obj = 0;   // what it points to
+    Vec<u32> yes, no; // nonnull if this is nonzero, if it is zero
+    u32 when = 0;     // nonnull exactly when this flag is nonzero (or zero, with when_not)
+    bool when_not = false;
+    // One arm of 'flag ? a : b', until the arms meet.
+    u32 chosen_by = 0;
+    bool chosen_not = false, second = false;
+    Vec<u32> names; // while it is being stored: every place that holds it
+    bool operator==(const NullValue&) const = default;
+};
+
 struct NullState {
-    bool live = true;
     Vec<u8> null;        // by place; missing means NullUnknown: what the declaration says holds
     Vec<PlacePair> same; // both hold the same pointer
     Vec<PlacePair> to;   // the first points to the second
     Vec<Implied> flags;
+    // Owners whose address went to an owner out parameter: the ownership check says when to test them again.
+    Vec<u32> given_out;
+    Plugin::Pending<NullValue> vals;
     u8 at(u32 p) const { return p < null.size() ? null[p] : u8(NullUnknown); }
     void set(u32 p, u8 n) {
         if (p >= null.size()) null.resize(p + 1, NullUnknown);
         null[p] = n;
     }
     bool operator==(const NullState&) const = default;
-};
-
-struct NullValue {
-    u8 null = NonNull;
-    bool zero = false;    // a constant 0 or null
-    bool boolean = false; // 0 or 1
-    bool plain_var = false;
-    u32 place = 0; // where it was read from
-    u32 obj = 0;   // what it points to
-    Vec<u32> yes, no;
-    u32 when = 0; // nonnull exactly when this flag is nonzero (or zero, with when_not)
-    bool when_not = false;
 };
 
 bool is_null_int(const Expr* e) { return e && e->kind == ExprKind::Int && e->ival == 0; }
@@ -97,38 +103,49 @@ bool null_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); 
 
 }
 
-struct Parser::StrictNull {
-    Parser& p;
-    Func* f;
-    NullState st{};
+struct NullFlow {
+    using State = NullState;
+    using Element = Plugin::Element;
+    using EK = Element::Kind;
+    using Edge = Plugin::Edge;
+    static constexpr u32 none = Plugin::no_step;
+
+    const Plugin::FunctionIn& in;
+    const Plugin::Annotations& notes;
+    Plugin::Diags& out;
+    NullState* st = nullptr; // the state of the step being run
+    NullValue* held = nullptr; // a value being stored: what the store forgets, it forgets too
     Vec<Place> places{Place{}}; // 0 is "not a place we follow"
     UnorderedMap<const Var*, u32> roots;
-    UnorderedMap<const void*, NullState> kept; // at loop heads and labels
-    UnorderedMap<i64, NullState> labels;
-    Vec<NullState*> breaks, continues;
-    Vec<const NullState*> switches;
     UnorderedSet<u64> told; // one error for each place in the source
-    bool settled = false;   // the last walk, the one that reports
-    bool changed = false;
-    bool trial = false; // no errors, only whether there would be one
+    bool settled = false;   // the last visit, the one that reports
+    bool quiet = false;     // in an '__unsafe' statement
+    bool trial = false;     // no errors, only whether there would be one
     bool failed = false;
-    int quiet = 0;
-    Vec<const Var*> tested;     // parameters this body compares with null
-    Vec<const Var*> maybe_null; // parameters taken to be null on entry
+
+    // The initializer of a global, where there is no function.
+    struct Static {
+        const Var* var;
+        const Type* type;
+        const Expr* init;
+        const StrictType* ann;
+        SrcLoc loc;
+    };
+    const Static* global = nullptr;
 
     // ---- Errors
 
     bool fresh(SrcLoc loc) {
-        if (!settled || quiet || !st.live) return false;
+        if (!settled || quiet) return false;
         failed = true;
         return !trial && told.insert(u64{loc.line} << 32 | loc.col).second;
     }
     void report(SrcLoc loc, const char* msg) {
-        if (fresh(loc)) error(loc, msg);
+        if (fresh(loc)) out.error(Plugin::Node::pos(loc), msg);
     }
     template <class T, class... Ts>
     void report(SrcLoc loc, FmtFor<T, Ts...> fmt, const T& a, const Ts&... as) {
-        if (fresh(loc)) error(loc, fmt, a, as...);
+        if (fresh(loc)) out.error(Plugin::Node::pos(loc), fmt_args(fmt.text, {FmtArg(a), FmtArg(as)...}));
     }
 
     String text(const Expr* e) const {
@@ -228,23 +245,23 @@ struct Parser::StrictNull {
     void types(const Expr* e, int depth, const TypeSeen& fn) const {
         auto say = [&](const StrictDecl* d) { fn(d ? &d->type : nullptr, depth); };
         switch (e->kind) {
-            case ExprKind::Var: return say(p.strict_ann(e->var));
+            case ExprKind::Var: return say(notes.of(e->var));
             case ExprKind::Member: {
                 bool any = false;
-                fields(e, [&](const StructDef* sd, const Field& x) { any = true, say(p.strict_ann(sd, x)); });
+                fields(e, [&](const StructDef* sd, const Field& x) { any = true, say(notes.of(sd, x)); });
                 if (!any) say(nullptr);
                 return;
             }
             case ExprKind::Deref: return types(e->a, depth + 1, fn);
             case ExprKind::AddrOf: return types(e->a, depth - 1, fn);
-            case ExprKind::FuncRef: return say(p.strict_ann(e->fn));
+            case ExprKind::FuncRef: return say(notes.of(e->fn));
             case ExprKind::Int: {
                 const bool fp = e->ty->is_ptr() && e->ty->base->kind == TypeKind::Func;
-                const Func* g = fp ? p.func_of_id(e->ival) : nullptr;
-                return say(g ? p.strict_ann(g) : nullptr);
+                const Func* g = fp ? notes.function_of(e->ival) : nullptr;
+                return say(g ? notes.of(g) : nullptr);
             }
             case ExprKind::Cast:
-                if (const StrictDecl* d = p.strict_cast_ann(e)) return say(d);
+                if (const StrictDecl* d = notes.cast(e)) return say(d);
                 return types(e->a, depth, fn);
             case ExprKind::Add:
             case ExprKind::Sub: return types(e->a->ty->is_ptr() || !e->b->ty->is_ptr() ? e->a : e->b, depth, fn);
@@ -257,7 +274,7 @@ struct Parser::StrictNull {
             case ExprKind::StmtExpr: return types(e->a, depth, fn);
             case ExprKind::Call: {
                 if (!e->fn) return say(nullptr);
-                if (!e->fn->dispatcher) return fn(p.strict_return(e->fn), depth);
+                if (!e->fn->dispatcher) return fn(notes.result(e->fn), depth);
                 return types(e->args()[e->fn->fp_id], 0,
                              [&](const StrictType* t, int) { fn(t && t->fn ? &t->fn->ret : nullptr, depth); });
             }
@@ -281,7 +298,7 @@ struct Parser::StrictNull {
     // A local or parameter with no '_Nonnull' holds whatever it was last given.
     bool takes_anything(const Expr* lv) const {
         if (lv->kind != ExprKind::Var || lv->var->global || lv->var->tls) return false;
-        const StrictDecl* d = p.strict_ann(lv->var);
+        const StrictDecl* d = notes.of(lv->var);
         return !wrote_nonnull(d ? &d->type : nullptr);
     }
 
@@ -314,9 +331,46 @@ struct Parser::StrictNull {
 
     static bool may_be_null(u8 n) { return n == MayBeNull || n == Unset; }
     static void meet(Vec<u32>& a, const Vec<u32>& b) { erase_if(a, [&](u32 x) { return !contains(b, x); }); }
-    static void join(NullState& a, const NullState& b) {
-        if (!b.live) return;
-        if (!a.live) return void(a = b);
+
+    // Two paths settled a value differently. What a nonzero one proves on both
+    // proves it here: by the value, or because that path knew it anyway.
+    static void join(NullValue& x, const NullValue& y, const NullState& a, const NullState& b) {
+        auto proves = [&](const Vec<u32>& l, bool l_can, const Vec<u32>& r, bool r_can) {
+            Vec<u32> all;
+            if (!l_can && !r_can) return all;
+            auto try_place = [&](u32 q) {
+                const bool la = a.at(q) == NonNull, ra = b.at(q) == NonNull;
+                if ((!l_can || la || contains(l, q)) && (!r_can || ra || contains(r, q)) && !(la && ra)) all.push_back(q);
+            };
+            u32 n = u32(max(a.null.size(), b.null.size()));
+            for (const Vec<u32>* v : {&l, &r})
+                for (u32 q : *v) n = max(n, q + 1);
+            for (u32 q = 1; q < n; ++q)
+                if (a.at(q) == NonNull || b.at(q) == NonNull || contains(l, q) || contains(r, q)) try_place(q);
+            return all;
+        };
+        Vec<u32> yes = proves(x.yes, x.can_true, y.yes, y.can_true), no = proves(x.no, x.can_false, y.no, y.can_false);
+        x.yes = std::move(yes), x.no = std::move(no);
+        // 'n ? p : NULL' is nonnull exactly when n is nonzero.
+        const NullValue& first = x.second ? y : x;
+        if (x.chosen_by && x.chosen_by == y.chosen_by && x.second != y.second && x.zero != y.zero && (x.zero ? y : x).null == NonNull)
+            x.when = x.chosen_by, x.when_not = first.zero != first.chosen_not;
+        else if (x.when != y.when || x.when_not != y.when_not) x.when = 0, x.when_not = false;
+        x.chosen_by = 0, x.chosen_not = x.second = false;
+        x.null = x.null == MayBeNull || y.null == MayBeNull ? MayBeNull : NonNull;
+        x.zero &= y.zero, x.boolean &= y.boolean, x.plain_var &= y.plain_var;
+        x.can_true |= y.can_true, x.can_false |= y.can_false;
+        if (x.place != y.place) x.place = 0;
+        if (x.obj != y.obj) x.obj = 0;
+    }
+    bool join(NullState& a, NullState&& b, bool head) {
+        NullState was;
+        if (head) was = a;
+        for (usize i = a.vals.all.size(); i-- > 0;) {
+            auto& [step, x] = a.vals.all[i];
+            if (const NullValue* y = b.vals.get(step); !y) a.vals.all.erase(a.vals.all.begin() + isize(i));
+            else if (!(x == *y)) join(x, *y, a, b);
+        }
         a.null.resize(max(a.null.size(), b.null.size()), NullUnknown);
         for (usize i = 0; i < a.null.size(); ++i) {
             const u8 x = a.null[i], y = b.at(u32(i));
@@ -330,20 +384,11 @@ struct Parser::StrictNull {
             else meet(x.yes, y->yes), meet(x.no, y->no), x.boolean &= y->boolean;
         }
         erase_if(a.flags, [](const Implied& x) { return x.yes.empty() && x.no.empty(); });
-    }
-    static NullState dead() {
-        NullState s;
-        s.live = false;
-        return s;
-    }
-    // Enters a loop head or label: what is kept there only loses facts.
-    void arrive(NullState& at) {
-        NullState was = at;
-        join(at, st);
+        for (u32 q : b.given_out) add(a.given_out, q);
+        if (!head) return true;
         // Places found since then grow the vector without changing what it says.
-        was.null.resize(max(was.null.size(), at.null.size()), NullUnknown);
-        at.null.resize(was.null.size(), NullUnknown);
-        changed |= !(was == at);
+        was.null.resize(a.null.size(), NullUnknown);
+        return !(was == a);
     }
 
     // The value at 'top' was replaced: what was known through it is about another object now.
@@ -368,45 +413,53 @@ struct Parser::StrictNull {
     }
     template <class F>
     void drop(F&& gone) {
-        Vec<u8> out(places.size());
-        for (u32 q = 1; q < places.size(); ++q) out[q] = gone(q);
-        for (u32 q = 1; q < st.null.size(); ++q)
-            if (out[q]) st.null[q] = NullUnknown;
-        auto either = [&](const PlacePair& x) { return out[x.first] || out[x.second]; };
-        erase_if(st.same, either);
-        erase_if(st.to, either);
-        for (Implied& x : st.flags) {
-            erase_if(x.yes, [&](u32 q) { return out[q]; });
-            erase_if(x.no, [&](u32 q) { return out[q]; });
-        }
-        erase_if(st.flags, [&](const Implied& x) { return out[x.flag] || (x.yes.empty() && x.no.empty()); });
+        Vec<u8> dead(places.size());
+        for (u32 q = 1; q < places.size(); ++q) dead[q] = gone(q);
+        for (u32 q = 1; q < st->null.size(); ++q)
+            if (dead[q]) st->null[q] = NullUnknown;
+        auto either = [&](const PlacePair& x) { return dead[x.first] || dead[x.second]; };
+        auto is_dead = [&](u32 q) { return bool(dead[q]); };
+        erase_if(st->same, either);
+        erase_if(st->to, either);
+        for (Implied& x : st->flags) erase_if(x.yes, is_dead), erase_if(x.no, is_dead);
+        erase_if(st->flags, [&](const Implied& x) { return dead[x.flag] || (x.yes.empty() && x.no.empty()); });
+        auto value = [&](NullValue& v) {
+            erase_if(v.yes, is_dead), erase_if(v.no, is_dead), erase_if(v.names, is_dead);
+            if (dead[v.place]) v.place = 0;
+            if (dead[v.when]) v.when = 0;
+            if (dead[v.chosen_by]) v.chosen_by = 0;
+            // The address of a named object stays what it was. One found through a pointer names another object now.
+            if (dead[v.obj] && !fixed(v.obj)) v.obj = 0;
+        };
+        for (auto& [step, v] : st->vals.all) value(v);
+        if (held) value(*held);
     }
 
-    void narrow(u32 q) {
-        if (!followed(q)) return;
-        Vec<u32> work{q}, seen;
+    // The places that are nonnull once 'from' are: other names of them, and what testing them tests.
+    Vec<u32> proven(Vec<u32> work) const {
+        Vec<u32> seen;
         while (!work.empty()) {
             const u32 x = work.back();
             work.pop_back();
-            if (contains(seen, x)) continue;
+            if (!followed(x) || contains(seen, x)) continue;
             seen.push_back(x);
-            st.set(x, NonNull);
-            for (auto [a, b] : st.same)
+            for (auto [a, b] : st->same)
                 if (a == x || b == x) work.push_back(a == x ? b : a);
             // 'q = p ? &p->x : NULL': testing q tests p.
-            if (auto i = find(st.flags, x, &Implied::flag); i != st.flags.end())
-                work.insert(work.end(), i->yes.begin(), i->yes.end());
+            if (auto i = find(st->flags, x, &Implied::flag); i != st->flags.end()) work.insert(work.end(), i->yes.begin(), i->yes.end());
         }
+        return seen;
     }
-    void narrow(const Vec<u32>& qs) {
-        for (u32 q : qs) narrow(q);
+    Vec<u32> proven(const NullValue& v, bool nonzero) const {
+        Vec<u32> from = nonzero ? v.yes : v.no;
+        if (nonzero && v.place) from.push_back(v.place);
+        return proven(std::move(from));
     }
-    static Vec<u32> learned(const NullState& in, const NullState& joined) {
-        Vec<u32> out;
-        if (in.live)
-            for (u32 q = 0; q < in.null.size(); ++q)
-                if (in.null[q] == NonNull && joined.at(q) != NonNull) out.push_back(q);
-        return out;
+    // As a fact to keep with a value: only what is not known here anyway.
+    Vec<u32> learned(const NullValue& v, bool nonzero) const {
+        Vec<u32> all = proven(v, nonzero);
+        erase_if(all, [&](u32 q) { return st->at(q) == NonNull; });
+        return sort(all), all;
     }
 
     // ---- Values
@@ -415,44 +468,23 @@ struct Parser::StrictNull {
         if (v.null == MayBeNull) report(loc, "{} may be null here; test it before reading or writing through it", named(ptr));
     }
 
-    // The place an lvalue names, after running what is inside it.
-    u32 lvalue(const Expr* e) {
-        switch (e->kind) {
-            case ExprKind::Var: return null_volatile(e) ? 0 : root(e->var);
-            case ExprKind::Member: {
-                const u32 of = lvalue(e->a);
-                return child(null_volatile(e) ? 0 : of, Place::Field, u64(e->ival), nullptr, e->a->ty->sd);
-            }
-            case ExprKind::Deref: {
-                NullValue v = eval(e->a);
-                deref(e->a, v, e->loc);
-                return null_volatile(e) ? 0 : v.obj;
-            }
-            case ExprKind::Comma: return eval(e->a), lvalue(e->b);
-            case ExprKind::StmtExpr: return stmt(e->body_stmt()), lvalue(e->a);
-            default: return eval(e), 0;
-        }
-    }
-
     NullValue load(const Expr* e, u32 at) {
         NullValue v;
         // A struct parameter is passed as the address of a copy.
         if (e->ty->kind == TypeKind::Ref) return v.obj = child(at, Place::Deref, 0), v;
         if (!e->ty->is_scalar()) return v;
-        if (e->ty->is_ptr()) {
+        const bool ptr = e->ty->is_ptr(), known = followed(at);
+        if (ptr) {
             v.obj = child(at, Place::Deref, 0);
             v.plain_var = e->kind == ExprKind::Var;
-            if (auto i = find(st.to, at, &PlacePair::first); at && i != st.to.end()) v.obj = i->second;
-        }
-        const bool known = followed(at);
-        if (known) {
-            v.place = at;
-            if (auto i = find(st.flags, at, &Implied::flag); i != st.flags.end())
-                v.yes = i->yes, v.no = i->no, v.boolean = i->boolean;
-        }
-        if (e->ty->is_ptr()) {
-            const u8 n = known ? st.at(at) : u8(NullUnknown);
+            if (auto i = find(st->to, at, &PlacePair::first); at && i != st->to.end()) v.obj = i->second;
+            const u8 n = known ? st->at(at) : u8(NullUnknown);
             v.null = n == Unset ? MayBeNull : n != NullUnknown ? n : declared(e) == MayBeNull ? MayBeNull : NonNull;
+        }
+        if (known) {
+            if (ptr) v.place = at;
+            if (auto i = find(st->flags, at, &Implied::flag); i != st->flags.end())
+                v.yes = i->yes, v.no = i->no, v.boolean = i->boolean;
         }
         return v;
     }
@@ -465,259 +497,70 @@ struct Parser::StrictNull {
             report(loc, "{} may be null here; test it before moving it", named(ptr));
     }
 
-    NullValue eval(const Expr* e) {
-        if (!e) return {};
-        switch (e->kind) {
-            case ExprKind::Int: {
-                NullValue v;
-                v.zero = e->ival == 0, v.boolean = e->ival == 0 || e->ival == 1;
-                if (e->ty->is_ptr() && v.zero) v.null = MayBeNull;
-                return v;
-            }
-            case ExprKind::Float:
-            case ExprKind::Str:
-            case ExprKind::FuncRef: return {};
-            case ExprKind::Var:
-            case ExprKind::Member:
-            case ExprKind::Deref: return load(e, lvalue(e));
-            case ExprKind::AddrOf: return address(e);
-            case ExprKind::Add:
-            case ExprKind::Sub: {
-                NullValue a = eval(e->a), b = eval(e->b), v;
-                if (!e->ty->is_ptr()) {
-                    // 'p - q' arrives as the difference of two addresses.
-                    const Expr *l = pointer_as_int(e->a), *r = pointer_as_int(e->b);
-                    if (e->kind == ExprKind::Sub && l && r) arithmetic(l, a, e->loc), arithmetic(r, b, e->loc);
-                    return v;
-                }
-                const bool left = e->a->ty->is_ptr();
-                const Expr *ptr = left ? e->a : e->b, *by = left ? e->b : e->a;
-                NullValue& from = left ? a : b;
-                if (!is_null_int(by)) arithmetic(ptr, from, e->loc);
-                v.null = from.null;
-                v.obj = e->kind == ExprKind::Add ? indexed(from.obj, by) : 0;
-                return v;
-            }
-            case ExprKind::LogNot:
-            case ExprKind::LogAnd:
-            case ExprKind::LogOr:
-            case ExprKind::Eq:
-            case ExprKind::Ne:
-            case ExprKind::Cond: return tested_value(e);
-            case ExprKind::Assign: return assign(e);
-            case ExprKind::PreInc:
-            case ExprKind::PostInc: {
-                const u32 at = lvalue(e->a);
-                NullValue v = load(e->a, at);
-                if (e->ty->is_ptr()) arithmetic(e->a, v, e->loc);
-                store_forgets(e->a, at);
-                if (e->ty->is_ptr() && followed(at)) st.set(at, v.null);
-                NullValue out;
-                out.null = v.null;
-                return out;
-            }
-            case ExprKind::Comma: return eval(e->a), eval(e->b);
-            case ExprKind::StmtExpr: return stmt(e->body_stmt()), eval(e->a);
-            case ExprKind::Cast: return cast(e);
-            case ExprKind::Call: return call(e);
-            case ExprKind::Syscall: {
-                const bool atomic = asm_kind(e) >= AsmOp::AtomicLoad && asm_kind(e) <= AsmOp::AtomicXor;
-                for (usize i = 0; i < e->args().size(); ++i) {
-                    const Expr* a = e->args()[i];
-                    NullValue v = eval(a);
-                    if (i == 1 && (atomic || asm_kind(e) == AsmOp::AtomicNand)) deref(a, v, e->loc);
-                }
-                return {};
-            }
-            case ExprKind::InitList: return init_list(e, e->ty, nullptr, 0, false), NullValue{};
-            default: break;
-        }
-        eval(e->a), eval(e->b), eval(e->third());
-        for (const Expr* a : e->args()) eval(a);
-        return {};
-    }
-
-    // A condition kept as a value remembers what each answer proves.
-    NullValue tested_value(const Expr* e) {
-        NullState no;
-        NullValue v = split(e, no);
-        NullState yes = st;
-        join(st, no);
-        v.yes = learned(yes, st), v.no = learned(no, st);
+    static NullValue truth() {
+        NullValue v;
+        v.boolean = true;
         return v;
     }
+    NullValue negated(const NullValue& v) const {
+        NullValue r = truth();
+        r.yes = learned(v, false), r.no = learned(v, true);
+        r.can_true = v.can_false, r.can_false = v.can_true;
+        return r;
+    }
 
-    NullValue address(const Expr* e) {
+    NullValue compared(const Expr* e, const NullValue& l, const NullValue& r) const {
+        const Expr *a = e->a, *b = e->b;
+        const bool turned = skip_casts(a)->kind == ExprKind::Int;
+        if (turned) swap(a, b);
+        const Expr* k = skip_casts(b);
+        if (k->kind != ExprKind::Int || (k->ival && a->ty->is_ptr())) return truth();
+        const NullValue& v = turned ? r : l;
+        NullValue zero = negated(v); // 'v == 0'
+        if (k->ival) {
+            // Equal to a nonzero constant is nonzero; different from it may still be nonzero.
+            swap(zero.yes, zero.no), swap(zero.can_true, zero.can_false);
+            if (!v.boolean || k->ival != 1) {
+                meet(zero.no, zero.yes);
+                if (v.boolean) zero.yes = zero.no;
+                zero.can_true = zero.can_false = true;
+            }
+        }
+        if (e->kind == ExprKind::Ne) swap(zero.yes, zero.no), swap(zero.can_true, zero.can_false);
+        return zero;
+    }
+
+    NullValue address(const Expr* e, u32 obj) {
         NullValue v;
-        v.obj = lvalue(e->a);
+        v.obj = obj;
         const Type* t = e->a->ty;
         // A store nobody sees may change an index now, or fill in a zeroed struct.
-        if (v.obj && places[v.obj].kind == Place::Root && t->is_integer()) {
-            const Var* i = places[v.obj].var;
+        if (obj && places[obj].kind == Place::Root && t->is_integer()) {
+            const Var* i = places[obj].var;
             drop([&](u32 q) {
                 for (; q; q = places[q].up)
                     if (places[q].kind == Place::VarElem && places[q].var == i) return true;
                 return false;
             });
         }
-        if (v.obj && t->is_struct())
-            for (u32 q = 1; q < st.null.size(); ++q)
-                if (may_be_null(st.null[q]) && under(q, v.obj)) st.null[q] = NullUnknown;
+        if (obj && t->is_struct())
+            for (u32 q = 1; q < st->null.size(); ++q)
+                if (may_be_null(st->null[q]) && under(q, obj)) st->null[q] = NullUnknown;
         return v;
     }
 
-    NullValue cast(const Expr* e) {
-        if (const StrictNote* n = p.strict_forge(e); n && n->kind == Ann::Take) return take(e);
-        if (e->ty->kind == TypeKind::Bool && e->a->ty->is_ptr()) return tested_value(e);
-        NullValue v = eval(e->a);
+    NullValue cast(const Expr* e, NullValue v) {
         if (e->ty->kind == TypeKind::Void) return {};
+        if (e->ty->kind == TypeKind::Bool) {
+            NullValue r = truth();
+            r.yes = learned(v, true), r.no = learned(v, false);
+            return r.zero = v.zero, r.can_true = v.can_true, r.can_false = v.can_false, r;
+        }
         // Cutting bits off can turn a nonzero value into zero.
-        if (e->ty->is_integer() && e->ty->kind != TypeKind::Bool && e->ty->size < e->a->ty->size && !v.boolean) v.no.clear();
-        if (const StrictDecl* d = p.strict_cast_ann(e); d && e->ty->is_ptr()) {
+        if (e->ty->is_integer() && e->ty->size < e->a->ty->size && !v.boolean) v.no.clear(), v.can_false = true;
+        if (const StrictDecl* d = notes.cast(e); d && e->ty->is_ptr()) {
             if (wrote_nonnull(&d->type) && !v.zero) v.null = NonNull;
             check_function_type(e->a, &d->type, e->ty, e->loc);
-        }
-        return v;
-    }
-
-    // Owners whose address went to an owner out parameter: the ownership check says when to test them again.
-    UnorderedSet<u32> given_out;
-    // _Take(lv) reads the pointer through the address of lv and leaves null there.
-    NullValue take(const Expr* e) {
-        const Expr* lv = nullptr;
-        auto look = [&](auto& self, const Stmt* s) -> void {
-            if (!s || lv) return;
-            if (s->kind == StmtKind::Decl && s->expr && s->expr->kind == ExprKind::Assign && s->expr->b->ty->is_ptr()) {
-                const Expr* x = s->expr->b;
-                if (x->kind == ExprKind::AddrOf) return void(lv = x->a);
-                // The parser turned '&a[i]' and '&*pp' into 'a + i' and 'pp'.
-                Expr* d = p.mk(ExprKind::Deref, x->ty->base, x->loc);
-                d->a = const_cast<Expr*>(x);
-                lv = d;
-                return;
-            }
-            for (const Stmt* x : s->list()) self(self, x);
-        };
-        const Expr* body = skip_casts(e);
-        if (body->kind == ExprKind::StmtExpr) look(look, body->body_stmt());
-        if (!lv || !lv->ty->is_ptr()) return eval(e->a);
-        const u32 at = lvalue(lv);
-        NullValue v = load(lv, at);
-        if (declared(lv) != MayBeNull)
-            report(e->loc, "'_Take' leaves null behind, so {} must be declared '_Nullable'", named(lv));
-        store_forgets(lv, at);
-        if (followed(at)) st.set(at, given_out.contains(at) ? v.null : MayBeNull);
-        NullValue out;
-        out.null = v.null;
-        return out;
-    }
-
-    // Runs a condition. The state becomes the one where it holds; 'no' gets the other.
-    NullValue split(const Expr* e, NullState& no) {
-        switch (e->kind) {
-            case ExprKind::LogNot: {
-                NullState yes;
-                split(e->a, yes);
-                no = std::move(st), st = std::move(yes);
-                return truth();
-            }
-            case ExprKind::Eq:
-            case ExprKind::Ne: {
-                const Expr *a = e->a, *b = e->b;
-                if (skip_casts(a)->kind == ExprKind::Int) swap(a, b);
-                const Expr* k = skip_casts(b);
-                if (k->kind != ExprKind::Int || (k->ival && a->ty->is_ptr())) {
-                    eval(e->a), eval(e->b);
-                    no = st;
-                    return truth();
-                }
-                NullValue v = split(a, no);
-                if (k->ival) {
-                    // Equal to a nonzero constant is nonzero; different from it may still be nonzero.
-                    if (!v.boolean) join(no, st);
-                    if (v.boolean && k->ival != 1) join(no, st), st = no;
-                }
-                if ((e->kind == ExprKind::Eq) == (k->ival == 0)) swap(st, no);
-                return truth();
-            }
-            case ExprKind::LogAnd: {
-                NullState first;
-                split(e->a, first);
-                split(e->b, no);
-                join(no, first);
-                return truth();
-            }
-            case ExprKind::LogOr: {
-                NullState rest, yes;
-                split(e->a, rest);
-                yes = exchange(st, std::move(rest));
-                split(e->b, no);
-                join(st, yes);
-                return truth();
-            }
-            case ExprKind::Cond: return choose(e, no);
-            case ExprKind::Comma: return eval(e->a), split(e->b, no);
-            case ExprKind::StmtExpr: return stmt(e->body_stmt()), split(e->a, no);
-            case ExprKind::Cast: {
-                if (p.strict_forge(e) || !e->ty->is_scalar() || p.strict_cast_ann(e)) break;
-                NullValue v = split(e->a, no);
-                if (e->ty->kind == TypeKind::Bool) v.boolean = true;
-                if (e->ty->is_integer() && e->ty->kind != TypeKind::Bool && e->ty->size < e->a->ty->size && !v.boolean)
-                    join(no, st);
-                return v;
-            }
-            case ExprKind::Call:
-                if (e->fn && interner().name(e->fn->name).starts_with("__builtin_expect") && !e->args().empty())
-                    return split(e->args()[0], no);
-                break;
-            default: break;
-        }
-        NullValue v = eval(e);
-        no = st;
-        if (e->kind == ExprKind::Int) return (v.zero ? st : no) = dead(), v;
-        if (e->ty->is_ptr()) {
-            narrow(v.place);
-            if (e->kind == ExprKind::Var && contains(f->params, e->var) && !contains(tested, e->var)) tested.push_back(e->var);
-        }
-        narrow(v.yes);
-        swap(st, no), narrow(v.no), swap(st, no);
-        return v;
-    }
-    static NullValue truth() {
-        NullValue v;
-        v.boolean = true;
-        return v;
-    }
-
-    NullValue choose(const Expr* e, NullState& no) {
-        NullState other;
-        split(e->a, other);
-        const bool scalar = e->ty->is_scalar();
-        NullState no_b, no_c;
-        NullValue b = scalar ? split(e->b, no_b) : eval(e->b);
-        if (!scalar) no_b = st;
-        // Null in this arm if it is null on some path that runs the arm: a trap in it is not one.
-        const bool b_runs = st.live || no_b.live;
-        NullState yes = exchange(st, std::move(other));
-        NullValue c = scalar ? split(e->c, no_c) : eval(e->c);
-        if (!scalar) no_c = st;
-        const bool c_runs = st.live || no_c.live;
-        join(st, yes);
-        no = std::move(no_b);
-        join(no, no_c);
-
-        NullValue v;
-        v.boolean = b.boolean && c.boolean;
-        v.zero = b.zero && c.zero;
-        v.null = (b_runs && b.null == MayBeNull) || (c_runs && c.null == MayBeNull) ? MayBeNull : NonNull;
-        if (b.obj == c.obj) v.obj = b.obj;
-        if (e->ty->is_ptr() && b.zero != c.zero && (b.zero ? c : b).null == NonNull) {
-            const Expr* flag = skip_casts(e->a);
-            bool flip = b.zero;
-            for (; flag->kind == ExprKind::LogNot || (flag->kind == ExprKind::Eq && is_null_int(flag->b)); flip = !flip)
-                flag = skip_casts(flag->a);
-            if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !null_volatile(flag))
-                v.when = root(flag->var), v.when_not = flip;
         }
         return v;
     }
@@ -733,26 +576,19 @@ struct Parser::StrictNull {
             drop([&](u32 q) { return places[q].kind == Place::Deref && followed(q); });
     }
     Implied& flag(u32 at) {
-        auto i = find(st.flags, at, &Implied::flag);
-        if (i == st.flags.end()) i = st.flags.insert(std::ranges::upper_bound(st.flags, at, {}, &Implied::flag), Implied{at});
+        auto i = find(st->flags, at, &Implied::flag);
+        if (i == st->flags.end()) i = st->flags.insert(std::ranges::upper_bound(st->flags, at, {}, &Implied::flag), Implied{at});
         return *i;
     }
     static void add(Vec<u32>& to, u32 q) {
         if (!contains(to, q)) to.push_back(q), sort(to);
     }
 
-    NullValue assign(const Expr* e) {
+    NullValue assign(const Expr* e, u32 at, NullValue v) {
         const Expr* lv = e->a;
-        u32 at = lvalue(lv);
-        if (e->b->kind == ExprKind::InitList) {
-            store_forgets(lv, at);
-            const StrictDecl* d = lv->kind == ExprKind::Var ? p.strict_ann(lv->var) : nullptr;
-            init_list(e->b, lv->ty, d ? &d->type : nullptr, at, lv->kind == ExprKind::Var && lv->var->is_const);
-            return {};
-        }
-        NullValue v = eval(e->b);
         if (!lv->ty->is_scalar()) return store_forgets(lv, at), NullValue{};
-        if (lv->ty->is_ptr()) {
+        const bool ptr = lv->ty->is_ptr();
+        if (ptr) {
             const u8 want = takes_anything(lv) ? u8(Unchecked) : declared(lv);
             if (v.null == MayBeNull && want == NonNull)
                 report(e->b->loc.line ? e->b->loc : e->loc,
@@ -761,54 +597,40 @@ struct Parser::StrictNull {
             types(lv, 0, [&](const StrictType* t, int) { check_function_type(e->b, t, lv->ty, e->loc); });
         }
         put(lv, at, v);
-        return v.yes.clear(), v.no.clear(), v.place = followed(at) ? at : 0, v;
+        v.yes.clear(), v.no.clear(), v.names.clear();
+        v.place = ptr && followed(at) ? at : 0;
+        if (ptr && !v.obj) v.obj = child(at, Place::Deref, 0);
+        return v;
     }
 
-    void put(const Expr* lv, u32 at, const NullValue& v) {
+    void put(const Expr* lv, u32 at, NullValue& v) {
         const bool ptr = lv->ty->is_ptr();
         // Every name of the value that the store does not change is a name of this place too.
-        Vec<u32> names;
         if (ptr && v.place) {
-            names.push_back(v.place);
-            for (auto [a, b] : st.same)
-                if (a == v.place || b == v.place) names.push_back(a == v.place ? b : a);
+            v.names.push_back(v.place);
+            for (auto [a, b] : st->same)
+                if (a == v.place || b == v.place) v.names.push_back(a == v.place ? b : a);
         }
-        // Dropping facts below also drops a pair that names what the store changed, so
-        // ask by leaving a mark that would be dropped with it.
-        Vec<PlacePair> marks;
-        for (u32 q : names) marks.push_back({q, q});
-        for (u32 q : v.yes) marks.push_back({q, q});
-        for (u32 q : v.no) marks.push_back({q, q});
-        if (v.when) marks.push_back({v.when, v.when});
-        st.same.insert(st.same.end(), marks.begin(), marks.end());
+        held = &v;
         store_forgets(lv, at);
-        Vec<u32> alive;
-        for (usize i = st.same.size(); i-- > 0 && st.same[i].first == st.same[i].second;) alive.push_back(st.same[i].first);
-        st.same.resize(st.same.size() - alive.size());
+        held = nullptr;
 
         if (ptr && !at && v.null == MayBeNull && lv->kind == ExprKind::Deref) unseen_null();
         if (ptr && at && !followed(at) && v.null == MayBeNull) unseen_null();
         if (ptr && at && places[at].kind == Place::Deref && v.null == MayBeNull) unseen_null();
         if (!followed(at)) return;
         if (ptr) {
-            st.set(at, v.null);
-            for (u32 q : names)
-                if (q != at && contains(alive, q)) st.same.push_back({min(q, at), max(q, at)});
-            sort(st.same);
-            st.same.erase(std::unique(st.same.begin(), st.same.end()), st.same.end());
-            if (v.obj && fixed(v.obj)) st.to.push_back({at, v.obj}), sort(st.to);
+            st->set(at, v.null);
+            for (u32 q : v.names) st->same.push_back({min(q, at), max(q, at)});
+            sort(st->same);
+            st->same.erase(std::unique(st->same.begin(), st->same.end()), st->same.end());
+            if (v.obj && fixed(v.obj)) st->to.push_back({at, v.obj}), sort(st->to);
         }
-        Vec<u32> yes, no;
-        for (u32 q : v.yes)
-            if (q != at && contains(alive, q)) yes.push_back(q);
-        for (u32 q : v.no)
-            if (q != at && contains(alive, q)) no.push_back(q);
-        if (ptr) no.clear();
-        if (!yes.empty() || !no.empty()) {
+        if (!v.yes.empty() || (!ptr && !v.no.empty())) {
             Implied& x = flag(at);
-            x.yes = std::move(yes), x.no = std::move(no), x.boolean = v.boolean;
+            x.yes = v.yes, x.no = ptr ? Vec<u32>() : v.no, x.boolean = v.boolean;
         }
-        if (ptr && v.when && contains(alive, v.when)) {
+        if (ptr && v.when) {
             Implied& x = flag(v.when);
             add(v.when_not ? x.no : x.yes, at);
         }
@@ -818,31 +640,51 @@ struct Parser::StrictNull {
     // variable whose address was taken.
     void unseen_null() {
         for (const auto& [v, q] : roots)
-            if (v->addr_taken && v->ty->is_ptr() && !v->global) st.set(q, MayBeNull);
+            if (v->addr_taken && v->ty->is_ptr() && !v->global) st->set(q, MayBeNull);
     }
 
     // A pointer variable or field that starts out null and was given nothing yet.
     void starts_null(u32 at, const Type* t, int depth = 0) {
         if (!at) return;
-        if (t->is_ptr()) return st.set(at, depth || places[at].kind == Place::Field ? MayBeNull : Unset);
+        if (t->is_ptr()) return st->set(at, depth || places[at].kind == Place::Field ? MayBeNull : Unset);
         if (!t->is_struct() || !t->sd || t->sd->is_union || depth > 8) return;
         for (const Field& x : t->sd->fields)
             if (!x.in_union) starts_null(child(at, Place::Field, x.offset, nullptr, t->sd), x.ty, depth + 1);
     }
 
+    // The expressions of a braced list ran before the list is written: this hands
+    // them to the fields in the same order.
+    struct Leaves {
+        NullFlow& a;
+        Span<const u32> steps;
+        usize i = 0;
+        NullValue next() { return a.take(steps[i++]); }
+    };
+    static void skip_leaves(const Expr* list, Leaves& leaf) {
+        for (const Expr* x : list->args())
+            if (x->kind == ExprKind::InitList) skip_leaves(x, leaf);
+            else leaf.next();
+    }
+    // An expression in a list with nothing to go to.
+    void loose(const Expr* x, Leaves& leaf) {
+        if (x->kind == ExprKind::InitList) init_list(x, x->ty, nullptr, 0, false, leaf);
+        else leaf.next();
+    }
+
     // cst: the elements can't be changed later. zeros: the list, or one around it, was written with plain zeros only.
-    void init_list(const Expr* list, const Type* t, const StrictType* ann, u32 at, bool cst, bool zeros = false) {
-        zeros = zeros || p.strict_.zero_lists.contains(list);
+    void init_list(const Expr* list, const Type* t, const StrictType* ann, u32 at, bool cst, Leaves& leaf, bool zeros = false) {
+        zeros = zeros || notes.plain_zeros(list);
         const auto& xs = list->args();
         const bool whole = zeros && all_zero(list);
         if (t->kind == TypeKind::Array) {
             const Type* el = t->base;
             for (const Expr* x : xs) {
                 if (x->kind == ExprKind::InitList) {
-                    if (!(x->ty && x->ty->kind == TypeKind::Void)) init_list(x, el, ann, 0, cst, zeros);
+                    if (x->ty && x->ty->kind == TypeKind::Void) skip_leaves(x, leaf);
+                    else init_list(x, el, ann, 0, cst, leaf, zeros);
                     continue;
                 }
-                NullValue v = eval(x);
+                const NullValue v = leaf.next();
                 if (!el->is_ptr()) continue;
                 if (v.null == MayBeNull && written(ann, 0) == NonNull && !(whole && !cst))
                     report(x->loc.line ? x->loc : list->loc,
@@ -857,7 +699,7 @@ struct Parser::StrictNull {
             return;
         }
         if (!t->is_struct() || !t->sd) {
-            for (const Expr* x : xs) eval(x);
+            for (const Expr* x : xs) loose(x, leaf);
             return;
         }
         starts_null(at, t);
@@ -865,18 +707,18 @@ struct Parser::StrictNull {
             if (left_out(list, i)) continue;
             const Expr* x = xs[i];
             if (i >= t->sd->fields.size()) {
-                eval(x);
+                loose(x, leaf);
                 continue;
             }
             const Field& fd = t->sd->fields[i];
-            const StrictDecl* d = p.strict_ann(t->sd, fd);
+            const StrictDecl* d = notes.of(t->sd, fd);
             const StrictType* type = d ? &d->type : nullptr;
             const u32 to = child(at, Place::Field, fd.offset, nullptr, t->sd);
             if (x->kind == ExprKind::InitList) {
-                init_list(x, fd.ty, type, to, fd.is_const, zeros);
+                init_list(x, fd.ty, type, to, fd.is_const, leaf, zeros);
                 continue;
             }
-            NullValue v = eval(x);
+            const NullValue v = leaf.next();
             if (!fd.ty->is_ptr()) {
                 // A struct copied in whole says nothing about its fields.
                 if (fd.ty->is_struct() && to) forget(to);
@@ -887,7 +729,7 @@ struct Parser::StrictNull {
                        "null given to '{}', a nonnull member; give it a value, or declare it '_Nullable'",
                        interner().name(fd.name));
             check_function_type(x, type, fd.ty, x->loc);
-            if (to) st.set(to, v.null);
+            if (to) st->set(to, v.null);
         }
     }
 
@@ -900,7 +742,7 @@ struct Parser::StrictNull {
         StringView name;
     };
     const StrictType* param(const Callee& c, usize i) const {
-        if (!c.pointer) return p.strict_param(c.fn, i);
+        if (!c.pointer) return notes.param(c.fn, i);
         return c.through && i < c.through->params.size() ? &c.through->params[i] : nullptr;
     }
     // System headers rarely say which parameters accept null, so there only a
@@ -935,25 +777,17 @@ struct Parser::StrictNull {
         return written(t, level) == NonNull;
     }
 
-    NullValue call(const Expr* e) {
+    NullValue call(const Expr* e, Span<const u32> steps) {
         const Func* fn = e->fn;
-        if (!fn) {
-            eval(e->a);
-            for (const Expr* a : e->args()) eval(a);
-            return {};
-        }
+        Vec<NullValue> vals;
+        for (u32 s : steps) vals.push_back(take(s));
+        if (!fn) return {};
         Callee c{fn};
         c.name = interner().name(fn->name);
         const auto& args = e->args();
-        if (c.name.starts_with("__builtin_expect") && !args.empty()) {
-            NullValue v = eval(args[0]);
-            for (usize i = 1; i < args.size(); ++i) eval(args[i]);
-            return v;
-        }
+        if (c.name.starts_with("__builtin_expect") && !args.empty()) return vals[0];
         c.pointer = fn->dispatcher;
         c.system = !c.pointer && (fn->runtime || !fn->loc.line || diag_line_in_system_header(fn->loc.line));
-        Vec<NullValue> vals;
-        for (const Expr* a : args) vals.push_back(eval(a));
         if (c.pointer) {
             const Expr* fp = args[fn->fp_id];
             if (vals[fn->fp_id].null == MayBeNull)
@@ -979,218 +813,338 @@ struct Parser::StrictNull {
             check_function_type(a, param(c, i), t, loc);
             if (const u32 x = pointed(v, t); x && needs(c, i, 1)) {
                 const Var* var = places[x].var;
-                const StrictDecl* d = p.strict_ann(var);
-                const u8 n = st.at(x) ? st.at(x) : written(d ? &d->type : nullptr, 0);
+                const StrictDecl* d = notes.of(var);
+                const u8 n = st->at(x) ? st->at(x) : written(d ? &d->type : nullptr, 0);
                 if (n == MayBeNull)
                     report(loc, "'{}' may be null here, and the function may read it as nonnull through this address; "
                                 "test it first, or declare what the parameter points to '_Nullable'",
                            interner().name(var->name));
             }
         });
+        // Coming back from the call proves an argument was not null. It says nothing of
+        // what the call stored, so this comes before the out parameters: 'f(&p, p)'.
+        each_param([&](usize i, const Expr*, const NullValue& v, const Type*) {
+            if (v.place && wrote_nonnull(param(c, i))) st->set(v.place, NonNull);
+        });
         each_param([&](usize i, const Expr*, const NullValue& v, const Type* t) {
-            // Coming back from the call proves it was not null.
-            if (v.place && wrote_nonnull(param(c, i))) st.set(v.place, NonNull);
             const u32 x = pointed(v, t);
             if (!x || ((t->pcv | t->base->cv) & Type::cv_const)) return;
             // An owner out parameter: the ownership check asks for the test after the call.
-            if (const StrictType* a = param(c, i); a && a->levels.size() > 1 && (a->levels[1].has(Ann::Owned) || a->levels[1].has(Ann::OwnedBy))) return void(given_out.insert(x));
+            if (const StrictType* a = param(c, i); a && a->levels.size() > 1 && (a->levels[1].has(Ann::Owned) || a->levels[1].has(Ann::OwnedBy)))
+                return add(st->given_out, x);
             const bool may_be_null = written(param(c, i), 1) == MayBeNull;
             forget(x);
-            st.set(x, may_be_null ? MayBeNull : NonNull);
+            st->set(x, may_be_null ? MayBeNull : NonNull);
         });
-        if (never_returns(fn)) st.live = false;
 
-        NullValue out;
-        if (!e->ty->is_ptr()) return out;
+        NullValue r;
+        if (!e->ty->is_ptr()) return r;
         u8 n = declared(e);
-        if (n == NonNull && !c.pointer && Libc::has(c.name, Libc::MayBeNull) && !wrote_nonnull(p.strict_return(fn))) n = MayBeNull;
-        out.null = n == MayBeNull ? MayBeNull : NonNull;
-        return out;
+        if (n == NonNull && !c.pointer && Libc::has(c.name, Libc::MayBeNull) && !wrote_nonnull(notes.result(fn))) n = MayBeNull;
+        r.null = n == MayBeNull ? MayBeNull : NonNull;
+        return r;
     }
 
     // A function that tests a parameter nobody annotated takes null there, if its
     // body holds up when it gets one. The body may come later in the file.
     void null_argument(const Callee& c, usize i, SrcLoc loc, const String& what) {
-        if (!settled || quiet || !st.live) return;
+        if (!settled || quiet) return;
         const StrictType* t = param(c, i);
         if (!c.pointer && !c.system && i < 64 && !wrote_nonnull(t)) {
-            auto it = p.strict_.takes_null.find(c.fn);
-            if (it != p.strict_.takes_null.end()) {
+            auto it = notes.tables().takes_null.find(c.fn);
+            if (it != notes.tables().takes_null.end()) {
                 if (it->second >> i & 1) return;
             } else if (!trial) {
-                return p.strict_.null_args.push_back({c.fn, u32(i), loc, what});
+                return notes.tables().null_args.push_back({c.fn, u32(i), loc, what});
             }
         }
         report(loc, "{} may be null here, and parameter {} can't be; test it first", what, i + 1);
     }
 
-    // ---- Statements
+    // ---- Steps
 
-    void stmt(const Stmt* s) {
-        if (!s) return;
-        const bool covered = p.strict_in_unsafe(s);
-        quiet += covered;
-        run(s);
-        quiet -= covered;
+    NullValue take(u32 step) { return step == none ? NullValue() : st->vals.take(step); }
+    // The place an operand names. A value that is no place (a struct a call returned) names none.
+    u32 place_of(u32 step) {
+        const NullValue v = take(step);
+        return in.elements[step].kind == EK::Place ? v.obj : 0;
     }
 
-    void loop(const Stmt* s, const Expr* cond, const Stmt* body, const Expr* step, bool test_first) {
-        NullState out = dead(), again = dead();
-        NullState& head = kept.try_emplace(s, dead()).first->second;
-        arrive(head);
-        st = head;
-        NullState no = dead();
-        if (test_first && cond) split(cond, no), join(out, no);
-        breaks.push_back(&out), continues.push_back(&again);
-        stmt(body);
-        breaks.pop_back(), continues.pop_back();
-        join(st, again);
-        if (!test_first && cond) split(cond, no), join(out, no);
-        if (step) eval(step);
-        arrive(kept.find(s)->second);
-        st = std::move(out);
-    }
-
-    void run(const Stmt* s) {
-        switch (s->kind) {
-            case StmtKind::Block:
-                for (const Stmt* x : s->list()) stmt(x);
-                return;
-            case StmtKind::Expr: return void(eval(s->expr));
-            case StmtKind::Decl: {
-                const Var* v = s->var;
-                const u32 at = v ? root(v) : 0;
-                if (v) forget(at); // each time round a loop it is a new variable
-                if (!s->expr) {
-                    if (v) starts_null(at, v->ty);
-                } else if (s->expr->kind == ExprKind::InitList && v) {
-                    const StrictDecl* d = p.strict_ann(v);
-                    init_list(s->expr, v->ty, d ? &d->type : nullptr, at, v->is_const);
-                } else {
-                    eval(s->expr);
-                }
-                return;
+    NullValue place(const Expr* e, Span<const u32> on) {
+        NullValue v;
+        switch (e->kind) {
+            case ExprKind::Var: v.obj = null_volatile(e) ? 0 : root(e->var); break;
+            case ExprKind::Member: {
+                const u32 of = place_of(on[0]);
+                v.obj = child(null_volatile(e) ? 0 : of, Place::Field, u64(e->ival), nullptr, e->a->ty->sd);
+                break;
             }
-            case StmtKind::If: {
-                stmt(s->init);
-                NullState no;
-                split(s->expr, no);
-                stmt(s->body);
-                NullState yes = exchange(st, std::move(no));
-                stmt(s->else_stmt());
-                join(st, yes);
-                return;
+            case ExprKind::Deref: {
+                const NullValue ptr = take(on[0]);
+                deref(e->a, ptr, e->loc);
+                v.obj = null_volatile(e) ? 0 : ptr.obj;
+                break;
             }
-            case StmtKind::While: return stmt(s->init), loop(s, s->expr, s->body, nullptr, true);
-            case StmtKind::DoWhile: return loop(s, s->expr, s->body, nullptr, false);
-            case StmtKind::For: return stmt(s->init), loop(s, s->expr, s->body, s->step_expr(), true);
-            case StmtKind::Return: {
-                const Type* t = f->ty->base;
-                NullValue v = eval(s->expr);
-                if (s->expr && t && t->is_ptr()) {
-                    const SrcLoc loc = s->expr->loc.line ? s->expr->loc : s->loc;
-                    const StrictType* want = p.strict_return(f);
-                    if (v.null == MayBeNull && written(want, 0) == NonNull)
-                        report(loc, "{} may be null here, and this function's result can't be; "
-                                    "test it first, or declare the result '_Nullable'", named(s->expr));
-                    check_function_type(s->expr, want, t, loc);
-                }
-                st.live = false;
-                return;
-            }
-            case StmtKind::Break:
-                if (!breaks.empty()) join(*breaks.back(), st);
-                st.live = false;
-                return;
-            case StmtKind::Continue:
-                if (!continues.empty()) join(*continues.back(), st);
-                st.live = false;
-                return;
-            case StmtKind::Switch: {
-                stmt(s->init);
-                eval(s->expr);
-                const NullState in = st;
-                NullState out = dead();
-                st.live = false;
-                breaks.push_back(&out), switches.push_back(&in);
-                stmt(s->body);
-                breaks.pop_back(), switches.pop_back();
-                join(st, out);
-                if (none_of(s->list(), [](const Stmt* x) { return x->is_default; })) join(st, in);
-                return;
-            }
-            case StmtKind::Case:
-                if (!switches.empty()) join(st, *switches.back());
-                return;
-            case StmtKind::Goto:
-                if (s->expr) {
-                    // A computed goto may reach any label.
-                    eval(s->expr);
-                    for (i64 l : all_labels) arrive(labels.try_emplace(l, dead()).first->second);
-                } else {
-                    arrive(labels.try_emplace(s->label, dead()).first->second);
-                }
-                st.live = false;
-                return;
-            case StmtKind::Label: {
-                NullState& at = labels.try_emplace(s->label, dead()).first->second;
-                arrive(at);
-                st = at;
-                return;
-            }
-            case StmtKind::Try:
-                report(s->loc, "--strict does not check exceptions yet");
-                for (const Stmt* x : s->list()) stmt(x);
-                return stmt(s->body);
-            case StmtKind::Empty: return;
+            default: break;
         }
+        return v;
     }
 
-    Vec<i64> all_labels;
-    void find_labels(const Stmt* s) {
-        if (!s) return;
-        if (s->kind == StmtKind::Label) all_labels.push_back(s->label);
-        find_labels(s->init), find_labels(s->body), find_labels(s->else_stmt());
-        for (const Stmt* x : s->list()) find_labels(x);
+    NullValue compute(const Expr* e, Span<const u32> on) {
+        switch (e->kind) {
+            case ExprKind::Int: {
+                NullValue v;
+                v.zero = e->ival == 0, v.boolean = e->ival == 0 || e->ival == 1;
+                v.can_true = !v.zero, v.can_false = v.zero;
+                if (e->ty->is_ptr() && v.zero) v.null = MayBeNull;
+                return v;
+            }
+            case ExprKind::AddrOf: return address(e, place_of(on[0]));
+            case ExprKind::Cast: return cast(e, take(on[0]));
+            case ExprKind::LogNot: return negated(take(on[0]));
+            case ExprKind::Eq:
+            case ExprKind::Ne: {
+                const NullValue a = take(on[0]), b = take(on[1]);
+                return compared(e, a, b);
+            }
+            case ExprKind::Add:
+            case ExprKind::Sub: {
+                const NullValue a = take(on[0]), b = take(on[1]);
+                NullValue v;
+                if (!e->ty->is_ptr()) {
+                    // 'p - q' arrives as the difference of two addresses.
+                    const Expr *l = pointer_as_int(e->a), *r = pointer_as_int(e->b);
+                    if (e->kind == ExprKind::Sub && l && r) arithmetic(l, a, e->loc), arithmetic(r, b, e->loc);
+                    return v;
+                }
+                const bool left = e->a->ty->is_ptr();
+                const Expr *ptr = left ? e->a : e->b, *by = left ? e->b : e->a;
+                const NullValue& from = left ? a : b;
+                if (!is_null_int(by)) arithmetic(ptr, from, e->loc);
+                v.null = from.null;
+                v.obj = e->kind == ExprKind::Add ? indexed(from.obj, by) : 0;
+                return v;
+            }
+            case ExprKind::Syscall: {
+                const bool atomic = (asm_kind(e) >= AsmOp::AtomicLoad && asm_kind(e) <= AsmOp::AtomicXor) || asm_kind(e) == AsmOp::AtomicNand;
+                for (usize i = 0; i < on.size(); ++i)
+                    if (const NullValue v = take(on[i]); i == 1 && atomic) deref(e->args()[i], v, e->loc);
+                return {};
+            }
+            default: break;
+        }
+        for (u32 s : on) take(s);
+        return {};
     }
 
-    void function(const Stmt* body) {
-        find_labels(body);
-        // Each walk removes at least one fact from a kept state, so this ends;
-        // the bound is for a body too large to wait for.
-        auto walk = [&] {
-            st = {};
-            for (const Var* v : maybe_null) st.set(root(v), MayBeNull);
-            stmt(body);
+    NullValue update(const Expr* e, u32 at) {
+        const NullValue v = load(e->a, at);
+        const bool ptr = e->ty->is_ptr();
+        if (ptr) arithmetic(e->a, v, e->loc);
+        store_forgets(e->a, at);
+        if (ptr && followed(at)) st->set(at, v.null);
+        NullValue r;
+        r.null = v.null;
+        return r;
+    }
+
+    NullValue move_out(const Expr* e, const Expr* lv, u32 at) {
+        const NullValue v = load(lv, at);
+        if (declared(lv) != MayBeNull)
+            report(e->loc, "'_Take' leaves null behind, so {} must be declared '_Nullable'", named(lv));
+        store_forgets(lv, at);
+        if (followed(at)) st->set(at, contains(st->given_out, at) ? v.null : MayBeNull);
+        NullValue r;
+        r.null = v.null;
+        return r;
+    }
+
+    void braced(const Expr* e, Span<const u32> on) {
+        const Expr* lv = nullptr;
+        const Var* v = nullptr;
+        u32 at = 0;
+        if (on[0] != none) {
+            const Element& to = in.elements[on[0]];
+            if (to.kind == EK::Decl) v = to.node.var(), at = root(v);
+            else lv = to.node.expr(), at = place_of(on[0]);
+        }
+        Leaves leaf{*this, on.subspan(1)};
+        if (e->kind != ExprKind::InitList) return void(leaf.next());
+        if (global && e == global->init) return init_list(e, global->type, global->ann, 0, global->var && global->var->is_const, leaf);
+        if (lv) store_forgets(lv, at);
+        const bool var = lv && lv->kind == ExprKind::Var;
+        if (var) v = lv->var;
+        const StrictDecl* d = v ? notes.of(v) : nullptr;
+        init_list(e, v ? v->ty : lv ? lv->ty : e->ty, d ? &d->type : nullptr, at, v && v->is_const, leaf);
+    }
+
+    // The value of one arm, on the way to where the arms meet.
+    NullValue choose(const Element& s, NullValue v) {
+        const Expr* e = s.node.expr();
+        if (e->kind != ExprKind::Cond) {
+            v = truth();
+            return v.can_true = s.arm, v.can_false = !s.arm, v;
+        }
+        Vec<u32> yes = learned(v, true), no = learned(v, false);
+        v.yes = std::move(yes), v.no = std::move(no);
+        v.place = v.when = 0, v.plain_var = v.when_not = false;
+        v.second = s.arm, v.chosen_by = 0, v.chosen_not = false;
+        if (!e->ty->is_ptr()) return v;
+        const Expr* flag = skip_casts(e->a);
+        for (; flag->kind == ExprKind::LogNot || (flag->kind == ExprKind::Eq && is_null_int(flag->b)); v.chosen_not = !v.chosen_not)
+            flag = skip_casts(flag->a);
+        if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !null_volatile(flag)) v.chosen_by = root(flag->var);
+        return v;
+    }
+
+    void returns(const Expr* e, SrcLoc at, const NullValue& v) {
+        if (global) {
+            if (e->kind != ExprKind::InitList && global->type->is_ptr()) starts(v);
+            return;
+        }
+        const Type* t = in.fn->ty->base;
+        if (!t || !t->is_ptr()) return;
+        const SrcLoc loc = e->loc.line ? e->loc : at;
+        const StrictType* want = notes.result(in.fn);
+        if (v.null == MayBeNull && written(want, 0) == NonNull)
+            report(loc, "{} may be null here, and this function's result can't be; "
+                        "test it first, or declare the result '_Nullable'", named(e));
+        check_function_type(e, want, t, loc);
+    }
+    void starts(const NullValue& v) {
+        const Expr* e = global->init;
+        if (v.null == MayBeNull && written(global->ann, 0) == NonNull)
+            report(e && e->loc.line ? e->loc : global->loc,
+                   "'{}' is nonnull and starts out null; give it a value, or declare it '_Nullable'", interner().name(global->var->name));
+        if (e) check_function_type(e, global->ann, global->type, global->loc);
+    }
+
+    void step(u32 i, NullState& state, bool last) {
+        const Element& s = in.elements[i];
+        const Span<const u32> on = s.kind == EK::ScopeEnd || s.kind == EK::TempEnd ? Span<const u32>() : in.operands_of(s);
+        const Expr* e = s.node.expr();
+        st = &state, settled = last;
+        quiet = s.stmt != none && notes.trusted(in.stmts[s.stmt]);
+        NullValue v;
+        switch (s.kind) {
+            case EK::Value: v = compute(e, on); break;
+            case EK::Place: v = place(e, on); break;
+            case EK::Load: v = load(e, place_of(on[0])); break;
+            case EK::Store: {
+                const u32 at = place_of(on[0]);
+                v = assign(e, at, take(on[1]));
+                break;
+            }
+            case EK::Update: v = update(e, place_of(on[0])); break;
+            case EK::Init: braced(e, on); break;
+            case EK::Call: v = call(e, on); break;
+            case EK::Take: {
+                const u32 at = place_of(on[0]);
+                v = move_out(e, in.elements[on[0]].node.expr(), at);
+                break;
+            }
+            case EK::Choose:
+                v = choose(s, take(on[0]));
+                if (in.elements[on[1]].used) st->vals.set(on[1], std::move(v));
+                return;
+            case EK::Decl: {
+                const Var* x = s.node.var();
+                const u32 at = root(x);
+                forget(at); // each time round a loop it is a new variable
+                if (!s.node.stmt()->expr) starts_null(at, x->ty);
+                return;
+            }
+            case EK::Return:
+                if (on[0] != none) returns(global ? global->init : s.node.stmt()->expr, s.node.loc(), take(on[0]));
+                return;
+            case EK::Merge: // its arms left the value here
+            case EK::ScopeEnd:
+            case EK::TempEnd: return;
+        }
+        if (s.used) st->vals.set(i, std::move(v));
+    }
+
+    bool branch(const Plugin::Block& b, const Edge& to, NullState& state) {
+        st = &state;
+        const NullValue v = take(b.condition);
+        if (to.kind != Edge::Kind::True && to.kind != Edge::Kind::False) return true;
+        const bool nonzero = to.kind == Edge::Kind::True;
+        if (nonzero ? !v.can_true : !v.can_false) return false;
+        for (u32 q : proven(v, nonzero)) st->set(q, NonNull);
+        return true;
+    }
+
+    // ---- Which parameters the body itself compares with null
+
+    Vec<const Var*> tested() const {
+        Vec<const Var*> vars;
+        auto test = [&](u32 i) {
+            for (;;) {
+                if (i == none) return;
+                const Element& s = in.elements[i];
+                const Expr* e = s.node.expr();
+                const bool looks_through = s.kind == EK::Value ? e->kind == ExprKind::Cast && e->ty->is_scalar() && !notes.forged(e) && !notes.cast(e)
+                    : s.kind == EK::Call && s.count && e->fn && interner().name(e->fn->name).starts_with("__builtin_expect");
+                if (looks_through) {
+                    i = in.operands_of(s)[0];
+                    continue;
+                }
+                if (s.kind == EK::Load && e->kind == ExprKind::Var && e->ty->is_ptr() && contains(in.fn->params, e->var) && !contains(vars, e->var))
+                    vars.push_back(e->var);
+                return;
+            }
         };
-        for (int i = 0; i < 1000; ++i) {
-            changed = false;
-            walk();
-            if (!changed) return settled = true, walk();
+        for (const Plugin::Block& b : in.blocks)
+            if (b.nexts && in.edges[b.next].kind == Edge::Kind::True) test(b.condition);
+        for (const Element& s : in.elements) {
+            const Expr* e = s.node.expr();
+            if (s.kind == EK::Choose && e->ty->is_scalar()) test(in.operands_of(s)[0]);
+            if (s.kind != EK::Value) continue;
+            const Span<const u32> on = in.operands_of(s);
+            if (e->kind == ExprKind::LogNot || (e->kind == ExprKind::Cast && e->ty->kind == TypeKind::Bool && e->a->ty->is_ptr())) test(on[0]);
+            if (e->kind != ExprKind::Eq && e->kind != ExprKind::Ne) continue;
+            const bool turned = skip_casts(e->a)->kind == ExprKind::Int;
+            const Expr *a = turned ? e->b : e->a, *k = skip_casts(turned ? e->a : e->b);
+            if (k->kind == ExprKind::Int && !(k->ival && a->ty->is_ptr())) test(on[turned]);
         }
-        failed = true;
-        if (trial) return;
-        error(f->loc, "this function is too complicated to check for null pointers; split it up");
+        return vars;
+    }
+
+    bool run(const Vec<const Var*>& maybe_null = {}) {
+        NullState entry;
+        for (const Var* v : maybe_null) entry.set(root(v), MayBeNull);
+        return Plugin::solve(in, std::move(entry), *this);
     }
 };
+
+// What --strict runs on every body, in the form a plugin's 'analyze' has.
+static void null_analyze(const Plugin::FunctionIn& in, Plugin::Diags& out) {
+    NullFlow n{in, *in.annotations, out};
+    if (!n.run()) out.error(Plugin::Node::pos(in.fn->loc), "this function is too complicated to check for null pointers; split it up");
+    const Func* f = in.fn;
+    const Vec<const Var*> tested = n.tested();
+    u64 takes = 0;
+    Vec<const Var*> ok;
+    for (usize i = f->hidden; i < f->params.size() && i < f->hidden + 64u; ++i) {
+        if (!contains(tested, f->params[i]) || NullFlow::wrote_nonnull(in.annotations->param(f, i - f->hidden))) continue;
+        NullFlow again{in, *in.annotations, out};
+        again.trial = true;
+        Vec<const Var*> maybe_null = ok;
+        maybe_null.push_back(f->params[i]);
+        if (again.run(maybe_null) && !again.failed) ok.push_back(f->params[i]), takes |= u64{1} << (i - f->hidden);
+    }
+    in.annotations->tables().takes_null[f] = takes;
+}
 
 void Parser::strict_null_function(Func* f, Stmt* body) {
     // What the parser made of a statement with an error in it says nothing about the pointers.
     if (strict_unsafe(f) || f->body_errors) return;
-    StrictNull n{*this, f};
-    n.function(body);
-    u64 takes = 0;
-    Vec<const Var*> ok;
-    for (usize i = f->hidden; i < f->params.size() && i < f->hidden + 64u; ++i) {
-        const StrictType* t = strict_param(f, i - f->hidden);
-        if (!contains(n.tested, f->params[i]) || StrictNull::wrote_nonnull(t)) continue;
-        StrictNull again{*this, f};
-        again.trial = true;
-        again.maybe_null = ok, again.maybe_null.push_back(f->params[i]);
-        again.function(body);
-        if (!again.failed) ok.push_back(f->params[i]), takes |= u64{1} << (i - f->hidden);
-    }
-    strict_.takes_null[f] = takes;
+    FlowGraph g;
+    FlowBuilder{*this, f, g}.function(body);
+    Plugin::Annotations notes(*this);
+    Plugin::Diags out;
+    null_analyze(g.view(f, body, &notes), out);
+    Plugin::report(nullptr, out.messages, f->loc);
 }
 
 void Parser::strict_null_end() {
@@ -1207,7 +1161,7 @@ void Parser::strict_null_list(const Expr* written, const Expr* checked) {
 }
 
 // A variable that lives as long as the program, or a compound literal like one
-// (v is null). Its initializer is a constant, so there is no flow to follow.
+// (v is null). Its initializer is a constant: a graph of one block.
 void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc) {
     if (v && strict_safe && !soft_depth && !in_runtime()) strict_own_literal(v, v->is_const, init, loc);
     if (v && strict_safe) strict_library_global(v, init, loc);
@@ -1220,18 +1174,23 @@ void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, S
     if (d && d->own.has(Ann::Unsafe)) return;
     const StrictType* ann = d ? &d->type : nullptr;
     strict_bounds_static(v, t, init, ann, loc);
-    Func none{};
-    StrictNull n{*this, &none};
-    n.settled = true;
-    if (init && init->kind == ExprKind::InitList) return n.init_list(init, t, ann, 0, v && v->is_const);
-    if (!t->is_ptr()) return;
-    NullValue x;
-    if (init) x = n.eval(init);
-    else x.null = MayBeNull;
-    if (x.null == MayBeNull && StrictNull::written(ann, 0) == NonNull)
-        n.report(init && init->loc.line ? init->loc : loc,
-                 "'{}' is nonnull and starts out null; give it a value, or declare it '_Nullable'", interner().name(v->name));
-    if (init) n.check_function_type(init, ann, t, loc);
+    if (!t->is_ptr() && !(init && init->kind == ExprKind::InitList)) return;
+    FlowGraph g;
+    if (init) FlowBuilder{*this, nullptr, g}.initializer(init);
+    Plugin::Annotations notes(*this);
+    Plugin::Diags out;
+    const Plugin::FunctionIn in = g.view(nullptr, init, &notes);
+    const NullFlow::Static global{v, t, init, ann, loc};
+    NullFlow n{in, notes, out};
+    n.global = &global;
+    if (init) {
+        n.run();
+    } else {
+        NullValue zero;
+        zero.null = MayBeNull;
+        n.settled = true, n.starts(zero);
+    }
+    Plugin::report(nullptr, out.messages, loc);
 }
 
 }

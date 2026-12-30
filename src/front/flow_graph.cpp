@@ -828,11 +828,13 @@ struct Parser::FlowBuilder {
         place_jumps();
         finish();
     }
+    // The initializer of a global, as a body that returns it.
     void initializer(const Expr* e) {
         cur = block();
         open();
-        full(e);
+        const u32 v = full(e);
         close();
+        add(EK::Return, Node(), {v});
         finish();
     }
 };

@@ -170,6 +170,7 @@ struct Pending {
             }
         return {};
     }
+    bool operator==(const Pending&) const = default;
 };
 
 // Runs a forward analysis to its fixed point. A provides:
