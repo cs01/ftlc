@@ -93,7 +93,7 @@ const Expr* skip_casts(const Expr* e) {
     return e;
 }
 
-bool is_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); }
+bool null_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); }
 
 bool never_returns(const Func* f) {
     if (f->attrs & FnAttr::NoReturn) return true;
@@ -220,7 +220,7 @@ struct Parser::StrictNull {
         u64 scale = 1;
         if (by->kind == ExprKind::Mul && by->b->kind == ExprKind::Int) scale = u64(by->b->ival), by = skip_casts(by->a);
         if (by->kind == ExprKind::Int) return child(obj, Place::Elem, u64(by->ival) * scale);
-        if (by->kind == ExprKind::Var && !by->var->global && !by->var->tls && !is_volatile(by))
+        if (by->kind == ExprKind::Var && !by->var->global && !by->var->tls && !null_volatile(by))
             return child(obj, Place::VarElem, scale, by->var);
         return 0;
     }
@@ -436,15 +436,15 @@ struct Parser::StrictNull {
     // The place an lvalue names, after running what is inside it.
     u32 lvalue(const Expr* e) {
         switch (e->kind) {
-            case ExprKind::Var: return is_volatile(e) ? 0 : root(e->var);
+            case ExprKind::Var: return null_volatile(e) ? 0 : root(e->var);
             case ExprKind::Member: {
                 const u32 of = lvalue(e->a);
-                return child(is_volatile(e) ? 0 : of, Place::Field, u64(e->ival), nullptr, e->a->ty->sd);
+                return child(null_volatile(e) ? 0 : of, Place::Field, u64(e->ival), nullptr, e->a->ty->sd);
             }
             case ExprKind::Deref: {
                 NullValue v = eval(e->a);
                 deref(e->a, v, e->loc);
-                return is_volatile(e) ? 0 : v.obj;
+                return null_volatile(e) ? 0 : v.obj;
             }
             case ExprKind::Comma: return eval(e->a), lvalue(e->b);
             case ExprKind::StmtExpr: return stmt(e->body_stmt()), lvalue(e->a);
@@ -732,7 +732,7 @@ struct Parser::StrictNull {
             bool flip = b.zero;
             for (; flag->kind == ExprKind::LogNot || (flag->kind == ExprKind::Eq && is_null_int(flag->b)); flip = !flip)
                 flag = skip_casts(flag->a);
-            if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !is_volatile(flag))
+            if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !null_volatile(flag))
                 v.when = root(flag->var), v.when_not = flip;
         }
         return v;

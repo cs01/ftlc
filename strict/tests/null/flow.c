@@ -247,7 +247,7 @@ int null_to_no_test(int *_Nullable p) { return use(p); } // refused
 static int tests_below(int *p) { if (!p) return 0; return *p; }
 int atomic(int *_Nullable p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); } // refused
 int union_member(struct U *u) {
-  if (!u->p) return 0;
+  if (!u->p) return 0; // refused: the union rule, not a null rule
   u->n = 0;
   return *u->p; // refused
 }
