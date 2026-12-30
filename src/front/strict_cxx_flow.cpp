@@ -1022,6 +1022,7 @@ struct CxxFlow {
             // A method of a class with a writable reference writes through it even when it is const.
             if (me && !c.std && !c.system && f->const_method && obj && obj->borrows && obj->writes && !obj->closure && !c.ctor)
                 for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc, true, a[i].via);
+            if (writes && me && !c.std && loop_end(e, f, c, self)) writes = false;
             if (!writes) continue;
             for (const CxxHeld& h : direct[i]) {
                 if (moves && h.loan.place.root->is_temp) continue;
@@ -1186,6 +1187,20 @@ struct CxxFlow {
         for (const CxxHeld& h : l)
             if (is_local(h.loan.place.root) && h.loan.place.path.empty() && !h.loan.place.root->is_temp && !(copy_of_ref(h.loan.place.root) && !copy_param(h.loan.place.root)))
                 giving.push_back({h.loan.place, at});
+    }
+    // The end() a range-for calls right after begin(), when all it does is ask a container of the library for its own.
+    bool loop_end(const Expr* e, const Func* f, const CxxCallee& c, usize self) {
+        const Expr* o = strip(e->args()[self]);
+        if (c.member != "end" || !f->cls || o->kind != ExprKind::Var || !o->var->is_temp) return false;
+        // Methods written in the class are walked after its users, so the body is read as written: '{ return field.end(); }'.
+        const auto& t = p.toks_;
+        usize i = cxx_token(t, p.user_start_, f->loc);
+        while (i && i < t.size() && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi) ++i;
+        const Tok shape[] = {Tok::LBrace, Tok::KwReturn, Tok::Ident, Tok::Dot, Tok::Ident, Tok::LParen, Tok::RParen, Tok::Semi, Tok::RBrace};
+        if (!i || i + std::size(shape) > t.size()) return false;
+        for (usize k = 0; k < std::size(shape); ++k)
+            if (t[i + k].kind != shape[k]) return false;
+        return interner().name(t[i + 4].sym) == "end" && std::ranges::any_of(f->cls->sd->fields, [&](const Field& y) { const CxxClass* k = ty.cls(y.ty); return y.name == t[i + 2].sym && k && k->std && k->owner; });
     }
     // 'std::move(x).f()' and '*std::move(x)': the tree has x as the object, and not that it was moved.
     bool moved_object(SrcLoc at) {

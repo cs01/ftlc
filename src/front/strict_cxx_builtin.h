@@ -314,6 +314,12 @@
         if (!e->fn) return;
         const StringView n = interner().name(e->fn->name);
         usize self = 0;
+        // A checked read of an element stops the program when there is none.
+        if (n == "__ftl_hard_index" && e->args().size() == 2) {
+            if (const Expr* o = size_of(e->args()[1]))
+                if (const CxxLoans l = sized_object(o); l.size() == 1) st.some[l[0].loan.place] = true;
+            return;
+        }
         const auto count = [&](usize i) { return e->args().size() > i && strip(e->args()[i])->kind == ExprKind::Int && strip(e->args()[i])->ival > 0; };
         if (n != "__ftl_vec_push_slot" && n != "__ftl_str_push" && !(n == "__ftl_vec_resize" && count(1)) && !(n == "__ftl_str_set" && count(2))) {
             const CxxCallee& c = ty.callee(e->fn, e);
@@ -442,7 +448,6 @@
         if (!(c.member.starts_with("pop") || c.member.starts_with("remove_"))) return;
         const CxxLoans object = value_quiet(e->args()[self]).loans;
         if (cxx_one_of(c.member, {"pop_front", "pop_back", "pop"}) && !c.cls.contains("filesystem")) needs_element(object, e->loc);
-        if ((c.member == "remove_prefix" || c.member == "remove_suffix") && !(strip(e->args().back())->kind == ExprKind::Int && strip(e->args().back())->ival == 1 && holds_element(object))) report(e->loc, "nothing checks that the view is this long: use substr(), which does");
     }
     // A call that may move an iterator, or shorten a view, it is given.
     void moved_on(const Expr* e, const Func* f, const CxxCallee& c, usize self, usize n) {

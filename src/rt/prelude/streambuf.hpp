@@ -808,8 +808,8 @@ template <class C, class Tr = char_traits<C>> class __ftl_ustring_view {
   constexpr const C& operator[](size_type i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)n_); return p_[i]; }
   constexpr const C& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n_); return p_[0]; }
   constexpr const C& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n_); return p_[n_ - 1]; }
-  constexpr void remove_prefix(size_type k) { p_ += k, n_ -= k; }
-  constexpr void remove_suffix(size_type k) { n_ -= k; }
+  constexpr void remove_prefix(size_type k) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)k, (long)n_ + 1); p_ += k, n_ -= k; }
+  constexpr void remove_suffix(size_type k) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)k, (long)n_ + 1); n_ -= k; }
   constexpr __ftl_ustring_view substr(size_type pos = 0, size_type k = npos) const {
     if (pos > n_) __ftl_sv_range("basic_string_view::substr: __pos (which is %lu) > __size (which is %lu)", pos, n_);
     return __ftl_ustring_view(p_ + pos, k < n_ - pos ? k : n_ - pos);

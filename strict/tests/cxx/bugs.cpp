@@ -108,8 +108,8 @@ int n25(std::string &v) { v.assign(""); v.pop_back(); return 0; } // refused, st
 int n26() { std::string v = "a"; v = ""; v.pop_back(); return 0; } // refused, stricter than Safe C++
 int n27() { std::vector<int> v(0); v.pop_back(); return 0; } // refused, stricter than Safe C++
 int n28(std::queue<int> &q) { if (q.empty()) q.pop(); return 0; } // refused, stricter than Safe C++
-int n29(std::string_view w) { if (!w.empty()) { w.remove_prefix(1); w.remove_prefix(1); } return (int)w.size(); } // refused, stricter than Safe C++
-int n30(std::string_view w) { if (!w.empty()) { w = w.substr(1); w.remove_prefix(1); } return (int)w.size(); } // refused, stricter than Safe C++
+int n29(std::string_view w) { if (!w.empty()) { w.remove_prefix(1); w.remove_prefix(1); } return (int)w.size(); } // accepted: the run-time check stops the second
+int n30(std::string_view w) { if (!w.empty()) { w = w.substr(1); w.remove_prefix(1); } return (int)w.size(); } // accepted, as above
 std::vector<std::string_view> n32() { std::string s = "x"; std::vector<std::string_view> v; v.push_back(s); return v; } // refused
 std::map<std::string, std::string_view> n33() { std::string s = "x"; std::map<std::string, std::string_view> v; v["a"] = s; return v; } // refused
 std::optional<std::string_view> n34() { std::string s = "x"; return s; } // refused

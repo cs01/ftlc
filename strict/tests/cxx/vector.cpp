@@ -21,7 +21,7 @@ int bad_at(std::vector<int> v) {
 }
 int bad_back(std::vector<int> v) {
     const int &r = v.back(); // refused
-    v.pop_back(); // refused, stricter than Safe C++
+    v.pop_back();
     return r;
 }
 int bad_insert(std::vector<int> v) {
@@ -31,7 +31,7 @@ int bad_insert(std::vector<int> v) {
 }
 int bad_erase(std::vector<int> v) {
     int &r = v[0]; // refused
-    v.erase(v.begin()); // refused, stricter than Safe C++
+    v.erase(v.begin());
     return r;
 }
 int bad_assign(std::vector<int> v, const std::vector<int> &w) {
