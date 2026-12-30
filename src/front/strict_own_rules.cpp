@@ -451,6 +451,9 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     for (usize i = x.param_locs.size() + f->hidden; i < f->params.size(); ++i) x.param_locs.push_back(f->params[i]->loc);
     auto it = std::ranges::lower_bound(p.lx_.strict_recs, u32(from), {}, &LexResult::StrictRec::at);
     for (; it != p.lx_.strict_recs.end() && it->at <= p.pos_; ++it) {
+        // The compiler's own declaration of such a function wins, and drops what this one says.
+        if (it->kind == u8(Ann::InPoolOf) && !d && !x.system && !x.body && compiler_knows(name(f)))
+            error(x.loc, "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
         if (it->kind != u8(Ann::Count) || it->args.empty()) continue;
         const Token& a = it->args[0];
         StringView n = a.kind == Tok::KwConst ? StringView("const") : interner().name(a.sym);
@@ -632,10 +635,6 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
             error(at(i), "passing this struct by value copies the owners in it: pass a pointer");
         }
     }
-    if ((!before || before->system) && !d.system && !d.body && compiler_knows(name(f)))
-        for (usize i = 0; d.d && d.d->type.fn && i < d.d->type.fn->params.size(); ++i)
-            if (const StrictType& t = d.d->type.fn->params[i]; !t.levels.empty() && t.levels[0].has(Ann::InPoolOf))
-                error(at(i), "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
     if (before && before->system && !d.system && !d.types_file && !d.body && !d.same_type && library(name(f)) == OwnLib::None) {
         const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};
         bool differs = mark(was) != mark(r);
