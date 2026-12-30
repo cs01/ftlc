@@ -1404,7 +1404,7 @@ void OwnFlow::step(u32 at) {
             const StructDef* sd = OwnRules::rec(g->ty);
             const bool opaque_const = sd && !sd->complete && cst;
             const bool unsafe_var_ = unsafe_var(g);
-            if (mine && !v.table && !r.shareable(i.ty) && !opaque_const && r.has_owners(i.ty) && !(unsafe_var_ && in_unsafe()))
+            if (mine && !v.table && !r.shareable(i.ty) && !opaque_const && (r.has_owners(i.ty) || (sd && !sd->complete)) && !(unsafe_var_ && in_unsafe()))
                 fail(unsafe_var_ ? "this global is '__unsafe' and holds pointers; use it only inside '__unsafe'"
                                  : "this global holds pointers, and nothing says what they point to or when that ends; keep it in main and pass it, or annotate it");
             return;
@@ -1496,6 +1496,11 @@ void OwnFlow::step(u32 at) {
         }
         case OwnOp::Atomic: {
             OwnV bs;
+            if (i.assembly)
+                for (OwnV a : i.in)
+                    if (const OwnT t = a ? pointee(a) : OwnT{}; t && (OwnRules::ptr(t) || r.has_owners(t)))
+                        return fail("inline assembly is given memory which holds pointers, and could change them without the checks after it knowing: "
+                                    "give it numbers, or put it in a function annotated '__unsafe'");
             if (OwnRules::ptr(i.ty) || (!i.in.empty() && OwnRules::ptr(pointee(i.in[0]))))
                 return fail("--strict has no ownership rule for an atomic pointer; keep an index, or an '_Atomic' number");
             if (!i.in.empty()) base(i.in[0], "written", bs);

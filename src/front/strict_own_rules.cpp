@@ -633,8 +633,8 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
         }
     }
     if (!before && !d.system && !d.body && compiler_knows(name(f)))
-        for (usize i = 0; i < n; ++i)
-            if (kind(par(d, i)) == OwnKind::InPoolOf)
+        for (usize i = 0; d.d && d.d->type.fn && i < d.d->type.fn->params.size(); ++i)
+            if (const StrictType& t = d.d->type.fn->params[i]; !t.levels.empty() && t.levels[0].has(Ann::InPoolOf))
                 error(at(i), "'{}' is a C library function, and its own declaration has no such '_In_pool_of' parameter: use another name", name(f));
     if (before && before->system && !d.system && !d.types_file && !d.body && !d.same_type && library(name(f)) == OwnLib::None) {
         const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};

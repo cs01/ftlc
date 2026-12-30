@@ -66,6 +66,7 @@ struct OwnIns {
     bool known = true;    // Const: its pointers are null or addresses that never end
     bool all_null = true; // Const
     bool number = false;  // Cast: from a number to a pointer
+    bool assembly = false; // Atomic: an inline assembly statement
     SrcLoc loc{};
     u32 block = 0;
     OwnT ty;
