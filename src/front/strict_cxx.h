@@ -11,6 +11,13 @@
     friend struct Ftl::CxxRules;
     friend struct Ftl::CxxClassRules;
     Vec<const StructDef*> strict_cxx_made_; // the unit's own classes, as they are finished
+    Vec<Type*> strict_cxx_made_types_; // the same classes
+    struct StrictCapture {
+        const Var* var;
+        bool by_ref, init;
+    };
+    UnorderedMap<const StructDef*, Vec<StrictCapture>> strict_cxx_captures_; // what each lambda captures, as written
+    usize strict_cxx_inits_ = 0; // how many of them had their field initializers parsed
     void strict_cxx_classes();
     void strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc);
     void strict_cxx_globals();
@@ -22,6 +29,8 @@
     void strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc);
     void strict_cxx_format(const Vec<Expr*>& args, usize fmt, SrcLoc loc);
     void strict_cxx_moved(const Expr* v);
+    void strict_cxx_taken(const Expr* x, SrcLoc loc);
+    void strict_cxx_function_try(SrcLoc loc);
     void strict_cxx_address(const Expr* e, usize amp);
     void strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc);
     void strict_cxx_binary(ExprKind op, const Expr* l, const Expr* r, SrcLoc loc);

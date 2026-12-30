@@ -117,6 +117,19 @@ bool Parser::strict_cxx_unused() {
         f->queued = any = true;
         lazy_queue_.push_back(f);
     }
+    // A default member initializer runs in constructors that nothing may call, so a lambda in one would not be parsed.
+    for (usize i = strict_cxx_inits_; i < strict_cxx_made_.size(); ++i)
+        for (usize k = 0; k < strict_cxx_made_[i]->fields.size(); ++k) {
+            const Field& f = strict_cxx_made_[i]->fields[k];
+            if (!f.init_pos || f.init || f.init_pos < user_start_) continue;
+            bool lambda = false;
+            for (usize t = f.init_pos, e = initializer_end(t); t < e; ++t) lambda |= toks_[t].kind == Tok::LBrack && toks_[t - 1].kind != Tok::Ident && toks_[t - 1].kind != Tok::RBrack && toks_[t - 1].kind != Tok::RParen;
+            if (!lambda) continue;
+            any = true;
+            Override in_fn(fn_, global_init_func());
+            field_init(f, strict_cxx_made_types_[i]);
+        }
+    strict_cxx_inits_ = strict_cxx_made_.size();
     return any;
 }
 

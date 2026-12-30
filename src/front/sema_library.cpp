@@ -3726,6 +3726,7 @@ Expr* Parser::std_move_call(bool fwd, bool adl, SrcLoc loc) {
 Expr* Parser::finish_move(Expr* x, const MoveSyntax& syntax, SrcLoc loc) {
     auto [fwd, lvalue_fwd, fwd_cv, fwd_to, move_at] = syntax;
     usize n_moves = move_cands_.size();
+    if (strict_cxx) [[unlikely]] strict_cxx_taken(x, loc);
     if (wall_ && !fwd && warn_on(Warn::UseAfterMove)) note_move(x);
     if (w_pmove_ && !fwd && !fwd_to) check_pointless_move(move_at);
     bool bf_rv = false;
