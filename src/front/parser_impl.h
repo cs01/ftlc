@@ -2172,6 +2172,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
     void strict_library_definition(const Func* f, SrcLoc loc);
     void strict_out_argument(const Expr* a, StringView name);
+    // A types file writes a library struct again, with annotations.
+    bool strict_restates(const StructDef* sd) const;
+    void strict_restated_body(Type* st, u32 name);
+    Type* strict_restated_typedef(u32 name, Type* t, SrcLoc loc);
+    bool strict_adopt(Type* was, Type* now, const String& name, SrcLoc loc);
     OwnRules& strict_own();
     OwnRules* strict_own_ = nullptr;
     // One declaration of a variable that lives as long as the program.

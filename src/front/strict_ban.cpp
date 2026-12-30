@@ -1465,7 +1465,8 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const bool copies = one_of(n, {"memcpy", "memmove", "mempcpy"}), fills = one_of(n, {"memset", "bzero", "explicit_bzero"});
     // The 'void *' of a function that also takes a callback is what the callback gets.
     const bool callback = std::ranges::any_of(ps, [](const Type* t) { return t->is_ptr() && t->base->kind == TypeKind::Func; });
-    for (usize i = 0; !moves && !callback && i < args.size() && i < ps.size(); ++i) {
+    const bool frees = strict_own().any_decl(f, [](const OwnFnDecl& d) { return !d.takes.empty(); });
+    for (usize i = 0; !moves && !frees && !callback && i < args.size() && i < ps.size(); ++i) {
         if (!writes_void(ps[i])) continue;
         Type* t = holds(args[i]);
         if (!t || null_ptr_const(args[i])) continue;
@@ -1712,7 +1713,8 @@ void Parser::strict_builtins() {
         if (t.kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen) continue;
         const StringView n = interner().name(t.sym);
         if (!n.starts_with("__") && n != "va_arg" && n != "atomic_init") continue;
-        const bool sync = n.starts_with("__atomic_") || n.starts_with("__sync_");
+        const bool sync = n.starts_with("__atomic_")
+            || (n.starts_with("__sync_") && (n.contains("_and_") || n.contains("compare_and_swap") || n == "__sync_lock_release" || n == "__sync_swap"));
         String why;
         if (n == "atomic_init") {
             why = "it is not an atomic operation, so another thread's access races with it: assign the variable, or use 'atomic_store'";

@@ -1675,6 +1675,7 @@ Type* Parser::struct_spec() {
                     d += peek(j).kind == Tok::LParen ? 1 : peek(j).kind == Tok::RParen ? -1 : 0;
             }
         }
+        if (strict_rules && !anon && strict_restates(st->sd)) return strict_restated_body(st, name), st;
         if (st->sd->complete && st->sd->def_pos && st->sd->def_pos >= user_start_ && !anon && class_redefined(st, name_at)) return st;
         st->sd->def_pos = u32(pos_), st->sd->def_unit = u32(tu_count_);
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
@@ -6555,6 +6556,7 @@ void Parser::top_level() {
                 else if (n == "char32_t") ty = char32_type;
                 else if (n == "wchar_t") ty = wchar_type;
             }
+            if (strict_rules) ty = strict_restated_typedef(name, ty, dloc);
             declare(name, EntryKind::Type, typedef_type(ty), c_decl_const_ ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             bool cv = ty->fn_const || (cxx() && last_vol_qual_);

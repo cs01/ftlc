@@ -249,7 +249,9 @@ struct LibCheck {
                     x.call |= t->is_struct() || (t->is_ptr() && !OwnRules::to_const({t, nullptr, 0}) && t->base->kind != TypeKind::Func);
                 }
         }
-        if (e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc) x.pointer_set |= !e->a->ty->is_arith();
+        if ((e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc)
+            && !(e->a->kind == ExprKind::Var && e->a->var->is_temp))
+            x.pointer_set |= !e->a->ty->is_arith();
         effects(e->a, x), effects(e->b, x), effects(e->third(), x);
         for (const Expr* y : e->args()) effects(y, x);
     }
@@ -459,7 +461,7 @@ struct LibCheck {
 void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const StringView n = interner().name(f->name);
     OwnRules& r = strict_own();
-    if (!f->runtime && r.mine(f)) return;
+    if ((!f->runtime && r.mine(f)) || f->is_static || (f->attrs & FnAttr::Internal)) return;
     auto refuse = [&](SrcLoc l, const String& text) {
         if (!l.line) l = loc;
         if (strict_refuses(l)) error(l, "{}", text);
@@ -502,6 +504,17 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
         if (const Type* t = original_pointee(args[0]);
             t && t->kind == TypeKind::Struct && one_of(interner().name(t->sd->name), {"__ftl_FILE", "_IO_FILE", "__dirstream", "__ftl_DIR"}))
             refuse(loc, "a '" + Types::display(t) + "' is closed, not freed: call 'fclose', 'pclose' or 'closedir'");
+    // A struct the library's own header leaves incomplete, as FILE, is its business.
+    auto named_here = [&](u32 tag) {
+        for (usize k = user_start_; k < pos_; ++k)
+            if (toks_[k].kind == Tok::Ident && toks_[k].sym == tag && diag_line_in_system_header(toks_[k].line)) return false;
+        return true;
+    };
+    if (one_of(n, {"fwrite", "fread"}))
+        for (const Expr* a : args)
+            if (const Type* t = a->ty->is_ptr() || a->ty->kind == TypeKind::Array ? original_pointee(a) : nullptr;
+                t && t->kind == TypeKind::Struct && !t->sd->complete && named_here(t->sd->name))
+                refuse(a->loc, "'" + Types::display(t) + "' is not complete here, so nothing says how much memory this points to");
     if (n != "free")
         for (usize i = 0; i < args.size() && i < f->ty->params.size(); ++i) {
             const Type* t = original_pointee(args[i]);
@@ -527,7 +540,7 @@ void Parser::strict_out_argument(const Expr* a, StringView name) {
 void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
     const StringView n = interner().name(f->name);
     OwnRules& r = strict_own();
-    if (f->is_static) return;
+    if (f->is_static || decl_internal_) return;
     const bool by_name = (OwnRules::library(n) != OwnLib::None && !(OwnRules::library(n) == OwnLib::Stops && !n.starts_with("__assert")))
         || one_of(n, {"aligned_alloc", "abs", "labs", "llabs", "getchar", "getc_unlocked", "getchar_unlocked", "isalnum", "isalpha",
                       "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit",
@@ -538,7 +551,7 @@ void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
         return error(loc, "'{}' is the C library's, and code that calls it relies on what that one does: use another name, or define it "
                      "'__unsafe'", String(n));
     r.any_decl(f, [&](const OwnFnDecl& d) {
-        if (!d.system || r.legacy_file(d.loc)) return false;
+        if (!d.system || OwnRules::legacy_file(d.loc)) return false;
         const char* file;
         u32 line;
         map_line(d.loc.line, &file, &line, false);
@@ -555,6 +568,78 @@ void Parser::strict_library_function(Func* f, Stmt* body) {
     c.allocates = strict_ban().promises[f].bits & PromAllocSize;
     c.find_counts();
     c.stmt(body);
+}
+
+
+// ---- Types files
+
+// Whether the struct body here describes one a system header already defined.
+bool Parser::strict_restates(const StructDef* sd) const {
+    return !cxx() && !soft_depth && !in_runtime() && sd->complete && sd->def_pos && sd->def_pos != pos_
+        && diag_line_in_system_header(toks_[sd->def_pos].line) && !diag_line_in_system_header(toks_[pos_].line);
+}
+// Parsed as a struct of its own, so that the library's stays as the library wrote it.
+void Parser::strict_restated_body(Type* st, u32 name) {
+    const SrcLoc loc = toks_[pos_ - 1].loc();
+    Type* now = arena().make<Type>();
+    now->kind = TypeKind::Struct;
+    now->sd = arena().make<StructDef>();
+    now->sd->name = name, now->sd->is_union = st->sd->is_union, now->sd->def_pos = u32(pos_), now->sd->def_unit = u32(tu_count_);
+    strict_.frames.emplace_back();
+    class_body(now, name);
+    strict_struct_end(now, false);
+    strict_struct_notes(now, pos_, pos_);
+    if (!strict_adopt(st, now, String(interner().name(name)), loc))
+        error(loc, "this describes 'struct {}' differently from the library, whose fields have other names, types or places: copy its "
+              "definition and add only annotations", String(interner().name(name)));
+}
+Type* Parser::strict_restated_typedef(u32 name, Type* t, SrcLoc loc) {
+    if (cxx() || soft_depth || in_runtime() || diag_line_in_system_header(loc.line)) return t;
+    const Entry* e = lookup(name);
+    if (!e || e->kind != EntryKind::Type || !e->p) return t;
+    Type* was = static_cast<Type*>(e->p);
+    if (was == t || !was->is_struct() || !was->sd->def_pos || !diag_line_in_system_header(toks_[was->sd->def_pos].line)) return t;
+    const StructDef* now = t->is_struct() ? t->sd : t->is_ptr() && t->base->is_struct() ? t->base->sd : nullptr;
+    auto unnamed = [](const StructDef* sd) { return !sd->name || interner().name(sd->name).starts_with("__anon"); };
+    if (!now || !unnamed(now)) return t;
+    if (!t->is_struct() || !unnamed(was->sd) || !strict_adopt(was, t, String(interner().name(name)), loc))
+        error(loc, "this describes '{}' differently from the library, whose fields have other names, types or places: copy its definition "
+              "and add only annotations", String(interner().name(name)));
+    return was;
+}
+// Moves what the restatement says of each field to the library's struct. False if they are not laid out alike.
+bool Parser::strict_adopt(Type* was, Type* now, const String& name, SrcLoc loc) {
+    StructDef *a = was->sd, *b = now->sd;
+    OwnRules& r = strict_own();
+    if (!r.types_file(loc)) {
+        error(loc, "this restatement of '{}' is believed as the library's contract, and nothing checks it: put it in a types file, a header "
+              "that starts with '#pragma clang safe_c types'", name);
+        return true;
+    }
+    auto alike = [](const Type* x, const Type* y) {
+        while (x->kind == TypeKind::Array && y->kind == TypeKind::Array && x->count == y->count) x = x->base, y = y->base;
+        if (x->is_ptr() && y->is_ptr()) return x->base->kind == y->base->kind && x->base->size == y->base->size;
+        return x->kind == y->kind && x->size == y->size && x->atomic == y->atomic && (!x->is_struct() || x->sd == y->sd || x->sd->name != y->sd->name);
+    };
+    if (a->is_union != b->is_union || a->fields.size() != b->fields.size() || was->size != now->size) return false;
+    for (usize i = 0; i < a->fields.size(); ++i) {
+        const Field &x = a->fields[i], &y = b->fields[i];
+        if (x.name != y.name || x.offset != y.offset || x.bit_width != y.bit_width || x.bit_offset != y.bit_offset || !alike(x.ty, y.ty))
+            return false;
+    }
+    if (auto it = strict_.fields.find(b); it != strict_.fields.end()) {
+        auto said = it->second;
+        strict_.fields[a] = std::move(said);
+    }
+    if (auto it = strict_.structs.find(b); it != strict_.structs.end())
+        for (StrictNote* n : Vec<StrictNote*>(it->second.notes))
+            if (!strict_.structs[a].has(n->kind)) strict_.structs[a].add(n);
+    for (auto& [v, in] : strict_.field_of)
+        if (in.first == b) in.first = a;
+    for (auto& t : strict_ban().tags)
+        if (t.in == b) t.in = a;
+    r.described.insert(a), r.restated.insert(b);
+    return true;
 }
 
 }

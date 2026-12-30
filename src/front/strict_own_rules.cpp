@@ -70,6 +70,7 @@ OwnT OwnRules::field(const StructDef* sd, usize i) const {
     return {f.ty, d ? &d->type : nullptr, 0};
 }
 bool OwnRules::mine(const StructDef* sd) const {
+    if (sd && described.contains(sd)) return true;
     const SrcLoc loc = sd && sd->def_pos ? p.toks_[sd->def_pos].loc() : SrcLoc{};
     return mine(loc);
 }
@@ -440,6 +441,9 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
     x.system = !mine(x.loc);
     x.body = t[p.pos_].kind == Tok::LBrace;
     x.types_file = !x.system && types_file(x.loc);
+    // 'extern typeof(f) f;' writes nothing that could differ.
+    for (usize k = from; k + 2 < p.pos_; ++k)
+        x.same_type |= (t[k].sym == S_typeof || t[k].sym == S___typeof__ || t[k].sym == S___typeof) && t[k + 1].kind == Tok::LParen && t[k + 2].kind == Tok::Ident && t[k + 2].sym == f->name;
     x.variadic = f->ty->variadic;
     if (x.body) defined.insert(f);
     if (d && d->type.fn)
@@ -618,6 +622,7 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
         }
     }
     if (!before || (before->system && d.types_file) || (before->system && !before->d)) return;
+    if (d.same_type) return;
     const OwnT was = {f->ty->base, before->d && before->d->type.fn ? &before->d->type.fn->ret : nullptr, 0};
     if (mark(was) != mark(r)) error(d.loc, "an earlier declaration of '{}' annotates the result differently", name(f));
     for (usize i = 0; i < n; ++i)
@@ -718,7 +723,7 @@ void OwnRules::check_field(const Member& m) {
 }
 void OwnRules::check_fields() {
     for (const Member& m : members_)
-        if (m.sd->complete && mine(m.loc)) check_field(m);
+        if (m.sd->complete && mine(m.loc) && !restated.contains(m.sd)) check_field(m);
 }
 
 // A function's address in an initializer is called through later, where nothing says which function it is.

@@ -3520,6 +3520,7 @@ struct Preprocessor {
             } else if (lx.preprocessed && !at_line_end() && !(in[i].kind == Tok::Ident && in[i].sym == sym_once)) {
                 Token at = in[i];
                 pragma_operator(at, directive_text());
+            } else if (strict_safe && strict_pragma(loc)) {
             } else if (!at_line_end() && in[i].kind == Tok::Ident && interner().name(in[i].sym) == "weak"
                        && in[i + 1].kind == Tok::Ident && !in[i + 1].line_start) {
                 if (in[i + 2].kind == Tok::Assign && !in[i + 2].line_start)
@@ -4827,6 +4828,7 @@ struct Preprocessor {
     void include_named(SrcLoc loc, const String& name, bool angle, bool next) {
         end_trial();
         i32 f = program_files->late(program_files->resolver, cur_file, name, angle, next);
+        if (strict_safe) quoted_name = angle ? String() : name;
         if (f != ProgramFiles::Builtin) return include_file(loc, f);
         Vec<Token>& v = late_builtin.emplace_back();
         ProgramFiles* was = exchange(lex_options.files, nullptr);
@@ -4837,6 +4839,34 @@ struct Preprocessor {
         lex_options.files = was;
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         in = TokenSpan(v), i = 0;
+    }
+    String quoted_name; // of the last #include, for --strict
+    // What a legacy header includes is legacy too, but for the library's headers.
+    void strict_included(SrcLoc loc, const String& file) {
+        if (!diag_line_in_legacy_file(loc.line)) return;
+        const String by(map_file(loc.line));
+        const usize slash = by.rfind('/');
+        if (!diag_line_in_system_header(in[0].line) || (!quoted_name.empty() && (slash == String::npos ? "" : by.substr(0, slash + 1)) + quoted_name == file))
+            diag_add_legacy_file(file);
+    }
+    // '#pragma' lines that would change what the checks rely on. True: nothing else should read this one.
+    bool strict_pragma(SrcLoc loc) {
+        auto word = [&](usize k) {
+            for (usize j = 1; j <= k; ++j)
+                if (in[i + j].line_start) return StringView();
+            return in[i + k].kind == Tok::Ident ? interner().name(in[i + k].sym) : StringView();
+        };
+        if (at_line_end() || in[i].kind != Tok::Ident || diag_line_in_system_header(loc.line)) return false;
+        const StringView a = word(0), b = word(1);
+        const bool safe_c = a == "clang" && b == "safe_c";
+        if (safe_c && word(2) == "legacy" && !frames.empty()) return diag_add_legacy_file(String(map_file(loc.line))), true;
+        if (safe_c && word(2) == "types" && !frames.empty()) return true;
+        if (safe_c)
+            error(loc, "'#pragma clang safe_c {}' annotates a header, not the file being compiled", String(word(2)));
+        else if (a == "weak" || a == "redefine_extname" || (a == "clang" && b == "section"))
+            error(loc, "'#pragma {}' can switch off the checks of --strict, which has no rule for it: remove it", a == "clang" ? "clang section" : String(a));
+        else return false;
+        return true;
     }
     void include_file(SrcLoc loc, i32 f) {
         if (f == ProgramFiles::EmptyName) fatal(loc, "empty file name in #include");
@@ -4856,6 +4886,7 @@ struct Preprocessor {
         i = 0;
         cur_file = file;
         frames.back().line_file = map_file(in[0].line);
+        if (strict_safe) [[unlikely]] strict_included(loc, frames.back().line_file);
         if (auto it = std::ranges::find(line_states, frames.back().line_file, &LineState::file); it != line_states.end())
             frames.back().line_saved.push_back(std::move(*it)), line_states.erase(it);
         next_rank(program_files->units.empty() ? first_line_of(file) : program_files->line_alias.back().first);

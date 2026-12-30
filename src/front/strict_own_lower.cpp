@@ -279,8 +279,10 @@ struct OwnLower {
         const Quiet q(*this, e);
         switch (e->kind) {
             case ExprKind::Assign:
-                if (e->a->kind == ExprKind::Deref && result && e->a->a->kind == ExprKind::Var && OwnRules::name(e->a->a->var) == "__ret")
+                if (e->a->kind == ExprKind::Deref && result && e->a->a->kind == ExprKind::Var && OwnRules::name(e->a->a->var) == "__ret") {
+                    if (only_returned && e->b->kind == ExprKind::Var && e->b->var == only_returned) return;
                     return aggregate(e->b, result);
+                }
                 {
                     const u32 at = addr(e->a);
                     return aggregate(e->b, at);
@@ -793,6 +795,13 @@ struct OwnLower {
     u32 argument(const Expr* a, const Type* want) {
         // A struct is passed as the address of a copy.
         if (want && want->kind == TypeKind::Ref) want = want->base;
+        // A wide integer goes by address of a copy.
+        if (const Type* t = want && want->is_ptr() ? want->base : want; t && p.is_i128(const_cast<Type*>(t))) {
+            const Expr* x = a;
+            while (x->kind == ExprKind::Cast) x = x->a;
+            const Expr* at = x->kind == ExprKind::Comma ? x->b : x;
+            if (want == t || (at->kind == ExprKind::AddrOf && at->a->kind == ExprKind::Var && at->a->var->is_temp)) return eval(x), number(a->loc);
+        }
         if (a->kind == ExprKind::Comma && a->ty->is_ptr() && a->b->kind == ExprKind::AddrOf && a->b->a->kind == ExprKind::Var
             && a->b->a->var->is_temp && a->b->a->ty->is_struct()
             && (hidden_call(a) || (a->a->kind == ExprKind::Assign && a->b->a->var->is_temp == Var::call_copy))) {

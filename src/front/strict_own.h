@@ -37,6 +37,7 @@ struct OwnFnDecl {
     bool pure = false;
     bool variadic = false;
     bool ret_unsafe = false;
+    bool same_type = false; // written with typeof the function itself
     Vec<String> closers;
     String takes; // ownership_takes: the family, and the parameter
     Vec<Pair<String, u32>> deallocs; // 'malloc(f, i)': f frees its parameter i
@@ -122,6 +123,7 @@ struct OwnRules {
     UnorderedSet<const Func*> defined;
     UnorderedMap<const Func*, bool> calls_other; // does its body call more than 'write' and '_exit'?
     UnorderedSet<const StructDef*> described;    // a library's structs whose fields a types file annotates
+    UnorderedSet<const StructDef*> restated;     // how a types file wrote them
     bool collected = false;
     UnorderedMap<String, u32> dealloc_arg; // the parameter each deallocator frees
 
@@ -263,7 +265,7 @@ struct OwnRules {
     UnorderedMap<String, bool> pragma_files;
     bool pragma_file(SrcLoc loc, StringView word);
     bool types_file(SrcLoc loc) { return pragma_file(loc, "types"); }
-    bool legacy_file(SrcLoc loc) { return pragma_file(loc, "legacy"); }
+    static bool legacy_file(SrcLoc loc) { return diag_line_in_legacy_file(loc.line); }
     Vec<Pair<SrcLoc, String>> later; // found while parsing, reported if nothing else is wrong with the file
     void check_initializer(const Expr* e, SrcLoc loc);
     void declare(Func* f, usize from, const StrictDecl* d);
