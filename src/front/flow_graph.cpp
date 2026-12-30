@@ -113,10 +113,9 @@ struct FlowGraph {
     Vec<const Var*> locals;
     Vec<const Stmt*> stmts;
     Vec<Plugin::Scope> scopes;
-    Vec<u32> stmt_scopes;
 
     Plugin::FunctionIn view(const Func* fn, Plugin::Node body, Plugin::Annotations* notes) const {
-        return {fn, body, blocks, elements, operands, edges, into, locals, stmts, scopes, stmt_scopes, notes};
+        return {fn, body, blocks, elements, operands, edges, into, locals, stmts, scopes, notes};
     }
 };
 
@@ -341,7 +340,7 @@ struct Parser::FlowBuilder {
         else stmt(s);
         temps = mine, full_id = id, in_stmt = outer;
         u32 v = e->a ? last(e->a) : none;
-        if (v != none && e->ty->is_scalar()) v = add(EK::Value, e, {v});
+        if (v != none && e->ty->is_scalar()) g.scopes[scopes.back().id].value = v = add(EK::Value, e, {v});
         close();
         return v;
     }
@@ -541,7 +540,7 @@ struct Parser::FlowBuilder {
 
     void stmt(const Stmt* s) {
         if (!s) return;
-        g.stmts.push_back(s), g.stmt_scopes.push_back(scopes.back().id);
+        g.stmts.push_back(s);
         const u32 outer = exchange(in_stmt, u32(g.stmts.size() - 1));
         run(s);
         in_stmt = outer;
@@ -820,6 +819,8 @@ struct Parser::FlowBuilder {
         }
         for (u32& s : g.operands)
             if (s != none) s = new_step[s];
+        for (Plugin::Scope& s : g.scopes)
+            if (s.value != none) s.value = new_step[s.value];
         for (u32 i = 0; i < g.blocks.size(); ++i) {
             Plugin::Block& b = g.blocks[i];
             if (b.condition != none) b.condition = new_step[b.condition];

@@ -125,6 +125,7 @@ struct Edge {
 struct Scope {
     u32 up = no_step;         // in FunctionIn::scopes
     u32 first = 0, count = 0; // in locals: the variables declared in it
+    u32 value = no_step;      // of a '({ ... })': the element that is its value, in the scope around it
 };
 
 struct Block {
@@ -151,7 +152,6 @@ struct FunctionIn {
     Span<const Ftl::Var* const> locals;
     Span<const Ftl::Stmt* const> stmts;
     Span<const Scope> scopes;
-    Span<const u32> stmt_scopes; // the scope each of 'stmts' is directly in
     // Interim: --strict's annotations as the front end recorded them. Goes away once
     // attributes on pointer levels and statements reach a plugin.
     Annotations* annotations = nullptr;
@@ -231,7 +231,8 @@ bool solve(const FunctionIn& f, typename A::State entry, A& a, int limit = 1000)
                 const bool differs = a.join(in[to], std::move(s), e, last) && head;
                 changed |= differs, late |= differs && last;
             };
-            arrive(Edge{0, 0}, State(entry));
+            // A loop that begins the body keeps what it started with.
+            if (!live[0]) live[0] = 1, in[0] = entry, changed = f.blocks[0].loop_head;
             for (u32 i = 0; i < n; ++i) {
                 const Block& b = f.blocks[i];
                 if (!b.reachable) break;

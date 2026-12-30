@@ -8,70 +8,76 @@ namespace Ftl {
 
 // ---- Joining paths
 
-void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
-    if (failed) return;
-    const Vec<u32>& phis = b.blocks[to].phis;
-    for (usize i = 0; i < phis.size() && i < args.size(); ++i) {
-        const u32 arg = phis[i], v = args[i];
-        const OwnVal* x = val(v);
-        if (!x) continue;
-        // '_Unchecked' on one path, so on all of them (an owner can't become one).
-        if ((x->k == OwnVal::Raw || vals[arg].k == OwnVal::Raw) && x->k != OwnVal::Owner && x->k != OwnVal::Function && x->k != OwnVal::Local) {
-            vals[arg] = mk(OwnVal::Raw);
-            o.n.erase(arg);
-            continue;
-        }
-        OwnVal nv = mk(OwnVal::Pointer, arg);
-        OwnNode nn;
-        const OwnNode* from = nullptr;
-        switch (x->k) {
-            case OwnVal::OwnerOf:
-                nn = borrow(o, v, true);
-                from = node(o, v);
-                joined.insert(arg);
-                break;
-            case OwnVal::Pointer:
-            case OwnVal::Address:
-                nv.k = x->k;
-                from = node(o, x->of);
-                nn = borrow(o, x->of, capable(from));
-                if (from) nn.home = from->home;
-                break;
-            case OwnVal::Null:
-            case OwnVal::Static:
-                if (x->thread_local_)
-                    return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread; use the variable by name");
-                nn = plain(OwnNode::Static);
-                break;
-            case OwnVal::Owner:
-                return fail("an owner is picked with '?:', which --strict has no rule for; assign it in an 'if' and an 'else'");
-            default:
-                if (!failed) split_at = to;
-                return fail("this value is picked with '?:', which --strict has no rule for; pick it in an 'if' and an 'else'");
-        }
-        if (from && from->k == OwnNode::Static) nn = plain(OwnNode::Static);
-        if (from && from->k == OwnNode::Dead) nn = *from;
-        if (vals[arg].k == OwnVal::Address) nv.k = OwnVal::Address;
-        vals[arg] = nv;
-        for (auto& [k, n] : o.n)
-            if (n->parent == arg) put(o, k, dead("the loop went round"));
-        put(o, arg, nn);
-    }
-    // An owner known null here points to nothing, so none of its fields owns anything.
-    for (auto& [v, fs] : o.f)
-        if (const OwnNode* n = node(o, v); n && n->k == OwnNode::Own && n->null) fs = {}, fs.all_empty = true;
-    auto at = in.find(to);
-    if (at == in.end()) {
-        in.emplace(to, std::move(o));
-        work.push_back(to);
+// The operand of a Choose becomes the value of its Phi on this path.
+void OwnFlow::choose(u32 i) {
+    const u32 arg = u32(ins(i).k), v = ins(i).in[0];
+    const OwnVal* x = val(v);
+    if (!x) return;
+    // '_Unchecked' on one path, so on all of them (an owner can't become one).
+    if ((x->k == OwnVal::Raw || vals[arg].k == OwnVal::Raw) && x->k != OwnVal::Owner && x->k != OwnVal::Function && x->k != OwnVal::Local) {
+        vals[arg] = mk(OwnVal::Raw);
+        s->n.erase(arg);
         return;
     }
-    OwnState& old = at->second;
+    OwnVal nv = mk(OwnVal::Pointer, arg);
+    OwnNode nn;
+    const OwnNode* from = nullptr;
+    switch (x->k) {
+        case OwnVal::OwnerOf:
+            nn = borrow(v, true);
+            from = node(v);
+            joined.insert(arg);
+            break;
+        case OwnVal::Pointer:
+        case OwnVal::Address:
+            nv.k = x->k;
+            from = node(x->of);
+            nn = borrow(x->of, capable(from));
+            if (from) nn.home = from->home;
+            break;
+        case OwnVal::Null:
+        case OwnVal::Static:
+            if (x->thread_local_)
+                return fail("the address of a '_Thread_local' variable is not kept: it ends with its thread; use the variable by name");
+            nn = plain(OwnNode::Static);
+            break;
+        case OwnVal::Owner:
+            return fail("an owner is picked with '?:', which --strict has no rule for; assign it in an 'if' and an 'else'");
+        default:
+            if (!failed) split_at = ins(arg).block;
+            return fail("this value is picked with '?:', which --strict has no rule for; pick it in an 'if' and an 'else'");
+    }
+    if (from && from->k == OwnNode::Static) nn = plain(OwnNode::Static);
+    if (from && from->k == OwnNode::Dead) nn = *from;
+    if (vals[arg].k == OwnVal::Address) nv.k = OwnVal::Address;
+    vals[arg] = nv;
+    for (auto& [k, n] : s->n)
+        if (n->parent == arg) put(k, dead("the loop went round"));
+    put(arg, nn);
+}
+
+bool OwnFlow::join(OwnState& old, OwnState&& o, const Plugin::Edge& by, bool settled) {
+    if (told || o.ended) return false;
+    if (old.ended) return old = std::move(o), true;
+    cur = 0, failed = false, s = &o;
+    edge_at = b.edge_locs[usize(&by - b.edges.data())];
+    // A jump nobody wrote, like the end of an arm: where its block got to.
+    if (const Plugin::Block& at = b.blocks[by.from]; !edge_at.line)
+        for (u32 i = at.first + at.count; !edge_at.line && i-- > at.first;)
+            if (ins(i).op != OwnOp::Slot) edge_at = ins(i).loc;
     // Not joined: after it a lock would be both held and not.
-    if (const Var* l = differ(old.held, o.held))
-        return fail(held_on_some(l));
-    const OwnState was = old;
+    if (const Var* l = differ(old.held, o.held)) {
+        fail(held_on_some(l));
+        end_path(o, settled);
+        return false;
+    }
+    if (locks_only) return false;
     bool changed = false;
+    meet(old, o, by.to, changed);
+    return changed;
+}
+void OwnFlow::meet(OwnState& old, const OwnState& o, u32 to, bool& changed) {
+    const OwnState was = old;
     for (const auto& [k, xp] : was.n) {
         const OwnNode& x = *xp;
         auto other = o.n.find(k);
@@ -92,7 +98,8 @@ void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
             continue;
         }
         if (x.k == OwnNode::Dead || y->k == OwnNode::Dead) {
-            const OwnNode& d = x.k == OwnNode::Dead ? x : *y;
+            // Of two reasons, the one of the arm written last, and before a loop the one from before it.
+            const OwnNode& d = x.k == OwnNode::Dead && (y->k != OwnNode::Dead || b.blocks[to].loop_head) ? x : *y;
             j.why = d.why, j.joined_at = d.joined_at;
             j.leaky = (x.k == OwnNode::Dead && x.leaky) || (y->k == OwnNode::Dead && y->leaky) || (x.k == OwnNode::Own && !x.null)
                 || (y->k == OwnNode::Own && !y->null);
@@ -119,7 +126,7 @@ void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
             const bool only_null = x.k == OwnNode::Static ? x.only_null : y->only_null;
             if (only_null && bo.home && in_block(bs, k)) {
                 const Vec<OwnV> a = ancestors(bs, k);
-                j = borrow(*s, a.empty() ? bo.parent : a.back(), bo.capable);
+                j = borrow(o, a.empty() ? bo.parent : a.back(), bo.capable);
                 if (j.k != OwnNode::Dead) j.block = true, j.home = bo.home;
             } else {
                 j = bo;
@@ -134,7 +141,7 @@ void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
                     break;
                 }
             if (shared) {
-                j = borrow(*s, shared, x.capable && y->capable);
+                j = borrow(o, shared, x.capable && y->capable);
                 if (j.k != OwnNode::Dead) j.block = in_block(was, k) && in_block(o, k), j.home = x.home == y->home ? x.home : OwnHome{};
             } else {
                 j.why = "it points to different things on different paths; use it inside each branch, before they join";
@@ -151,6 +158,8 @@ void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
         if (!j.same_as(now) || j.capable != now.capable || j.untested != now.untested || j.block != now.block || !(j.home == now.home)
             || j.only_null != now.only_null)
             put(old, k, std::move(j)), changed = true;
+        else if (j.why != now.why) // only the wording of a message
+            put(old, k, std::move(j));
     }
     for (const auto& [k, n] : o.n)
         if (!node(was, k) && holds(*n)) {
@@ -192,7 +201,6 @@ void OwnFlow::flow(u32 to, const Vec<u32>& args, OwnState o) {
         else it->second = OwnFields::join(it->second, x);
     }
     if (fs != old.f) old.f = std::move(fs), changed = true;
-    if (changed) work.push_back(to);
 }
 
 // ---- Variables
@@ -1355,7 +1363,7 @@ bool OwnFlow::constant_ok(const OwnIns& c, const Type* t) const {
 }
 bool OwnFlow::into_local(OwnV v) const { return is(addr_root(v), OwnOp::Slot); }
 
-void OwnFlow::step(u32 at) {
+void OwnFlow::rule(u32 at) {
     const OwnIns& i = ins(at);
     // A struct with an '_Atomic' or a lock is not copied, assigned or cleared whole
     // outside this function's own variables.
@@ -1449,19 +1457,7 @@ void OwnFlow::step(u32 at) {
             mark_field(at);
             return void(vals[at] = mk(OwnVal::Address, at));
         }
-        case OwnOp::Br: return flow(i.to[0], i.pass[0], *s);
-        case OwnOp::If: {
-            const NullTest t = null_test(i.in[0], at);
-            for (usize side = 0; side < 2; ++side) {
-                OwnState e = *s;
-                if (t) test_edge(e, t, (side == 0) == t.null_when);
-                flow(i.to[side], i.pass[side], std::move(e));
-            }
-            return;
-        }
-        case OwnOp::Switch:
-            for (usize k = 0; k < i.to.size(); ++k) flow(i.to[k], i.pass[k], *s);
-            return;
+        case OwnOp::Choose: return choose(at);
         case OwnOp::Cmp:
             for (OwnV x : i.in)
                 if (OwnV bs; !failed && !(val(x) && val(x)->k == OwnVal::Raw) && !just_stored_to(x, at)) base(x, "compared", bs);
@@ -1510,6 +1506,7 @@ void OwnFlow::step(u32 at) {
 
 // A guarded global is used where its address is used: by a call, once every argument is evaluated.
 void OwnFlow::guarded_uses(const OwnIns& i) {
+    if (i.op == OwnOp::Choose) return;
     for (usize k = 0; k < i.in.size(); ++k) {
         OwnV o = i.in[k];
         if (i.op == OwnOp::Call && is(o, OwnOp::Load) && OwnRules::rec(ins(o).ty.t)) o = ins(o).in[0];
@@ -1528,29 +1525,15 @@ void OwnFlow::locks() {
     OwnState st;
     s = &st, locks_only = true;
     if (!locks_at_start() || locks_off) return;
-    OrderedMap<u32, Vec<const Var*>> held{{0, st.held}};
-    work.push_back(0);
-    while (!work.empty()) {
-        const u32 at = work.back();
-        work.pop_back();
-        st.held = held[at];
-        for (u32 op : b.blocks[at].ops) {
-            cur = op;
-            const OwnIns& i = ins(op);
-            guarded_uses(i);
-            if (i.op == OwnOp::Global) guarded_global(i.var);
-            else if (i.op == OwnOp::Field) guarded_member(i);
-            else if (i.op == OwnOp::Call && i.fn) lock_call(i.fn, i.in);
-            else if (i.op == OwnOp::Ret) locks_at_end();
-            if (failed) return;
-            if (i.op == OwnOp::Call && i.fn && !r.ours(i.fn) && OwnRules::library(OwnRules::plain(OwnRules::name(i.fn))) == OwnLib::Stops) break;
-            for (u32 to : i.to) {
-                auto [it, fresh] = held.try_emplace(to, st.held);
-                if (fresh) work.push_back(to);
-                else if (const Var* l = differ(it->second, st.held)) return fail(held_on_some(l));
-            }
-        }
-    }
+    solve(std::move(st));
+}
+void OwnFlow::lock_step(u32 at) {
+    const OwnIns& i = ins(at);
+    guarded_uses(i);
+    if (i.op == OwnOp::Global) guarded_global(i.var);
+    else if (i.op == OwnOp::Field) guarded_member(i);
+    else if (i.op == OwnOp::Call && i.fn) lock_call(i.fn, i.in);
+    else if (i.op == OwnOp::Ret) locks_at_end();
 }
 
 // What a branch on a pointer's test proves on the side where it is null, or not.
@@ -1589,24 +1572,56 @@ void OwnFlow::test_edge(OwnState& e, const NullTest& t, bool null) {
     }
 }
 
-void OwnFlow::block(u32 at) {
-    OwnState st = in[at];
-    s = &st;
-    for (u32 op : b.blocks[at].ops) {
-        cur = op;
-        for (OwnV t : used) {
-            const String why = "the call that used it, which may have reused the library's buffer";
-            kill_descendants(t, why);
-            kill(t, why);
-        }
-        used.clear();
-        step(op);
-        if (failed) break;
-        const OwnIns& i = ins(op);
-        if (i.op == OwnOp::Call && i.fn && !r.ours(i.fn) && OwnRules::library(OwnRules::plain(OwnRules::name(i.fn))) == OwnLib::Stops) break;
+// ---- Running over the graph
+
+// An error, or no way on. The last sweep's first error is the one to report: before
+// it, a state is not yet what every path into the block agrees on.
+void OwnFlow::end_path(OwnState& st, bool settled) {
+    st.ended = true;
+    if (failed && settled && !rehearsing) told = true;
+    if (!told) failed = false, split_at = 0;
+}
+void OwnFlow::step(u32 at, OwnState& st, bool settled) {
+    if (told || st.ended) return;
+    s = &st, cur = at, failed = false;
+    if (locks_only) lock_step(at);
+    else rule(at);
+    const OwnIns& i = ins(at);
+    if (failed || (i.op == OwnOp::Call && i.fn && !r.ours(i.fn) && OwnRules::library(OwnRules::plain(OwnRules::name(i.fn))) == OwnLib::Stops))
+        return end_path(st, settled);
+    for (OwnV t : used) {
+        const String why = "the call that used it, which may have reused the library's buffer";
+        kill_descendants(t, why);
+        kill(t, why);
     }
     used.clear();
-    cur = 0;
+}
+bool OwnFlow::branch(const Plugin::Block& at, const Plugin::Edge& to, OwnState& st) {
+    if (told || st.ended) return false;
+    if (to.kind != Plugin::Edge::Kind::True && to.kind != Plugin::Edge::Kind::False) return true;
+    const u32 test = at.first + at.count - 1;
+    const bool yes = to.kind == Plugin::Edge::Kind::True;
+    if (ins(test).k && (ins(test).k > 0) != yes) return false;
+    if (locks_only || ins(test).settles) return true;
+    s = &st;
+    if (const NullTest t = null_test(ins(test).in[0], test)) test_edge(st, t, yes == t.null_when);
+    // An owner known null here points to nothing, so none of its fields owns anything.
+    for (auto& [v, fs] : st.f)
+        if (const OwnNode* n = node(st, v); n && n->k == OwnNode::Own && n->null) fs = {}, fs.all_empty = true;
+    return true;
+}
+void OwnFlow::solve(OwnState entry) {
+    // The parameters' steps run once, before the graph.
+    for (u32 i = 1; i < b.entry && !told; ++i) step(i, entry, true);
+    // The rule for a result in a pool asks what every 'return' gives back, so it has to have seen them all.
+    if (!told && !locks_only && r.pool_param(f, -1) >= 0) {
+        rehearsing = true;
+        Plugin::solve(b.graph(), entry, *this);
+        rehearsing = false;
+    }
+    if (told || Plugin::solve(b.graph(), std::move(entry), *this) || told) return;
+    cur = 0, edge_at = b.loc, failed = false;
+    fail("this function is too tangled to check; split it up");
 }
 
 // The locks the function starts and ends with, from its annotations.
@@ -1678,95 +1693,79 @@ void OwnFlow::run() {
     }
     for (const auto& [v, x] : b.slots) named_views |= r.view(x.ty.t) != nullptr;
     for (OwnV a : b.args) named_views |= r.changes_view(ins(a).ty);
-    in.emplace(0, std::move(st));
-    work.push_back(0);
-    const char* tangled = "this function is too tangled to check; split it up";
-    for (int steps = 0; !work.empty(); ++steps) {
-        if (steps > 20000) return fail(tangled);
-        const u32 at = work.back();
-        work.pop_back();
-        block(at);
-        // Not yet what every path into the block agrees on: a block that fails goes no
-        // further, and is run again if what reaches it changes.
-        failed = false, split_at = 0;
-    }
-    for (u32 i = 0; i < b.blocks.size(); ++i) {
-        if (!in.contains(i)) continue;
-        block(i);
-        if (failed) return;
-        if (!work.empty()) return fail(tangled);
-    }
+    solve(std::move(st));
 }
 
 // Gives every edge into the block 'join' but the first a copy of all that can run after
 // it, so what follows is checked once per path. The function does the same as before.
 static bool own_split(OwnBody& b, u32 join, usize limit) {
-    if (b.labels_taken) return false;
     Vec<u32> after{join};
     for (usize i = 0; i < after.size(); ++i)
-        for (u32 to : b.ins[b.blocks[after[i]].ops.back()].to) {
-            if (to == join) return false;
-            if (!contains(after, to)) after.push_back(to);
+        for (const Plugin::Edge& e : b.graph().next(b.blocks[after[i]])) {
+            if (e.to == join) return false;
+            if (!contains(after, e.to)) after.push_back(e.to);
         }
-    Vec<Pair<u32, usize>> edges;
-    for (const OwnBlock& x : b.blocks) {
-        const u32 last = x.ops.back();
-        for (usize k = 0; k < b.ins[last].to.size(); ++k)
-            if (b.ins[last].to[k] == join) edges.push_back({last, k});
-    }
-    if (edges.size() < 2 || b.blocks.size() + (edges.size() - 1) * after.size() > limit) return false;
-    auto replace = [&](u32 from, u32 to) {
-        for (OwnIns& i : b.ins) {
-            for (u32& v : i.in)
-                if (v == from) v = to;
-            for (auto& x : i.pass)
-                for (u32& v : x)
-                    if (v == from) v = to;
+    // Copies go behind every block that reaches them, in the order of what they copy, so the order stays the solver's.
+    std::ranges::sort(after);
+    Vec<u32> arrive;
+    for (const Plugin::Block& x : b.blocks)
+        for (u32 k = x.next; k < x.next + x.nexts; ++k)
+            if (b.edges[k].to == join) arrive.push_back(k);
+    if (arrive.size() < 2 || b.blocks.size() + (arrive.size() - 1) * after.size() > limit) return false;
+    // One path is left into a block, so a Phi in it is what that path chose.
+    auto one_path = [&](u32 at, const Plugin::Edge& by) {
+        const Plugin::Block from = b.blocks[by.from];
+        for (u32 c = from.first; c < from.first + from.count; ++c) {
+            OwnIns& i = b.ins[c];
+            if (i.op != OwnOp::Choose) continue;
+            const u32 value = i.in[0], phi = u32(i.k) - b.blocks[join].first + b.blocks[at].first;
+            i.op = OwnOp::None, i.in.clear();
+            for (OwnIns& x : b.ins)
+                for (u32& v : x.in)
+                    if (v == phi) v = value;
         }
     };
-    auto one_path = [&](u32 at, u32 br, usize side) {
-        const Vec<u32> phis = b.blocks[at].phis, args = b.ins[br].pass[side];
-        for (usize k = 0; k < phis.size() && k < args.size(); ++k) replace(phis[k], args[k]);
-        b.blocks[at].phis.clear();
-        b.ins[br].pass[side].clear();
-    };
-    for (usize e = 1; e < edges.size(); ++e) {
+    for (usize e = 1; e < arrive.size(); ++e) {
         UnorderedMap<u32, u32> block, value;
-        for (u32 x : after) block[x] = u32(b.blocks.size()), b.blocks.push_back({});
-        Vec<u32> copies;
+        const u32 steps = u32(b.ins.size());
         for (u32 x : after) {
-            const OwnBlock from = b.blocks[x];
-            OwnBlock& to = b.blocks[block[x]];
-            auto copy = [&](u32 v) {
+            const u32 id = block[x] = u32(b.blocks.size());
+            Plugin::Block to = b.blocks[x];
+            for (u32 v = to.first; v < to.first + to.count; ++v) {
                 OwnIns i = b.ins[v];
-                i.block = block[x];
-                const u32 id = u32(b.ins.size());
+                i.block = id;
+                const u32 copy = value[v] = u32(b.ins.size());
                 b.ins.push_back(std::move(i));
-                value[v] = id;
-                copies.push_back(id);
                 if (auto it = b.slots.find(v); it != b.slots.end()) {
                     OwnSlot d = it->second;
-                    b.slots.emplace(id, std::move(d));
+                    b.slots.emplace(copy, std::move(d));
                 }
-                return id;
-            };
-            for (u32 v : from.phis) to.phis.push_back(copy(v));
-            for (u32 v : from.ops) to.ops.push_back(copy(v));
+            }
+            to.first = value.empty() ? to.first : u32(b.ins.size()) - to.count;
+            b.blocks.push_back(to);
         }
-        auto renamed = [&](u32& v) {
-            if (auto it = value.find(v); it != value.end()) v = it->second;
+        auto renamed = [&](u32 v) {
+            auto it = value.find(v);
+            return it == value.end() ? v : it->second;
         };
-        for (u32 id : copies) {
-            for (u32& v : b.ins[id].in) renamed(v);
-            for (auto& x : b.ins[id].pass)
-                for (u32& v : x) renamed(v);
-            for (u32& t : b.ins[id].to)
-                if (auto it = block.find(t); it != block.end()) t = it->second;
+        for (u32 id = steps; id < b.ins.size(); ++id) {
+            for (u32& v : b.ins[id].in) v = renamed(v);
+            if (b.ins[id].op == OwnOp::Choose) b.ins[id].k = renamed(u32(b.ins[id].k));
         }
-        b.ins[edges[e].first].to[edges[e].second] = block[join];
-        one_path(block[join], edges[e].first, edges[e].second);
+        for (u32 x : after) {
+            Plugin::Block& to = b.blocks[block[x]];
+            const u32 first = exchange(to.next, u32(b.edges.size()));
+            for (u32 k = first; k < first + to.nexts; ++k) {
+                Plugin::Edge copy = b.edges[k];
+                copy.from = block[x], copy.to = block[copy.to];
+                b.edges.push_back(copy);
+                b.edge_locs.push_back(SrcLoc(b.edge_locs[k]));
+            }
+        }
+        b.edges[arrive[e]].to = block[join];
+        one_path(block[join], b.edges[arrive[e]]);
     }
-    one_path(join, edges[0].first, edges[0].second);
+    one_path(join, b.edges[arrive[0]]);
     return true;
 }
 
@@ -1813,7 +1812,11 @@ void Parser::strict_own_function(Func* f, Stmt* body) {
     r.calls_other[f] = own_calls_other(body);
     auto b = std::make_unique<OwnBody>();
     b->f = f, b->loc = f->loc;
-    OwnLower(*this, r, *b).function(body, toks_[pos_ - 1].loc());
+    FlowGraph g;
+    FlowBuilder{*this, f, g}.function(body);
+    Plugin::Annotations notes(*this);
+    const Plugin::FunctionIn in = g.view(f, body, &notes);
+    OwnLower(*this, r, *b, in).run(toks_[pos_ - 1].loc());
     r.bodies.push_back(std::move(b));
 }
 
