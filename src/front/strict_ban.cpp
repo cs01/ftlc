@@ -9,6 +9,7 @@
 // inside __unsafe is read off the tokens there (covered_by_unsafe).
 
 #include "front/parser_impl.h"
+#include "front/strict_own.h"
 
 namespace Ftl {
 
@@ -695,6 +696,7 @@ void Parser::strict_function(Func* f, usize from) {
             loc = toks_[k].loc();
             break;
         }
+    strict_own().declare(f, from, d);
     if (diag_line_in_system_header(loc.line)) return;
     const String name(interner().name(f->name));
     const bool body = is(Tok::LBrace), in_unsafe = unsafe_at(lx_.strict_recs, from);
@@ -856,6 +858,7 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
         }
     strict_.frames.back().names.back().second->loc = loc;
     if (diag_line_in_system_header(loc.line)) return;
+    strict_own().members_.push_back({sd, name, loc});
     if (d) strict_places(*d, 'm');
     if (sd->is_union) {
         // Freed through one member, it is still an owner through the other.

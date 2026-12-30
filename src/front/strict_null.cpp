@@ -1223,6 +1223,7 @@ void Parser::strict_null_list(const Expr* written, const Expr* checked) {
 // A variable that lives as long as the program, or a compound literal like one
 // (v is null). Its initializer is a constant, so there is no flow to follow.
 void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc) {
+    if (v && strict_safe && !soft_depth && !in_runtime()) strict_own_literal(v, v->is_const, init, loc);
     if (!strict_safe || soft_depth || in_runtime() || strict_.unsafe_depth || (fn_ && strict_unsafe(fn_))
         || diag_line_in_system_header(loc.line))
         return;

@@ -6835,8 +6835,8 @@ void Parser::top_level() {
                                          : ds.is_const && !((spec_cv_ | ty->cv) & Type::cv_volatile))
                         && !declared_extern()));
             global_var(name, ty, ds, dloc);
-            if (strict_.pending) [[unlikely]]
-                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g);
+            if (strict_.on) [[unlikely]]
+                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g), strict_own_global(g, dloc);
             decl_internal_ = false;
             if (const Entry* e = lookup(name); gcv && cxx() && e && e->kind == EntryKind::Var)
                 static_cast<Var*>(e->p)->cv = gcv;

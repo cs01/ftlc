@@ -96,7 +96,7 @@ Program Parser::run() {
     for (Var* g : explicit_vtmpls_)
         if (auto it = find(prog_.globals, g); it != prog_.globals.end())
             prog_.globals.erase(it), prog_.globals.push_back(g);
-    if (strict_safe) strict_null_end();
+    if (strict_safe) strict_null_end(), strict_own_end();
     if (diag_errors()) diag_finish();
     prog_.roots.push_back(rt(HookId::rt_exit));
     if (!target_start_hook.empty() && runtime_func(target_start_hook))
@@ -641,6 +641,7 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
 
 static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<Token>& t = lx.tokens;
+    if (strict_safe) ann_attributes(lx, from);
     strip_recs = &lx.attrs, strip_strict = &lx.strict_recs;
     u32 sym_ai = interner().intern("always_inline"), sym_ai2 = interner().intern("__always_inline__");
     u32 sym_nua = interner().intern("no_unique_address"), sym_nua_mark = interner().intern("__ftl_no_unique_address");

@@ -1974,7 +1974,7 @@ Stmt* Parser::local_decl() {
             if (!cxx() && g->ty->kind == TypeKind::Array && g->ty->count < 0 && ty->kind == TypeKind::Array
                 && ty->count >= 0)
                 g->ty = ty, g->data().resize(max<usize>(g->cdata().size(), ty->size));
-            if (strict_.pending) [[unlikely]] strict_declared(EntryKind::Var, g);
+            if (strict_.on) [[unlikely]] strict_declared(EntryKind::Var, g), strict_own_global(g, dloc);
             if (const Entry* e = lookup(name); !e || e->p != g || e->depth != depth())
                 declare(name, EntryKind::Var, g, 0, dloc);
         } else if (at_load()) {

@@ -88,6 +88,8 @@ struct AnnInfo {
 const AnnInfo& ann_info(Ann a);
 // The annotation this token spells, or Ann::Count.
 Ann ann_token(u32 sym);
+// Turns the attributes Safe C's own macros expand to into the tokens above.
+void ann_attributes(LexResult& lx, usize from);
 
 // One annotation as written, with what its argument names.
 struct StrictNote {

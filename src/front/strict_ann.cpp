@@ -30,6 +30,73 @@ Ann ann_token(u32 sym) {
     return Ann::Count;
 }
 
+void ann_attributes(LexResult& lx, usize from) {
+    Vec<Token>& t = lx.tokens;
+    auto is = [&](usize i, StringView w) { return i < t.size() && t[i].kind == Tok::Ident && interner().name(t[i].sym) == w; };
+    auto kind = [&](usize i, Tok k) { return i < t.size() && t[i].kind == k; };
+    // 'annotate("safec_x", "arg")' at i: appends its token to out, and returns where it ends.
+    auto annotation = [&](usize i, Vec<Token>& out) -> usize {
+        if ((!is(i, "annotate") && !is(i, "annotate_type")) || !kind(i + 1, Tok::LParen) || !kind(i + 2, Tok::StrLit)) return 0;
+        StringView s = lx.strings[t[i + 2].str];
+        while (!s.empty() && !s.back()) s.remove_suffix(1);
+        if (!s.starts_with("safec_")) return 0;
+        const bool arg = kind(i + 3, Tok::Comma) && kind(i + 4, Tok::StrLit);
+        String name = "__ftl_ann_" + String(s.substr(6)) + (arg && s == "safec_owned" ? "_by" : "");
+        Token x = t[i];
+        x.sym = interner().intern(name);
+        if (ann_token(x.sym) == Ann::Count || !kind(i + (arg ? 5 : 3), Tok::RParen)) return 0;
+        out.push_back(x);
+        if (!arg) return i + 4;
+        StringView a = lx.strings[t[i + 4].str];
+        while (!a.empty() && !a.back()) a.remove_suffix(1);
+        out.push_back(t[i + 1]);
+        x.sym = interner().intern(a);
+        out.push_back(x), out.push_back(t[i + 5]);
+        return i + 6;
+    };
+    auto any = [&](const Token& x) { return x.kind == Tok::Ident && interner().name(x.sym).starts_with("annotate"); };
+    if (std::none_of(t.begin() + isize(from), t.end(), any)) return;
+    Vec<Token> out(t.begin(), t.begin() + isize(from));
+    for (usize i = from; i < t.size();) {
+        if (kind(i, Tok::LBrack) && kind(i + 1, Tok::LBrack) && is(i + 2, "clang") && kind(i + 3, Tok::ColonColon))
+            if (Vec<Token> x; usize e = annotation(i + 4, x))
+                if (kind(e, Tok::RBrack) && kind(e + 1, Tok::RBrack)) {
+                    for (const Token& y : x) out.push_back(y);
+                    i = e + 2;
+                    continue;
+                }
+        if ((is(i, "__attribute__") || is(i, "__attribute")) && kind(i + 1, Tok::LParen) && kind(i + 2, Tok::LParen)) {
+            Vec<Token> x, rest;
+            usize k = i + 3;
+            for (; k < t.size() && !kind(k, Tok::RParen);) {
+                usize e = annotation(k, x);
+                if (!e) {
+                    if (!rest.empty()) rest.push_back(t[i + 1]), rest.back().kind = Tok::Comma;
+                    int depth = 0;
+                    for (; k < t.size() && (depth || (!kind(k, Tok::Comma) && !kind(k, Tok::RParen))); ++k) {
+                        depth += kind(k, Tok::LParen) ? 1 : kind(k, Tok::RParen) ? -1 : 0;
+                        rest.push_back(t[k]);
+                    }
+                    e = k;
+                }
+                k = kind(e, Tok::Comma) ? e + 1 : e;
+            }
+            if (!x.empty()) {
+                for (const Token& y : x) out.push_back(y);
+                if (!rest.empty()) {
+                    for (usize j = i; j < i + 3; ++j) out.push_back(t[j]);
+                    for (const Token& y : rest) out.push_back(y);
+                    out.push_back(t[k]), out.push_back(t[k + 1]);
+                }
+                i = k + 2;
+                continue;
+            }
+        }
+        out.push_back(t[i++]);
+    }
+    t = std::move(out);
+}
+
 static constexpr u64 ann_bit(Ann a) { return u64{1} << u32(a); }
 static constexpr u64 null_kinds = ann_bit(Ann::Nullable) | ann_bit(Ann::Nonnull) | ann_bit(Ann::NullUnspecified);
 static constexpr u64 bounds_kinds = ann_bit(Ann::Single) | ann_bit(Ann::Indexable) | ann_bit(Ann::BidiIndexable)

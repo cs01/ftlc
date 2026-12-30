@@ -456,6 +456,7 @@ void parse_fmt_length(StringView f, usize& i, FmtDirective& d);
 void parse_fmt_directive(StringView f, usize& i, FmtDirective& d);
 
 struct ConstEval;
+struct OwnRules;
 struct GenericLambda {
     struct Cap {
         u32 name, field;
@@ -570,6 +571,9 @@ static_assert(std::is_trivially_copyable_v<ParseState> && std::is_trivially_copy
 
 class Parser : TokenCursor, ParseState, SoftState {
     friend struct ConstEval;
+    friend struct OwnRules;
+    friend struct OwnLower;
+    friend struct OwnFlow;
     friend struct Loader;
     friend struct ViewMaker;
 
@@ -593,7 +597,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         mark_member_name(S_npos);
         scopes_.emplace_back();
         lazy_decl_end_ = min(lx.runtime_end, user_start);
-        strict_.on = !lx.strict_recs.empty();
+        strict_.on = strict_safe;
         if (!lx.plugin_attrs.empty()) sym_derive_mark_ = interner().intern("__ftl_derive");
         if (!lx.plugins_used.empty() || sym_derive_mark_) sym_support_mark_ = interner().intern("__ftl_support");
         if (Plugin::whole_program)
@@ -2162,6 +2166,12 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
     void strict_own_function(Func* f, Stmt* body);
+    OwnRules& strict_own();
+    OwnRules* strict_own_ = nullptr;
+    // One declaration of a variable that lives as long as the program.
+    void strict_own_global(const Var* v, SrcLoc loc);
+    void strict_own_literal(const Var* v, bool is_const, const Expr* init, SrcLoc loc);
+    void strict_own_end();
 
     // Constructs with no safe use, refused where they are parsed (strict_ban.cpp).
     bool strict_refuses(SrcLoc loc) const;
