@@ -2534,11 +2534,9 @@ struct Parser::StrictBounds {
         begin(e);
         if (lv->kind != ExprKind::Var && !(lv->kind == ExprKind::Deref && lv->a->kind == ExprKind::Var && lv->a->var->is_temp)) unordered(lv, e->b, e->loc);
         const bool kept = exchange(keeping, true);
-        // What may not fit in a bit-field is not followed into it, and then working it out says nothing either.
-        const bool bits = lv->kind == ExprKind::Member && lv->bit_width && !impure(e->b);
-        const BoundsState was = bits ? st : BoundsState();
-        Val v = lv->kind == ExprKind::Var || lv->kind == ExprKind::Member ? eval(e->b) : at_spot(e->b);
-        if (bits && !fits_bits(v.n, lv)) st = was, v.n = unknown();
+        const bool bits = lv->kind == ExprKind::Member && lv->bit_width;
+        Val v = !bits && (lv->kind == ExprKind::Var || lv->kind == ExprKind::Member) ? eval(e->b) : at_spot(e->b);
+        if (bits && !fits_bits(v.n, lv)) v.n = unknown();
         keeping = kept;
         if (impure(lv)) hold(v, e);
         const Lv l = lvalue(lv);
