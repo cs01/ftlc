@@ -2152,7 +2152,6 @@ struct Parser::StrictBounds {
         st.zeros.push_back({v.base, pos, 0});
     }
 
-    static constexpr const char* two_kinds = "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'";
     static bool by_name(const Val& v, const Expr* x) { return v.p.counted && bare(x)->kind != ExprKind::Add && bare(x)->kind != ExprKind::Sub; }
     Val choose(const Expr* e) {
         BoundsState other;
@@ -2189,23 +2188,20 @@ struct Parser::StrictBounds {
         visits[e] = seq;
         if (e->ty->is_integer()) return v.n = lin_var(slot(Known::Tmp, e, 1, wide_int(e->ty) ? nullptr : e->ty)), v;
         if (!e->ty->is_ptr()) return v;
-        // An arm that is null says nothing against the other.
-        const bool only_c = b.p.kind == Ptr::Null || !b_runs, only_b = c.p.kind == Ptr::Null || !c_runs;
-        // An arm that never runs is still one side.
-        if (b.p.kind != Ptr::Null && c.p.kind != Ptr::Null && (b.p.kind == Ptr::Terminated) != (c.p.kind == Ptr::Terminated) && !b.p.literal && !c.p.literal && b_runs != c_runs)
-            flat(e->loc, "{}", String(two_kinds));
-        // Where it points is known only from two arms that are not.
-        if (only_c && !only_b) return c.p.known &= (!b_runs || c.p.kind != Ptr::Wide) && !by_name(c, e->c), c;
-        if (only_b) return b.p.known &= (!c_runs || b.p.kind != Ptr::Wide) && !by_name(b, e->b), b;
-        v.p = b.p;
-        if (b.p.kind != c.p.kind) {
-            // A literal beside a string is a string.
-            if (b.p.kind == Ptr::Terminated && c.p.literal) return v;
-            if (c.p.kind == Ptr::Terminated && b.p.literal) return v.p = c.p, v;
-            if ((b.p.kind == Ptr::Terminated) != (c.p.kind == Ptr::Terminated))
-                flat(e->loc, "{}", String(two_kinds));
-            v.p.kind = Ptr::Wide;
+        // Both arms have to agree, also one that never runs. Null goes with any pointer, and a literal with a string.
+        const auto string = [](const Ptr& x) { return x.kind == Ptr::Terminated; };
+        const bool no_b = b.p.kind == Ptr::Null, no_c = c.p.kind == Ptr::Null;
+        if (string(b.p) != string(c.p) && !no_b && !no_c) {
+            if (b.p.literal || c.p.literal) return v.p = string(b.p) ? b.p : c.p, v;
+            flat(e->loc, "one side of this '?:' is a string and the other is not; convert the string with '__null_terminated_to_indexable'");
         }
+        // One arm is the value. Beside a null that could be it instead, its bounds are not known.
+        if (no_b || no_c || !b_runs || !c_runs) {
+            v.p = no_b || (!b_runs && !no_c) ? c.p : b.p;
+            return v.p.known &= v.p.kind != Ptr::Wide || (!named && !(b_runs && c_runs)), v;
+        }
+        v.p = b.p;
+        if (b.p.kind != c.p.kind) v.p.kind = Ptr::Wide;
         v.p.known = b.p.known && c.p.known && !(named && v.p.kind == Ptr::Wide);
         v.p.off = lin_var(slot(Known::Hold, e, 2)), v.p.cnt = lin_var(slot(Known::Hold, e, 3));
         if (v.p.kind == Ptr::Terminated || v.p.kind == Ptr::Single) v.p.off = lin(0), v.p.cnt = constant(c.p.cnt) && !(constant(b.p.cnt) && b.p.cnt.c <= c.p.cnt.c) ? c.p.cnt : b.p.cnt;
@@ -3235,22 +3231,25 @@ struct Parser::StrictBounds {
                     break;
                 }
 
-        // What it leaves behind.
-        if (!(c.system && Libc::has(c.name, Libc::WritesNothing)))
-            for (u32 q = 1; q < places.size(); ++q)
-                if (u32 v = made(Known::Len, q, 0)) kill(v);
-        if (c.system && Libc::has(c.name, Libc::WritesNothing)) {
-        } else if (c.system && Libc::has(c.name, Libc::WritesArguments)) {
-            for (usize i = 0; i < where.size(); ++i) {
-                const Type* t = args[where[i]]->ty;
-                if (!t->is_ptr() || to_const(t)) continue;
-                written_by_call(vals[where[i]].p, holds_pointer(t->base) || opaque_file(t)); // a FILE holds no text of the program
-            }
-        } else if (!(fn->attrs & FnAttr::Const)) {
-            wrote({});
-        }
+        called_out(c, args, vals, where);
         if (stops_here(fn)) st.live = false;
         return result(e, c, vals, where, numbers, in);
+    }
+    // What a call may have changed. This is Safe C's rule: the C library functions strict_libc.h names write nothing, or
+    // only what their arguments point to; any other call, whatever it promises, and any call in '__unsafe' code writes anything.
+    void called_out(const Callee& c, const Vec<Expr*>& args, const Vec<Val>& vals, const Vec<u32>& where) {
+        const bool nothing = c.system && Libc::has(c.name, Libc::WritesNothing);
+        for (u32 q = 1; q < places.size(); ++q) {
+            if (u32 v = nothing ? 0 : made(Known::Len, q, 0)) kill(v);
+            // 'errno' may be what a pointer points to, and every call may write it.
+            if (u32 v = places[q].kind == Cell::Deref ? made(Known::Num, q, 0) : 0) kill(v);
+        }
+        if (quiet || !(nothing || (c.system && Libc::has(c.name, Libc::WritesArguments)))) return wrote({});
+        for (usize i = 0; !nothing && i < where.size(); ++i) {
+            const Type* t = args[where[i]]->ty;
+            if (!t->is_ptr() || to_const(t)) continue;
+            written_by_call(vals[where[i]].p, holds_pointer(t->base) || opaque_file(t)); // a FILE holds no text of the program
+        }
     }
     static bool reads_without_end(StringView s) {
         for (usize i = 0; i + 1 < s.size(); ++i) {
