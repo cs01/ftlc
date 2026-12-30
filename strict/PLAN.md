@@ -149,3 +149,18 @@ the two when both fire.
 
 Error codes, 2026-12-30: done for both languages. C agrees on 1,738 of 1,762 lines and C++ on 858 of 901; the rest are
 listed in `baseline/codes.txt`.
+
+## The 30 C++ lines still accepted, by cause (2026-12-30)
+
+Each cause gets one general rule, biggest first. Finished means: no line left, or listed as out of scope with a reason;
+two fresh generator seeds of 5,000 with none accepted only by `--strict`; and one real C++ project checked.
+
+| Cause | Lines | Where |
+|---|---:|---|
+| A view of something nested in a container, while the outer one changes, or two overlapping views in one container | 7 | exchange-view-containers 58, merge-points 39, push-own-element 24, view-container-loop 118, view-container-overlap 54, 108, 150 |
+| What a callable object returns or may change when called | 5 | callable-result 43, 62, 104, 119, const-call-target 46 |
+| A view or iterator changed through a reference or by an algorithm | 5 | algorithm-lambda-capture 22, dangling-inferred-contract 24, library-roles 17, optional-rvalue-element-assign 39, outparam-flow 49 |
+| Coroutines: what `co_await` returns | 3 | coro-shareable 87, 90, 96 |
+| An owner class seen through its private base | 3 | owner-private-base 8, 14, 19 |
+| Two iterator parameters that may point to the same place | 2 | iterator-params-alias 8, 23 |
+| One each | 5 | const-unique-ptr-star 46, pmr-default-resource 90, range-one-container 14, rewrite-hints 51, static-const-table 19 |
