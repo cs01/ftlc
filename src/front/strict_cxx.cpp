@@ -126,12 +126,13 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     CxxTypes types{*this, {}, {}};
     const CxxCallee& me = types.callee(f);
     if (me.system || in_runtime() || f->implicit || f->defaulted) return;
-    CxxRules rules{*this, f, types, {}};
+    CxxRules rules{*this, f, types, {}, f->loc};
     // An __unsafe class's functions are checked unless they are __unsafe themselves.
     if (me.facts ? me.facts->unsafe : me.unsafe && !f->cls) return rules.unsafe_signature();
     rules.signature(pos_ ? toks_[pos_ - 1].loc() : f->loc, falls_through(body));
     rules.stmt(body);
     rules.coroutine(body);
+    rules.captured_views();
     CxxFlow{*this, f, types}.run(body);
 }
 

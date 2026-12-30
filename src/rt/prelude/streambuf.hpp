@@ -335,15 +335,15 @@ template <class C, class Tr, class A> class basic_string {
   iterator end() { return iterator(d.data() + size()); }
   const_iterator begin() const { return const_iterator(d.data()); }
   const_iterator end() const { return const_iterator(d.data() + size()); }
-  C& operator[](size_type i) { return d[i]; }
-  const C& operator[](size_type i) const { return d[i]; }
+  C& operator[](size_type i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)(size() + 1)); return d[i]; }
+  const C& operator[](size_type i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)(size() + 1)); return d[i]; }
   C& at(size_type i) {
     if (i >= size()) __ftl_sv_range("basic_string::at: __n (which is %lu) >= this->size() (which is %lu)", i, size());
     return d[i];
   }
-  C& front() { return d[0]; }
-  C& back() { return d[size() - 1]; }
-  const C& back() const { return d[size() - 1]; }
+  C& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return d[0]; }
+  C& back() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return d[size() - 1]; }
+  const C& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return d[size() - 1]; }
   void push_back(C c) {
     d.back() = c;
     term();
@@ -434,7 +434,7 @@ template <class C, class Tr, class A> class basic_string {
   size_type capacity() const { return d.capacity() - 1; }
   size_type max_size() const { return 0x7fffffffffffffffUL / sizeof(C) - 1; }
   void shrink_to_fit() {}
-  const C& front() const { return d[0]; }
+  const C& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return d[0]; }
   const C& at(size_type i) const {
     if (i >= size()) __ftl_sv_range("basic_string::at: __n (which is %lu) >= this->size() (which is %lu)", i, size());
     return d[i];
@@ -805,9 +805,9 @@ template <class C, class Tr = char_traits<C>> class __ftl_ustring_view {
   __ftl_rev<const C> crbegin() const { return __ftl_make_rev(p_ + n_); }
   __ftl_rev<const C> crend() const { return __ftl_make_rev(p_); }
   constexpr const C* end() const { return p_ + n_; }
-  constexpr const C& operator[](size_type i) const { return p_[i]; }
-  constexpr const C& front() const { return p_[0]; }
-  constexpr const C& back() const { return p_[n_ - 1]; }
+  constexpr const C& operator[](size_type i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)n_); return p_[i]; }
+  constexpr const C& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n_); return p_[0]; }
+  constexpr const C& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n_); return p_[n_ - 1]; }
   constexpr void remove_prefix(size_type k) { p_ += k, n_ -= k; }
   constexpr void remove_suffix(size_type k) { n_ -= k; }
   constexpr __ftl_ustring_view substr(size_type pos = 0, size_type k = npos) const {

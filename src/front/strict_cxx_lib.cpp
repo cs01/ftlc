@@ -42,7 +42,7 @@ flat_multimap o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bou
 priority_queue o i:push,emplace,push_range,pop,operator= a:size,empty,top
 unique_ptr o r:operator*,operator->,operator[] i:reset,operator=,swap,release a:get
 array o r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[] i:fill a:size,empty,max_size
-optional o r:value,operator*,operator-> i:emplace,operator=,swap,value_or a:has_value
+optional o r:value,operator*,operator-> i:emplace,operator=,swap,value_or a:has_value,reset
 expected o r:value,operator*,operator-> i:error,value_or,operator= a:has_value
 span ? r:front,back,begin,end,rbegin,rend,data,operator[] i:operator= a:size,empty,first,last,subspan,size_bytes
 basic_string_view ? r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[],find a:size,empty,substr,remove_prefix,compare,remove_suffix,length,max_size,starts_with,ends_with,contains,rfind,find_first_of,find_last_of,find_first_not_of,find_last_not_of
@@ -94,7 +94,7 @@ mutex o b:lock,unlock,try_lock,native_handle
 shared_mutex o
 condition_variable o a:notify_one,notify_all,wait,wait_for,wait_until
 condition_variable_any o a:notify_one,notify_all,wait,wait_for,wait_until
-thread o a:join,joinable
+thread o a:joinable b:join,detach
 jthread o a:join,joinable,get_id,hardware_concurrency,swap b:detach,native_handle
 __thread_id o
 stop_token o a:stop_requested,stop_possible
@@ -314,6 +314,225 @@ bool cxx_lib_function_listed(StringView name) {
     static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_functions);
     return names.contains(interner().intern(name));
 }
+
+// ---- The built-in library's own names
+
+// The names here are compared, not asked for: without the mark, each would add its declaration to the library image that every build carries.
+//@names-reported (compared)
+
+static StringView cxx_pair(InitList<Pair<StringView, StringView>> table, StringView n) {
+    for (auto& [from, to] : table)
+        if (n == from) return to;
+    return {};
+}
+
+StringView cxx_public_class(StringView n) {
+    return cxx_pair({{"string_view", "basic_string_view"}, {"__ftl_ustring_view", "basic_string_view"}, {"__ftl_vec_members", "vector"},
+                     {"__ftl_str_members", "basic_string"}, {"__ftl_astring", "basic_string"}}, n);
+}
+
+StringView cxx_public_function(StringView n) {
+    return cxx_pair({{"__ftl_sort_any", "sort"}, {"__ftl_reverse_any", "reverse"}}, n);
+}
+
+// Members and functions of the built-in library that the tables above leave out, since Safe C++ knows them in another
+// way, and for which what the flow walk assumes of any call is right: the result may borrow from every
+// argument, and a call on a non-const object changes it. What is in no table is refused.
+static constexpr StringView cxx_builtin_table = R"(
+basic_ios operator_bool,operator!,exceptions
+basic_ostream operator<<,put,flush,operator_bool,operator!,good,fail,bad,eof,clear,width,precision,fill,setf,unsetf,flags
+basic_istream operator>>,operator_bool,operator!,good,fail,bad,eof,clear,ignore,unget,putback,gcount,seekg,tellg,ws
+basic_ostringstream operator<<,operator_bool,operator!,good,fail,bad,eof,clear,width,precision,fill,setf,unsetf,put,flush
+basic_istringstream operator>>,operator_bool,operator!,good,fail,bad,eof,clear,ignore,get,peek,unget
+basic_stringstream operator<<,operator>>,operator_bool,operator!,good,fail,bad,eof,clear,ignore,get,peek,width,precision,fill,setf,put
+basic_ifstream operator>>,operator_bool,operator!,good,fail,bad,eof,clear,ignore,get,peek,open
+basic_ofstream operator<<,operator_bool,operator!,good,fail,bad,eof,clear,width,precision,fill,setf,put,flush,open
+basic_fstream operator<<,operator>>,operator_bool,operator!,good,fail,bad,eof,clear,ignore,get,peek,open
+basic_string operator+=,operator==,operator!=,operator<
+vector operator==
+array operator==
+span operator=
+basic_string_view operator=
+variant operator=
+tuple operator=
+pair operator=
+optional operator_bool,operator!
+expected operator_bool,operator!
+unique_ptr operator_bool,operator!,operator[]
+shared_ptr operator_bool,operator!
+weak_ptr operator=
+function operator_bool,operator=,operator()
+any operator=
+unique_lock operator=
+exception_ptr operator=,operator_bool
+lock_guard operator=
+error_code operator_bool
+bitset operator[],operator&=,operator|=,operator^=,operator~,operator==
+complex operator+=,operator-=,operator*=,operator/=,operator=
+path operator=,operator/=,c_str
+atomic load,store,exchange,fetch_add,fetch_sub,fetch_and,fetch_or,fetch_xor,compare_exchange_strong,compare_exchange_weak,operator=,operator++,operator--,operator+=,operator-=,operator&=,operator|=,operator^=,is_lock_free
+duration operator+=,operator-=,operator++,operator--,operator*=,operator/=,operator-,operator+
+time_point operator+=,operator-=,operator++,operator--
+high_resolution_clock now
+mersenne_twister_engine operator(),seed,discard
+linear_congruential_engine operator(),seed,discard
+random_device operator()
+uniform_int_distribution operator()
+uniform_real_distribution operator()
+normal_distribution operator()
+bernoulli_distribution operator()
+back_insert_iterator operator=,operator*,operator++
+front_insert_iterator operator=,operator*,operator++
+insert_iterator operator=,operator*,operator++
+less operator()
+greater operator()
+less_equal operator()
+greater_equal operator()
+equal_to operator()
+not_equal_to operator()
+plus operator()
+minus operator()
+multiplies operator()
+hash operator()
+chrono duration_cast,time_point_cast,floor,ceil,round
+- tie,ref,cref,next,prev,distance,advance,make_move_iterator,to_address,addressof,forward_as_tuple,tuple_cat,apply,as_writable_bytes,static_pointer_cast,const_pointer_cast,make_error_code,to_underlying,scientific,oct,left,right,defaultfloat,noboolalpha,skipws,noskipws,ws,quoted
+)";
+
+bool cxx_builtin_known(StringView cls, StringView member) {
+    static thread_local const UnorderedSet<String> known = [] {
+        UnorderedSet<String> out;
+        for (StringView rest = cxx_builtin_table; !rest.empty();) {
+            StringView line = cxx_word(rest, "\n"), name = cxx_word(line, " "), members = cxx_word(line, " ");
+            for (StringView m = cxx_word(members, ","); !m.empty(); m = cxx_word(members, ",")) out.insert(String(name) + " " + String(m));
+        }
+        return out;
+    }();
+    if (cls.starts_with("std")) cls.remove_prefix(min(cls.size(), usize(5)));
+    for (StringView ns : {"chrono::", "filesystem::"})
+        if (cls.starts_with(ns)) cls.remove_prefix(ns.size());
+    if (const CxxLibClass* c = cxx_lib_class(cls)) // chrono::duration is in the table as duration
+        if (auto m = c->members.find(interner().intern(member)); m != c->members.end()) return m->second != CxxEffect::Banned;
+    const usize type = member.find('<', member.starts_with("operator") ? 11 : 0);
+    if (member.starts_with("operator<<<")) member = "operator<<";
+    else if (type != StringView::npos) member = member.substr(0, type);
+    // Comparisons and arithmetic of two values. 'range | view' is no arithmetic, and nothing says what a view keeps.
+    if ((cls.empty() || cls == "chrono" || cls == "filesystem") && member.starts_with("operator") && member != "operator|") return true;
+    if (cls.empty() && member.starts_with("__ranges_")) return cxx_lib_function_listed(member.substr(9));
+    if (cls.contains("iter") && !cls.contains("insert") && member.starts_with("operator")) return true;
+    if (cls.contains("iter") && member == "base") return true;
+    // A conversion to the type inside.
+    if ((cls == "atomic" || cls == "reference_wrapper" || cls == "integral_constant" || cls == "bitset") && member.starts_with("operator ")) return true;
+    String key = (cls.empty() ? String("-") : String(cls)) + " " + String(member);
+    for (char& c : key)
+        if (&c != &key[cls.empty() ? 1 : cls.size()] && c == ' ') c = '_';
+    return known.contains(key);
+}
+
+// What each runtime function does with its arguments, by letters.
+// n: an object given a new value, o: one changed, f: one destroyed, p: elements written or destroyed,
+// r: only read, t: text only read, by address and then length, z: text only read up to its terminator, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
+// into the arguments; 0: a count of zero empties the object; *: all the others are read.
+static constexpr StringView cxx_runtime_table = R"(
+str_set nt
+str_copy nr
+str_set_char n
+str_set_cstr nt
+str_cat nt.t
+str_from_digits nr
+str_from_i64 n
+str_from_u64 n
+str_from_f64 n
+str_from_ld n
+str_fill n
+str_substr nr
+str_append_raw ot
+str_append or
+str_append_cstr ot
+str_push o
+str_setlen o0
+str_resize_zeroed o0
+str_resize o0
+str_reserve o
+str_shrink o
+str_splice o..t
+str_cstr R>
+str_capacity r
+str_eq rr
+str_eq_raw rt
+str_lt rr
+str_cmp rr
+str_cmp_raw rt
+str_cmp_lit rt
+str_cmp_cstr rt
+str_range ..r
+str_len_check ..r
+str_free f
+sv_eq t.t
+vec_free f
+vec_resize n
+vec_resize_uninit n
+vec_copy nr
+vec_copy_assign nr
+vec_assign_il nr
+vec_push_slot o>
+vec_grow o>
+vecx_slot o.p>
+vecx_finish or
+vec_regrow o
+vec_reserve o
+vec_set_capacity o
+vec_fill_copy or
+vec_assign_fill o.r
+vec_erase o
+vec_insert_gap o>
+vec_reloc_copy pp.p
+copy pr
+copyc pr
+destroy p
+destroy_fwd p
+range_assign nrr
+check_index .
+hard_index .
+alloc_exc .
+exc_end .
+fmt_capture_begin n
+fmt_end .
+callable_manage ...
+function_call ..*>
+bad_variant .
+fmt_str t.....
+fmt_int .
+fmt_f64 .
+fmt_f32 .
+fmt_f64_plain .
+put_char .
+put_str t.
+put_fmt_str z...
+put_fmt_cstr z
+fprint_s rz.
+fprint_open .
+fprint_close .r
+put_fmt_char .
+put_fmt_int .
+put_fmt_i32 .
+put_fmt_f64 .
+put_i32 .
+)";
+
+StringView cxx_runtime_effects(StringView n) {
+    static thread_local const StringMap<StringView> table = [] {
+        StringMap<StringView> out;
+        for (StringView rest = cxx_runtime_table; !rest.empty();) {
+            StringView line = cxx_word(rest, "\n"), name = cxx_word(line, " "), rule = cxx_word(line, " ");
+            if (!name.empty()) out["__ftl_" + String(name)] = rule;
+        }
+        return out;
+    }();
+    auto it = table.find(String(n));
+    return it == table.end() ? StringView() : it->second;
+}
+
+//@end
 
 String cxx_plain_name(String s) {
     for (StringView from : {StringView("__ftl_own_std"), StringView("__1::")})

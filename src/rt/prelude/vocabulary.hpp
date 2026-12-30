@@ -81,12 +81,13 @@ class bitset {
     __from<char_traits<C>>(s, (long)len, zero, one);
   }
   constexpr reference operator[](unsigned long i) {
+    if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)N);
     reference r;
     r.__s = this;
     r.__i = i;
     return r;
   }
-  constexpr bool operator[](unsigned long i) const { return (__w[(unsigned long)i / 64] >> ((unsigned long)i % 64)) & 1; }
+  constexpr bool operator[](unsigned long i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)N); return (__w[(unsigned long)i / 64] >> ((unsigned long)i % 64)) & 1; }
   constexpr bool test(long i) const {
     __check(i, "bitset::test");
     return __get((unsigned long)i);

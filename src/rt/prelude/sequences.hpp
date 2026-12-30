@@ -629,12 +629,12 @@ class deque : public __ftl_seq_ops<deque<T, A>> {
     if (++__first_cur == __first_blk + B)
       __front_block_done();
   }
-  T& front() { return *__first_cur; }
-  T& back() { return __end_cur == __end_last + 1 - B ? __end_node[-1][B - 1] : __end_cur[-1]; }
-  T& operator[](long i) { return *__slot_at((unsigned long)i); }
-  const T& front() const { return *__first_cur; }
-  const T& back() const { return __end_cur == __end_last + 1 - B ? __end_node[-1][B - 1] : __end_cur[-1]; }
-  const T& operator[](long i) const { return *__slot_at((unsigned long)i); }
+  T& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return *__first_cur; }
+  T& back() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return __end_cur == __end_last + 1 - B ? __end_node[-1][B - 1] : __end_cur[-1]; }
+  T& operator[](long i) { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)size()); return *__slot_at((unsigned long)i); }
+  const T& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return *__first_cur; }
+  const T& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)size()); return __end_cur == __end_last + 1 - B ? __end_node[-1][B - 1] : __end_cur[-1]; }
+  const T& operator[](long i) const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)i, (long)size()); return *__slot_at((unsigned long)i); }
   const T& at(long i) const { return const_cast<deque*>(this)->at(i); }
   T& at(long i) {
     if ((unsigned long)i >= (unsigned long)size()) __ftl_oor_fail("deque::_M_range_check: __n", "", " (which is ", (unsigned long)i, ")>= this->size() (which is ", size());
@@ -1192,10 +1192,10 @@ class list : public __ftl_seq_ops<list<T, A>> {
 
   void pop_back() { erase(--end()); }
   void pop_front() { erase(begin()); }
-  T& front() { return s->next->v; }
-  T& back() { return s->prev->v; }
-  const T& front() const { return s->next->v; }
-  const T& back() const { return s->prev->v; }
+  T& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n); return s->next->v; }
+  T& back() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n); return s->prev->v; }
+  const T& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n); return s->next->v; }
+  const T& back() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)n); return s->prev->v; }
   unsigned long size() const { return n; }
   bool empty() const { return n == 0; }
   void clear() {
@@ -1554,8 +1554,8 @@ class forward_list : public __ftl_seq_ops<forward_list<T, A>> {
   const_iterator cend() const noexcept { return const_iterator(); }
   bool empty() const noexcept { return !h; }
   unsigned long max_size() const noexcept { return __NT::max_size(__a); }
-  T& front() { return h->v; }
-  const T& front() const { return h->v; }
+  T& front() { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)(h ? 1 : 0)); return h->v; }
+  const T& front() const { if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index((long)0, (long)(h ? 1 : 0)); return h->v; }
   template <class... X> iterator emplace_after(const_iterator pos, X&&... a) {
     N* n = __make(static_cast<X&&>(a)...);
     n->next = pos.p->next;
