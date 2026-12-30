@@ -62,3 +62,10 @@ int g2(int n) { return __builtin_add_overflow_p(n, 1, 0); } // refused
 int g3(int c) { return __builtin_isdigit(c); } // refused
 int g4(int c) { return __builtin_abs(c) + __builtin_popcount(3) + __builtin_ffs(c); }
 unsigned g5(unsigned c) { return __builtin_stdc_leading_zeros(c); }
+// Two attributes with 'unavailable' first used to write past an array in the compiler.
+void g6(void) __attribute__((unavailable("x"))) __attribute__((unused));
+void g7(void) { g6(); } // refused
+void g8(void) __attribute__((unused)void); // refused
+void g9(void) __attribute__((unused unused)); // refused
+void g10(const char *f, ...) __attribute__((format(printf, 1, 2), unused));
+[[deprecated("x")]] void g11(void);

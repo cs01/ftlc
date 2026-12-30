@@ -176,6 +176,12 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
         if (at >= e || (t[at].kind != Tok::Ident && t[at].kind != Tok::KwConst)) continue;
         StringView written = t[at].kind == Tok::KwConst ? StringView("const") : interner().name(t[at].sym), n = plain(written);
         SrcLoc loc = t[at].loc();
+        // Without --strict what follows the name is skipped, whatever it is; Clang takes one argument list and nothing after it.
+        if (!strict_cxx && !system && at + 1 < e) {
+            usize close = at + 1;
+            for (int d = 0; close < e && (d += nesting(t[close].kind)) > 0;) ++close;
+            if (t[at + 1].kind != Tok::LParen || close != e - 1) error(t[at + 1].loc(), "expected ',' or ')' after the attribute '{}'", written);
+        }
         auto unsafe = [&] { return unsafe_ahead(t, next) || covered_by_unsafe(t, lx.strict_recs, from, w, false) || unsafe_at(lx.strict_recs, w); };
 
         // Of the library's, only what says who frees what a function makes or takes.
@@ -666,6 +672,7 @@ enum : u32 {
     PromNoreturn = 1, PromPure = 2, PromConst = 4, PromMalloc = 8, PromNonnull = 16, PromReturnsNonnull = 32,
     PromAssumeAligned = 64, PromAllocAlign = 128, PromAllocSize = 256,
     PromUnavailable = 512,
+    PromEnd, // one past the last bit
 };
 static u32 promise_bit(StringView n) {
     return n == "noreturn" || n == "_Noreturn" ? u32(PromNoreturn) : n == "pure" ? u32(PromPure) : n == "const" ? u32(PromConst)
@@ -763,7 +770,7 @@ void Parser::strict_function(Func* f, usize from) {
     const bool body = is(Tok::LBrace), in_unsafe = unsafe_at(lx_.strict_recs, from);
 
     StrictBan::Promises now, &was = strict_ban().promises[f];
-    SrcLoc at[9]{};
+    SrcLoc at[std::bit_width(u32(PromEnd) - 1)]{};
     auto promise = [&](StringView n, SrcLoc l) {
         u32 b = promise_bit(n);
         now.bits |= b;
