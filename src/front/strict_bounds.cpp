@@ -654,62 +654,74 @@ struct Parser::StrictBounds {
     }
     void learn_equal(const Lin& a, const Lin& b) { learn(minus(a, b)), learn(minus(b, a)); }
 
-    // Of variables known to be equal, up to a constant, one stands for all while a
-    // goal is searched; otherwise every copy of a value multiplies the ways to go.
-    struct Sum {
-        u32 d; // d == a + sign*b + off
-        u32 a, b;
-        i64 sign, off;
-    };
+    // A goal is decided over as few variables as there can be: each equation that is
+    // known removes one, and what is known is restated in those that are left.
     struct Goal {
-        Vec<Pair<u32, i64>> stand; // v == first + second
-        Vec<Sum> sums;
+        Vec<Pair<u32, Lin>> gone; // in the order to replace them
+        Vec<Lin> least;           // each is <= 0
         UnorderedMap<u64, int> seen;
-        int budget = 3000;
+        int budget = 0;
     };
+    Lin restated(const Goal& g, const Lin& in) const {
+        Lin l = expand(in);
+        for (const auto& [v, is] : g.gone)
+            for (u32 i = 0; i < l.n && l.ok; ++i)
+                if (l.t[i].v == v) {
+                    const i64 k = l.t[i].k;
+                    l = plus(plus(l, lin_var(v), -k), is, k);
+                    break;
+                }
+        return l;
+    }
     void settle(Goal& g) const {
-        g.stand.resize(known.size());
-        for (u32 v = 0; v < known.size(); ++v) g.stand[v] = {v, 0};
+        auto equal = [&](Lin l) {
+            l = restated(g, l);
+            for (u32 i = l.n; l.ok && i-- > 0;)
+                if (const auto [v, k] = l.t[i]; k == 1 || k == -1) return void(g.gone.push_back({v, times(plus(l, lin_var(v), -k), -k)}));
+        };
         for (u32 v = 1; v < known.size(); ++v)
-            if (const i64 l = lo(v); l != -none && l == hi(v)) g.stand[v] = {0, l};
+            if (const i64 l = lo(v); l != -none && l == hi(v)) equal(plus(lin_var(v), -l));
         for (const Fact& x : st.facts)
-            if (known[x.x].kind < Known::Sum && known[x.y].kind < Known::Sum && g.stand[x.x].first && x.y < g.stand[x.x].first
-                && stored(st, x.y, x.x) == -x.c)
-                g.stand[x.x] = {x.y, x.c};
-        for (u32 d = 1; d < known.size(); ++d) {
-            const Known& k = known[d];
-            if (k.kind < Known::Sum || !mentioned(d)) continue;
-            const i64 sign = k.kind == Known::Sum ? 1 : -1;
-            const auto [a, ka] = g.stand[k.a];
-            const auto [b, kb] = g.stand[k.b];
-            g.sums.push_back({d, a, b, sign, ka + sign * kb});
+            if (x.x < x.y && stored(st, x.y, x.x) == -x.c) equal(plus(minus(lin_var(x.x), lin_var(x.y)), -x.c));
+        UnorderedSet<u64> have;
+        auto say = [&](const Lin& l) {
+            const Lin r = restated(g, l);
+            if (r.ok && r.n && at_most(r) > 0 && have.insert(hashed(r)).second) g.least.push_back(r);
+        };
+        for (const Fact& x : st.facts) say(plus(minus(lin_var(x.x), lin_var(x.y)), -x.c));
+        for (u32 v = 1; v < known.size(); ++v) {
+            if (known[v].kind < Known::Sum && !any_of(g.gone, [&](const auto& q) { return q.first == v; })) continue;
+            if (const i64 l = lo(v); l != -none) say(plus(lin(l), lin_var(v), -1));
+            if (const i64 h = hi(v); h != none) say(plus(lin_var(v), -h));
         }
     }
-    Lin settled_form(const Goal& g, const Lin& in) const {
-        const Lin e = expand(in);
-        Lin l = lin(e.c);
-        l.ok = l.ok && e.ok;
-        for (u32 i = 0; i < e.n && l.ok; ++i) {
-            const auto [v, c] = g.stand[e.t[i].v];
-            l = plus(l, v ? plus(lin_var(v), c) : lin(c), e.t[i].k);
-        }
-        return l;
+    static u64 hashed(const Lin& l) {
+        u64 key = u64(l.c) * 0x9e3779b97f4a7c15;
+        for (u32 i = 0; i < l.n; ++i) key = (key ^ l.t[i].v ^ u64(l.t[i].k) << 32) * 0x9e3779b97f4a7c15, key ^= key >> 29;
+        return key;
     }
 
     // Is l <= 0 on every path here?
     bool proves(const Lin& l) {
         if (!st.live) return true;
         if (!l.ok) return false;
-        if (!l.n) return l.c <= 0;
         if (at_most(l) <= 0) return true;
+        if (!l.n) return false;
         Goal g;
         settle(g);
-        return search(g, settled_form(g, l), 7);
+        const Lin r = restated(g, l);
+        // The shortest proof first: longer ones have far more ways to go.
+        for (int depth = 0; depth < 6; ++depth) {
+            g.seen.clear(), g.budget = 1500;
+            if (search(g, r, depth)) return true;
+        }
+        return false;
     }
     bool below(const Lin& a, const Lin& b) { return proves(minus(a, b)); } // a <= b
     // The largest l can be, from the limits of each variable alone.
     i64 at_most(const Lin& l) const {
         Lin most = lin(l.c);
+        most.ok &= l.ok;
         for (u32 i = 0; i < l.n && most.ok; ++i) {
             const auto [v, k] = l.t[i];
             const i64 b = k > 0 ? hi(v) : lo(v);
@@ -717,46 +729,24 @@ struct Parser::StrictBounds {
         }
         return most.ok ? most.c : none;
     }
+    // Takes away what is known, one inequality at a time, until the limits decide.
     bool search(Goal& g, const Lin& l, int depth) {
         if (!l.ok) return false;
-        if (!l.n) return l.c <= 0;
         if (at_most(l) <= 0) return true;
-        if (!depth || --g.budget < 0) return false;
-        u64 key = u64(l.c) * 0x9e3779b97f4a7c15;
-        for (u32 i = 0; i < l.n; ++i) key = (key ^ l.t[i].v ^ u64(l.t[i].k) << 32) * 0x9e3779b97f4a7c15, key ^= key >> 29;
-        if (auto [it, fresh] = g.seen.try_emplace(key, depth); !fresh) {
-            if (it->second >= depth) return false;
-            it->second = depth;
-        }
-        for (u32 i = 0; i < l.n; ++i)
-            for (u32 j = 0; j < l.n; ++j) {
-                if (l.t[i].k < 0 || l.t[j].k > 0) continue;
-                const i64 c = stored(st, l.t[i].v, l.t[j].v), m = min(l.t[i].k, -l.t[j].k);
-                if (c == none) continue;
-                if (search(g, plus(plus(plus(l, lin_var(l.t[i].v), -m), lin_var(l.t[j].v), m), times(lin(c), m)), depth - 1)) return true;
+        if (!depth || !l.n || --g.budget < 0) return false;
+        if (!g.seen.try_emplace(hashed(l), depth).second) return false;
+        for (const Lin& r : g.least)
+            for (u32 i = 0; i < r.n; ++i) {
+                u32 j = 0;
+                while (j < l.n && l.t[j].v != r.t[i].v) ++j;
+                if (j == l.n || l.t[j].k % r.t[i].k || l.t[j].k / r.t[i].k < 0) continue;
+                const Lin left = plus(l, r, -(l.t[j].k / r.t[i].k));
+                if (left.ok && left.n <= l.n && search(g, left, depth - 1)) return true;
             }
-        // Two variables as the sum or difference something is known of.
-        for (const Sum& x : g.sums)
-            for (u32 i = 0; i < l.n; ++i)
-                for (u32 j = 0; j < l.n; ++j) {
-                    if (i == j || l.t[i].v != x.a || l.t[j].v != x.b || l.t[j].k != l.t[i].k * x.sign) continue;
-                    const i64 k = l.t[i].k;
-                    const Lin r = plus(plus(plus(l, lin_var(x.a), -k), lin_var(x.b), -k * x.sign), plus(lin_var(x.d), -x.off), k);
-                    if (search(g, r, depth - 1)) return true;
-                }
-        for (u32 i = 0; i < l.n; ++i) {
+        for (u32 i = 0; l.n > 1 && i < l.n; ++i) {
             const auto [v, k] = l.t[i];
-            const bool made_of = known[v].kind >= Known::Sum;
-            for (const Fact& x : st.facts) {
-                if ((k > 0 ? x.x : x.y) != v) continue;
-                const u32 w = k > 0 ? x.y : x.x;
-                if (made_of ? contains_term(l, w) : known[w].kind < Known::Sum) continue;
-                // k*v is at most k*(w + c) for k > 0, and k*(w - c) for k < 0.
-                const Lin r = plus(plus(plus(l, lin_var(v), -k), lin_var(w), k), times(lin(x.c), k > 0 ? k : -k));
-                if (search(g, made_of ? r : settled_form(g, r), depth - 1)) return true;
-            }
             const i64 b = k > 0 ? hi(v) : lo(v);
-            if (l.n > 1 && b != none && b != -none && search(g, plus(plus(l, lin_var(v), -k), times(lin(b), k)), depth - 1)) return true;
+            if (b != none && b != -none && search(g, plus(plus(l, lin_var(v), -k), times(lin(b), k)), depth - 1)) return true;
         }
         return false;
     }
@@ -944,11 +934,14 @@ struct Parser::StrictBounds {
         u64 field = 0;
         bool pointer = false; // stores a pointer
         u32 except = 0;
+        const Var* only = nullptr; // the local it stores to
+        bool no_text = false; // it points to a struct with a pointer in it, which no array of bytes is ever cast to
     };
     bool may_hit(const Writer& w, u32 q) const {
         const Var* v = var_of(q);
-        if (!v || v->global) return true;
         const Cell& x = places[q];
+        if (w.only && !x.through && v != w.only) return false;
+        if (!v || v->global) return true;
         const bool fresh_memory = w.through && w.through->mem == Mem::Alloc;
         if (!x.through) {
             if (!escapes.contains(v)) return false;
@@ -982,6 +975,7 @@ struct Parser::StrictBounds {
         }
     }
     bool contents_hit(const Writer& w, u32 q) const {
+        if (w.no_text) return false;
         const Var* v = var_of(q);
         const Cell& x = places[q];
         if (x.ty->kind == TypeKind::Array && !x.through && v && !v->global) return escapes.contains(v) && !(w.through && w.through->mem == Mem::Alloc);
@@ -1164,6 +1158,7 @@ struct Parser::StrictBounds {
         i64 k = 0;
         for (u32 i = 0; i < l.n; ++i)
             for (i64 a = l.t[i].k < 0 ? -l.t[i].k : l.t[i].k; a;) swap(k, a), a = a % k;
+        if (contains_term(l, v)) return l;
         kill(v);
         learn_equal(lin_var(v), divided(plus(l, -l.c), k));
         return plus(lin_var(v, k), l.c);
@@ -1360,6 +1355,7 @@ struct Parser::StrictBounds {
             }
             case ExprKind::Deref: {
                 if (e->a->kind == ExprKind::Var && e->a->var->ty->kind == TypeKind::Ref) return lvalue(e->a);
+                if (is_wide(e->ty) && e->a->kind == ExprKind::Cast) return l.at = wide_place(e->a), l.mem = !l.at, l;
                 const Val v = eval_pointer(e->a, e);
                 access(e, v.p);
                 l.at = v.p.known || v.p.kind != Ptr::Wide ? is_const(v.p.off, 0) || moved_to_object(v.p) ? v.p.obj : 0 : v.p.obj;
@@ -1501,8 +1497,16 @@ struct Parser::StrictBounds {
             case ExprKind::FuncRef: return function_value(e, e->fn), v;
             case ExprKind::Float:
             case ExprKind::Str: return v;
-            case ExprKind::Var:
             case ExprKind::Member:
+                // The low half, for a value that fits in it.
+                if (is_wide(e->a->ty) && !e->ival) {
+                    const Lv of = lvalue(e->a);
+                    if (!followed(of.at)) return v.n = any_value(e), v;
+                    const Lin w = lin_var(whole(of.at));
+                    return v.n = proves(times(w, -1)) && proves(plus(w, -(big - 1))) ? w : any_value(e), v;
+                }
+                [[fallthrough]];
+            case ExprKind::Var:
             case ExprKind::Deref: return load(e, lvalue(e));
             case ExprKind::AddrOf: return address(e);
             case ExprKind::Add:
@@ -1794,7 +1798,7 @@ struct Parser::StrictBounds {
                 break;
             case ExprKind::Eq:
             case ExprKind::Ne:
-                if (e->b->kind == ExprKind::Int && !e->b->ival && e->a->ty->is_integer()) {
+                if (e->b->kind == ExprKind::Int && !e->b->ival && e->a->ty->is_integer() && !wide_call(e->a)) {
                     split(e->a, no);
                     if (e->kind == ExprKind::Eq) swap(st, no);
                     return;
@@ -1822,6 +1826,7 @@ struct Parser::StrictBounds {
         else if (l.n == 1 && !l.c && !contains(st.nonzero, l.t[0].v)) st.nonzero.push_back(l.t[0].v), sort(st.nonzero);
     }
     void compare(const Expr* e, BoundsState& no) {
+        if (wide_call(e->a) && interner().name(e->a->fn->name).ends_with("cmp") && e->b->kind == ExprKind::Int && !e->b->ival) return compare_wide(e, no);
         Val a = eval(e->a);
         if (impure(e->b)) hold(a, e);
         const Val b = eval(e->b);
@@ -2054,6 +2059,7 @@ struct Parser::StrictBounds {
 
     void copy_struct(u32 to, u32 from, int depth = 0) {
         const Type* t = places[to].ty;
+        if (is_wide(t) && is_wide(places[from].ty)) return set(whole(to), lin_var(whole(from)));
         if (!t->sd || t->sd->is_union || depth > 4) return;
         for (const Field& fd : t->sd->fields) {
             if (!fd.name || fd.in_union) continue;
@@ -2062,6 +2068,73 @@ struct Parser::StrictBounds {
             if (fd.ty->is_struct()) copy_struct(a, b, depth + 1);
             else if (fd.ty->is_integer() && !wide_int(fd.ty) && followed(a) && followed(b)) set(num(a), lin_var(num(b)));
         }
+    }
+
+    // 128-bit integers are structs here, worked on by calls that take their address.
+    // Each is known by one number, its value read as signed.
+    static bool is_wide(const Type* t) {
+        return t->sd && (interner().name(t->sd->name) == "__ftl_u128" || interner().name(t->sd->name) == "__ftl_i128");
+    }
+    static bool wide_call(const Expr* e) { return e->kind == ExprKind::Call && e->fn && interner().name(e->fn->name).starts_with("__ftl_u128_"); }
+    u32 whole(u32 at) {
+        const u32 c = child(at, Cell::Field, ~u64{0}, places[at].ty->sd, Types::long_type);
+        return id(Known::Num, c);
+    }
+    u32 wide_place(const Expr* ptr) {
+        switch (ptr->kind) {
+            case ExprKind::Cast: return wide_place(ptr->a);
+            case ExprKind::Comma: return eval(ptr->a), wide_place(ptr->b);
+            case ExprKind::Var: if (ptr->var->ty->kind == TypeKind::Ref) return root(ptr->var); break;
+            case ExprKind::AddrOf: return lvalue(ptr->a).at;
+            default: break;
+        }
+        const Val v = eval(ptr);
+        return v.p.known && is_const(v.p.off, 0) ? v.p.obj : 0;
+    }
+    Lin wide_value(const Expr* ptr) {
+        const u32 at = wide_place(ptr);
+        return followed(at) && is_wide(places[at].ty) ? lin_var(whole(at)) : unknown();
+    }
+    Val call_wide(const Expr* e) {
+        const StringView name = interner().name(e->fn->name);
+        const auto& args = e->args();
+        Vec<u32> at;
+        Vec<Lin> n;
+        for (const Expr* a : args)
+            if (a->ty->is_integer()) at.push_back(0), n.push_back(eval(a).n);
+            else at.push_back(wide_place(a)), n.push_back(unknown());
+        for (u32 q : at)
+            if (q && !name.ends_with("cmp") && is_wide(places[q].ty)) kill(whole(q));
+        if (name == "__ftl_u128_from" && n.size() > 1 && followed(at[0]) && n[1].ok && (proves(times(n[1], -1)) || (n.size() > 2 && is_const(n[2], 1))))
+            set(whole(at[0]), n[1]);
+        Val v;
+        if (e->ty->is_integer()) v.n = any_value(e);
+        return v;
+    }
+    // 'x op y' of 128-bit integers.
+    void compare_wide(const Expr* e, BoundsState& no) {
+        const Lin a = wide_value(e->a->args()[0]), b = wide_value(e->a->args()[1]);
+        const bool uns = interner().name(e->a->fn->name).ends_with("ucmp");
+        no = st;
+        if (!a.ok || !b.ok) return;
+        // Below a number that is not negative, an unsigned one is not negative as signed either.
+        auto below_is = [&](const Lin& x, const Lin& y, i64 strict) {
+            if (uns && !proves(times(y, -1))) return;
+            learn(plus(minus(x, y), strict));
+            if (uns) learn(times(x, -1));
+        };
+        auto in_no = [&](auto&& fn) { swap(st, no), fn(), swap(st, no); };
+        switch (e->kind) {
+            case ExprKind::Lt: below_is(a, b, 1), in_no([&] { below_is(b, a, 0); }); return;
+            case ExprKind::Le: below_is(a, b, 0), in_no([&] { below_is(b, a, 1); }); return;
+            case ExprKind::Gt: below_is(b, a, 1), in_no([&] { below_is(a, b, 0); }); return;
+            case ExprKind::Ge: below_is(b, a, 0), in_no([&] { below_is(a, b, 1); }); return;
+            default: break;
+        }
+        if (e->kind == ExprKind::Ne) swap(st, no);
+        equal_or_not(minus(a, b), true);
+        in_no([&] { equal_or_not(minus(a, b), false); });
+        if (e->kind == ExprKind::Ne) swap(st, no);
     }
 
     void store_through(const Lv& l, const Type* t, u32 except) {
@@ -2075,10 +2148,12 @@ struct Parser::StrictBounds {
             }
             return;
         }
+        // Only the calls that work on it have the address of such a temporary.
+        if (v && v->is_temp && is_wide(v->ty)) return;
         Ptr via;
         via.mem = l.from_mem, via.from = l.from;
         Writer w;
-        w.through = &via, w.sd = l.sd, w.field = l.field, w.pointer = t->is_ptr(), w.except = except;
+        w.through = &via, w.sd = l.sd, w.field = l.field, w.pointer = t->is_ptr(), w.except = except, w.only = l.local ? v : nullptr;
         if (t->is_struct()) w.sd = nullptr;
         wrote(w);
     }
@@ -2134,6 +2209,7 @@ struct Parser::StrictBounds {
             return;
         }
         if (!t->is_integer()) return store_through(l, t, 0);
+        if (const u32 up = l.at ? places[l.at].up : 0; up && is_wide(places[up].ty)) kill(whole(up));
         if (proven && l.type && l.level > 0 && is_text_store(l, lv))
             unproven(e->loc, "'{}' is part of a string, and this may overwrite its terminator; write through a pointer with a length", text(lv));
         if (!followed(l.at)) return store_through(l, t, 0);
@@ -2628,6 +2704,7 @@ struct Parser::StrictBounds {
             if (e->ty->is_integer()) out.n = any_value(e);
             return out;
         }
+        if (wide_call(e)) return call_wide(e);
         Callee c{fn};
         c.name = interner().name(fn->name);
         const auto& args = e->args();
@@ -2718,7 +2795,7 @@ struct Parser::StrictBounds {
             for (usize i = 0; i < where.size(); ++i) {
                 const Type* t = args[where[i]]->ty;
                 if (!t->is_ptr() || to_const(t) || opaque_file(t)) continue;
-                written_by_call(vals[where[i]].p);
+                written_by_call(vals[where[i]].p, holds_pointer(t->base));
             }
         } else if (!(fn->attrs & FnAttr::Const)) {
             wrote({});
@@ -2727,9 +2804,14 @@ struct Parser::StrictBounds {
         return result(e, c, vals, where, numbers, in);
     }
     static bool opaque_file(const Type* t) {
-        return t->base->sd && (interner().name(t->base->sd->name) == "FILE" || interner().name(t->base->sd->name) == "_IO_FILE" || interner().name(t->base->sd->name) == "__sFILE");
+        static constexpr StringView names[] = {"FILE", "_IO_FILE", "__sFILE", "__ftl_FILE"};
+        return t->base->sd && among(interner().name(t->base->sd->name), names);
     }
-    void written_by_call(const Ptr& v) {
+    static bool holds_pointer(const Type* t) {
+        while (t->kind == TypeKind::Array) t = t->base;
+        return t->sd && !t->sd->is_union && any_of(t->sd->fields, [](const Field& x) { return x.ty->is_ptr() || holds_pointer(x.ty); });
+    }
+    void written_by_call(const Ptr& v, bool no_text = false) {
         const Var* var = var_of(v.local);
         for (u32 q = 1; q < places.size(); ++q)
             if (v.base == q || (v.local && under(q, v.local))) {
@@ -2740,7 +2822,7 @@ struct Parser::StrictBounds {
             }
         if (v.local && var && !var->global) return;
         Writer w;
-        w.through = &v;
+        w.through = &v, w.no_text = no_text;
         wrote(w);
     }
     Said param_said(const Callee& c, const StrictType* pt, usize i, const Type* t) const {
