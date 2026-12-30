@@ -288,7 +288,11 @@ void OwnFlow::cast(u32 res) {
     const OwnV src = i.in[0];
     const OwnVal* xp = val(src);
     const Type *ft = i.cast_from->base, *tt = i.ty.t->base;
-    const bool same = OwnRules::same(ft, tt) || (ft->is_struct() && tt->is_struct() && p.strict_same_struct(ft, tt));
+    const auto wide_int = [](const Type* t) {
+        const StringView n = t->sd ? interner().name(t->sd->name) : StringView();
+        return n == "__ftl_u128" || n == "__ftl_i128";
+    };
+    const bool same = OwnRules::same(ft, tt) || (wide_int(ft) && wide_int(tt)) || (ft->is_struct() && tt->is_struct() && p.strict_same_struct(ft, tt));
     if (!same && (ft->kind == TypeKind::Func || tt->kind == TypeKind::Func) && !(xp && xp->k == OwnVal::Null))
         return fail("a function pointer is converted, which --strict has no ownership rule for");
     if (!xp) return fail("--strict has no rule for where this pointer comes from");
@@ -874,9 +878,11 @@ void OwnFlow::call(u32 res) {
     };
     if (!ours) {
         OwnLib k = k0;
-        if (k == OwnLib::None && !res_ptr && !callee->ty->variadic && none_of(args, [&](OwnV a) { return is_ptr(a); })) {
+        // The extra arguments arrive as one pointer to all of them; strict_library_call has looked at what 'fcntl' is given.
+        const bool numbers = name == "fcntl" || (!callee->ty->variadic && none_of(args, [&](OwnV a) { return is_ptr(a); }));
+        if (k == OwnLib::None && !res_ptr && numbers) {
             bool plain_params = true;
-            for (usize q = 0; q < np; ++q) plain_params &= !param(q).t->is_ptr();
+            for (usize q = 0; q < min(np, callee->ty->params.size()); ++q) plain_params &= !param(q).t->is_ptr();
             if (plain_params) k = OwnLib::Reads;
         }
         if (k == OwnLib::None)

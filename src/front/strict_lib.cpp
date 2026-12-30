@@ -616,6 +616,8 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
         && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
         return refuse(loc, "'" + name + "' may use memory the whole program shares, and nothing says that any thread may call it: declare it in "
                            "a types file, or call it from a small '__unsafe' function");
+    if (n == "fcntl" && args.size() > 2 && args[2]->ty->is_ptr())
+        return refuse(loc, "nothing says how much memory 'fcntl' accesses with this command: call it from a small '__unsafe' function that checks it");
     // Its header says nothing about a buffer it is given, and no rule here does.
     if (OwnRules::library(n) == OwnLib::None && !OwnRules::compiler_knows(n) && !n.starts_with("__") && lib_header(f)
         && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))

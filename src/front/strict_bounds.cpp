@@ -174,6 +174,7 @@ struct Ptr {
     bool literal = false;  // a string literal
     bool no_length = false;
     bool counted = false;
+    bool ended = false;    // a '__null_terminated' array
     bool unchecked = false;
     Mem mem = Mem::Any;
 };
@@ -1422,6 +1423,8 @@ struct Parser::StrictBounds {
         if (t->kind == TypeKind::Func) v.p.kind = Ptr::None;
         if (t->kind != TypeKind::Array) return v;
         v.p.obj = 0;
+        if (l.type)
+            for (const StrictNote* q : l.type->array.notes) v.p.ended |= q->kind == Ann::NullTerminated;
         // The elements carry the annotations of the array's own type.
         v.p.level = l.level - 1;
         if (t->count >= 0) return v;
@@ -1478,11 +1481,15 @@ struct Parser::StrictBounds {
     void move(Val& v, const Expr* ptr, const Lin& d, i64 u, SrcLoc loc, bool index) {
         if (is_const(d, 0)) return;
         switch (v.p.kind) {
-            case Ptr::Single:
+            case Ptr::Single: {
+                // Moving it is an error in __unsafe too, except for a 'va_list', which 'va_arg' moves.
+                const int was = exchange(quiet, p.strict_.va_moves.contains(ptr) ? quiet : 0);
                 flat(loc, "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
                      index ? "indexed past 0" : "moved");
+                quiet = was;
                 v.p = {};
                 return;
+            }
             case Ptr::Terminated:
                 if (index)
                     flat(loc, "'{}' is a string, whose length is not known, so it can only be read one step at a time; "
@@ -2046,6 +2053,14 @@ struct Parser::StrictBounds {
         String callee; // for a call
     };
     // v goes to a place declared as s.
+    static bool other_end(const Ptr& x) {
+        return x.type && x.level >= 0 && usize(x.level) < x.type->levels.size() && x.type->levels[usize(x.level)].has(Ann::TerminatedBy);
+    }
+    static bool volatile_in(const Expr* e) {
+        if (!e) return false;
+        if (e->kind == ExprKind::Var && (e->var->ty->vol || (e->var->ty->cv & Type::cv_volatile) || (e->var->cv & Var::obj_vol))) return true;
+        return volatile_in(e->a) || volatile_in(e->b) || volatile_in(e->third());
+    }
     void give(Val& v, const Said& s, const Type* t, const Expr* src, SrcLoc loc, Use use, const Site& site) {
         Ptr& x = v.p;
         if (x.kind == Ptr::Null || x.kind == Ptr::None || s.kind == Ptr::None || x.unchecked) return;
@@ -2073,6 +2088,8 @@ struct Parser::StrictBounds {
                 if (x.kind == Ptr::Terminated && use != Cast)
                     return flat(loc, "'{}' is a string, and finding its length means reading to the terminator; "
                                      "say so with '__null_terminated_to_indexable'", text(src));
+                if (s.count && volatile_in(s.count))
+                    return flat(loc, "the count of this pointer is 'volatile', so it can change between the bounds check and the use; remove 'volatile'");
                 if (s.count) holds(x, site.bytes, src, loc, site);
                 return;
             case Ptr::Unsafe:
@@ -2899,6 +2916,9 @@ struct Parser::StrictBounds {
                 flat(loc, "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", callee, text(a));
                 continue;
             }
+            // It stops at the terminator or at its limit, whichever comes first.
+            if (c.system && c.name == "strnlen" && !other_end(vals[where[i]].p)
+                && (vals[where[i]].p.kind == Ptr::Terminated || vals[where[i]].p.ended)) continue;
             if (s.kind == Ptr::Terminated && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) as_string(e, c, where, i, vals[where[i]].p, loc);
             give(vals[where[i]], s, t, a, loc, Argument, site);
         }
@@ -3231,7 +3251,7 @@ struct Parser::StrictBounds {
         const StrictType* rt = c.type ? &c.type->ret : nullptr;
         Said s = said(rt, 0, t);
         // The C library's own headers don't say it, the standard does: these return a string or null.
-        static constexpr StringView strings[] = {"getenv", "strdup", "strndup", "strerror", "strsignal", "setlocale", "ctime", "asctime", "gai_strerror"};
+        static constexpr StringView strings[] = {"getenv", "strdup", "strndup", "strerror", "strsignal", "setlocale", "ctime", "asctime", "gai_strerror", "realpath"};
         if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && among(c.name, strings)) s.kind = Ptr::Terminated;
         // From inside the string they were given to the same terminator.
         static constexpr StringView inside[] = {"strchr", "strrchr", "strstr", "strpbrk"};
@@ -3505,6 +3525,9 @@ struct Parser::StrictBounds {
         const bool says = d && !d->type.levels.empty() && read(d->type.levels[0], v->ty).kind != Ptr::None;
         if (!says && x.p.kind == Ptr::Terminated && v->ty->base->size == 1) var_kinds[v] = Ptr::Terminated;
         if (!says && x.p.kind == Ptr::Unsafe) var_kinds[v] = Ptr::Unsafe;
+        if (!says && x.p.ended)
+            flat(e->b->loc.line ? e->b->loc : e->loc, "'{}' is a string, and finding its length means reading to the terminator; "
+                 "say so with '__null_terminated_to_indexable'", text(e->b));
         if (!says && x.p.kind == Ptr::Single && !assigned.contains(v) && sized(v->ty) && !x.p.counted) one_element.insert(v);
         const Said s = said_place(at);
         Site site;

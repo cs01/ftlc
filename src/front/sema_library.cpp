@@ -2632,6 +2632,8 @@ Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
     auto a = call_args();
     if (strict_rules && (kind == FetchOp || kind == OpFetch) && !a.empty() && a[0]->ty->is_ptr() && Types::unqual(a[0]->ty->base)->kind == TypeKind::Bool)
         strict_refuse(loc, "arithmetic on an atomic bool can leave a value in it that is not 0 or 1: use atomic_exchange or atomic_store");
+    if (strict_rules && !cxx() && kind <= Clear)
+        for (usize i = 0; i < a.size() && i < (kind == CasBool ? 2 : 1); ++i) strict_atomic_pointer(a[i], loc);
     auto asm_op = [&](AsmOp o, i64 width, const Vec<Expr*>& args) { return asm_expr(o, width, args, loc); };
     auto seq_cst = [&](usize at) {
         i64 o = 5;
@@ -3874,6 +3876,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         i64 step = two ? 16 : 8;
         if (!cxx() && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;
         Expr* bumped = compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc);
+        if (strict_rules) strict_.va_moves.insert(ap), strict_.va_moves.insert(bumped);
         Expr* p = binary(ExprKind::Sub, bumped, int_lit(step, long_type), loc);
         if (t->is_float() && t->size == 4) return cast(pun(deref(cast(p, ptr(double_type)), loc)), t);
         if (two) {

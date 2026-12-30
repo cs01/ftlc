@@ -1444,7 +1444,7 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
         u64 set = 0;
         for (Ann a : {Ann::Owned, Ann::OwnedBy, Ann::Static, Ann::Unchecked, Ann::Empties, Ann::InPool, Ann::InPoolOf, Ann::ResetsPool,
                       Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::Indexable, Ann::BidiIndexable,
-                      Ann::UnsafeIndexable})
+                      Ann::UnsafeIndexable, Ann::TerminatedBy})
             if (k < x.levels.size()) set |= x.levels[k].set & u64{1} << u32(a);
         return set;
     };
@@ -1727,6 +1727,10 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
             bool star = false;
             for (; i < f.size() && !(std::isalpha(u8(f[i])) && !std::strchr("hlLqjzt", f[i])); ++i)
                 if (f[i] == '*') star = f[i - 1] == '.', ++next;
+            // Its terminator is a whole wide character, which no annotation here describes.
+            if (i > 0 && i < f.size() && (f[i] == 'S' || (f[i] == 's' && f[i - 1] == 'l')) && next < args.size() && !as_wide_string_var(const_cast<Expr*>(strip(args[next]))))
+                error(args[next]->loc.line ? args[next]->loc : loc, "{}", "'%ls' reads wide characters until a terminator, and nothing shows this has one: "
+                      "convert the text to 'char' first, or write its characters with 'fputwc'");
             const Expr* text = star && i < f.size() && f[i] == 's' && next < args.size() ? args[next] : nullptr;
             ++next;
             if (text && strip(text)->kind != ExprKind::Str) {
@@ -1894,6 +1898,22 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
     if (!by || (by->kind != ExprKind::Var && by->kind != ExprKind::Int) || toks_[k].kind == Tok::Star)
         error(n.loc, "'_Take' of this field would lose its bounds, because its count is not one field beside it or a constant: count it by "
                      "one field, and name the field in '_Take'");
+}
+
+// An atomic operation reads and writes with no check of its own, so it takes the
+// address of a variable or field, or a pointer to one object.
+void Parser::strict_atomic_pointer(const Expr* e, SrcLoc loc) {
+    if (!strict_refuses(loc)) return;
+    while (e->kind == ExprKind::Cast && e->a) e = e->a;
+    if (!e->ty->is_ptr() && e->ty->kind != TypeKind::Array) return;
+    bool wide = e->ty->kind == TypeKind::Array || e->kind == ExprKind::Add || e->kind == ExprKind::Sub;
+    if (e->kind == ExprKind::AddrOf) wide = e->a->kind != ExprKind::Var && e->a->kind != ExprKind::Member;
+    if (const StrictPlace at = e->kind == ExprKind::Var || e->kind == ExprKind::Member ? strict_place(e) : StrictPlace{}; at.t && !at.t->levels.empty())
+        for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::Indexable, Ann::BidiIndexable})
+            wide |= at.t->levels[0].has(a);
+    if (wide)
+        error(e->loc.line ? e->loc : loc, "{}", "this pointer's bounds are not checked by an atomic operation: pass '&variable', '&s->field', or a "
+              "pointer to one object");
 }
 
 // Compiler builtins that take a pointer and carry no bounds, and va_arg. Read off the tokens, since most leave no call behind.
