@@ -575,6 +575,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     friend struct OwnLower;
     friend struct OwnFlow;
     friend struct LibCheck;
+    friend struct CallbackWalk;
     friend struct Loader;
     friend struct ViewMaker;
 
@@ -2173,6 +2174,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_library_definition(const Func* f, SrcLoc loc);
     void strict_out_argument(const Expr* a, StringView name);
     // A types file writes a library struct again, with annotations.
+    void strict_library_global(const Var* v, const Expr* init, SrcLoc loc);
+    void strict_callback_function(Func* f, Stmt* body);
+    void strict_callback_global(const Expr* init);
+    bool strict_callback_cast(const Expr* e, Type* to, SrcLoc loc, const String& text);
+    void strict_callback_end();
     bool strict_restates(const StructDef* sd) const;
     void strict_restated_body(Type* st, u32 name);
     Type* strict_restated_typedef(u32 name, Type* t, SrcLoc loc);

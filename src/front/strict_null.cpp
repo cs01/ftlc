@@ -98,6 +98,7 @@ bool null_volatile(const Expr* e) { return obj_vol(e) || (e->ty && e->ty->vol); 
 bool never_returns(const Func* f) {
     if (f->attrs & FnAttr::NoReturn) return true;
     StringView n = interner().name(f->name);
+    if (f->runtime && (n == "abort" || n == "exit" || n == "_exit" || n == "_Exit" || n == "quick_exit")) return true;
     return n == "__builtin_trap" || n == "__builtin_unreachable";
 }
 
@@ -1228,6 +1229,8 @@ void Parser::strict_null_list(const Expr* written, const Expr* checked) {
 // (v is null). Its initializer is a constant, so there is no flow to follow.
 void Parser::strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc) {
     if (v && strict_safe && !soft_depth && !in_runtime()) strict_own_literal(v, v->is_const, init, loc);
+    if (v && strict_safe) strict_library_global(v, init, loc);
+    if (strict_safe) strict_callback_global(init);
     if (!strict_safe || soft_depth || in_runtime() || strict_.unsafe_depth || (fn_ && strict_unsafe(fn_))
         || diag_line_in_system_header(loc.line))
         return;

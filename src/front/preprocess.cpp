@@ -4828,7 +4828,6 @@ struct Preprocessor {
     void include_named(SrcLoc loc, const String& name, bool angle, bool next) {
         end_trial();
         i32 f = program_files->late(program_files->resolver, cur_file, name, angle, next);
-        if (strict_safe) quoted_name = angle ? String() : name;
         if (f != ProgramFiles::Builtin) return include_file(loc, f);
         Vec<Token>& v = late_builtin.emplace_back();
         ProgramFiles* was = exchange(lex_options.files, nullptr);
@@ -4840,12 +4839,16 @@ struct Preprocessor {
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
         in = TokenSpan(v), i = 0;
     }
-    String quoted_name; // of the last #include, for --strict
     // What a legacy header includes is legacy too, but for the library's headers.
     void strict_included(SrcLoc loc, const String& file) {
         if (!diag_line_in_legacy_file(loc.line)) return;
         const String by(map_file(loc.line));
         const usize slash = by.rfind('/');
+        StringView text;
+        String quoted_name;
+        if (diag_source_line(loc.line, &text))
+            if (const usize q = text.find('"'); q != StringView::npos)
+                if (const usize e = text.find('"', q + 1); e != StringView::npos) quoted_name = String(text.substr(q + 1, e - q - 1));
         if (!diag_line_in_system_header(in[0].line) || (!quoted_name.empty() && (slash == String::npos ? "" : by.substr(0, slash + 1)) + quoted_name == file))
             diag_add_legacy_file(file);
     }

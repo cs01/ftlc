@@ -484,9 +484,20 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
                     i32 found = -1;
                     for (usize i = f->hidden; i < f->params.size(); ++i)
                         if (f->params[i]->name == w.sym) found = i32(i - f->hidden);
+                    // A prototype keeps no names: which parameter's tokens is it among?
+                    usize k = from;
+                    while (k < it->at && !(t[k].kind == Tok::Ident && t[k].sym == f->name)) ++k;
+                    i32 nth = 0;
+                    for (int depth = 0; found < 0 && ++k < it->at;) {
+                        if (t[k].kind == Tok::LParen) ++depth;
+                        else if (t[k].kind == Tok::RParen && !--depth) break;
+                        else if (t[k].kind == Tok::Comma && depth == 1) ++nth;
+                        else if (t[k].kind == Tok::Ident && t[k].sym == w.sym) found = nth;
+                    }
                     at.push_back(found);
                 }
             }
+            x.cb_loc = a.loc();
             x.cb = at.empty() ? -2 : at[0];
             for (usize k = 1; k < at.size(); ++k)
                 if (at[k] >= 0) x.cb_user = x.cb_user == -1 ? at[k] : -2, x.cb_pos = i32(k - 1);
@@ -748,6 +759,13 @@ void OwnRules::check_globals() {
         String n(name(v));
         if (usize dot = n.rfind('.'); g.is_static_local && dot != String::npos) n.resize(dot);
         const bool is_const = v->is_const || (v->cv & Var::obj_const) || own_const(a.t);
+        if (const StrictNote* by = d ? d->own.get(Ann::GuardedBy) : nullptr)
+            for (const Expr* l : by->exprs) {
+                while (l->kind == ExprKind::AddrOf || l->kind == ExprKind::Cast) l = l->a;
+                if (l->kind == ExprKind::Var && (l->var->tls || !l->var->global))
+                    error(g.loc, "'{}' is guarded by a lock each thread has its own copy of, so two threads can both hold it: make the lock one global "
+                                 "that every thread shares", n);
+            }
         const bool guarded = d && (d->own.has(Ann::GuardedBy) || d->own.has(Ann::PtGuardedBy));
         if (!v->tls && !guarded && !unsafe && !is_const && !all_atomic(v->ty) && !capability(e.t))
             error(g.loc, "two threads could change '{}' at the same time: declare it '_Thread_local', '_Atomic', '_Guarded_by(lock)', or "

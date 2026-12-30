@@ -140,7 +140,7 @@ static bool unsafe_ahead(const Vec<Token>& t, usize k) {
 
 void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usize next) {
     const Vec<Token>& t = lx.tokens;
-    if (diag_line_in_system_header(t[a].line)) return;
+    const bool system = diag_line_in_system_header(t[a].line);
     for (usize k = a; k < b;) {
         usize e = k;
         for (int d = 0; e < b && !(d == 0 && t[e].kind == Tok::Comma); ++e) d += nesting(t[e].kind);
@@ -153,11 +153,14 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
         SrcLoc loc = t[at].loc();
         auto unsafe = [&] { return unsafe_ahead(t, next) || covered_by_unsafe(t, lx.strict_recs, from, w, false) || unsafe_at(lx.strict_recs, w); };
 
+        // Of the library's, only what says who frees what a function makes or takes.
+        if (system && n != "malloc" && !n.starts_with("ownership_") && n != "callback") continue;
         // Kept for the rules on whole declarations, next to the annotations.
         LexResult::StrictRec rec;
         rec.at = u32(w), rec.kind = u8(Ann::Count), rec.used = true, rec.loc = loc;
         rec.args.insert(rec.args.end(), t.begin() + isize(at), t.begin() + isize(e));
         lx.strict_recs.push_back(std::move(rec));
+        if (system) continue;
 
         // Another way to write __unsafe.
         if (n == "suppress" && at + 2 < e && t[at + 2].kind == Tok::StrLit && lx.strings[usize(t[at + 2].ival)].starts_with("safe-c")) {
@@ -861,6 +864,12 @@ void Parser::strict_member(StructDef* sd, u32 name, Type* t, const StrictDecl* d
     strict_.frames.back().names.back().second->loc = loc;
     if (diag_line_in_system_header(loc.line)) return;
     strict_own().members_.push_back({sd, name, loc});
+    const Type* in = t;
+    while (in->kind == TypeKind::Array) in = in->base;
+    if (in->is_struct())
+        if (auto it = strict_ban().flexible.find(in->sd); it != strict_ban().flexible.end() && it->second.count)
+            error(loc, "'{}' ends in an array whose length is a field, and inside another struct that length is not checked: keep a pointer to it",
+                  Types::display(in));
     if (d) strict_places(*d, 'm');
     if (sd->is_union) {
         // Freed through one member, it is still an owner through the other.
@@ -1280,6 +1289,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
             return pr && (pr->bits & PromAllocSize);
         };
         if (fresh(fresh, src)) return true;
+        if (why.empty() && strict_callback_cast(bare, to, loc, wrong)) return true;
         return refuse(why.empty() ? wrong : why);
     }
 
@@ -1338,6 +1348,18 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     if (e->kind == ExprKind::Comma) return strict_fn_convert(to, e->b);
     const Type* t = e->kind == ExprKind::FuncRef ? e->fn->ty : e->ty->kind == TypeKind::Ptr ? e->ty->base : e->ty;
     if (t->kind != TypeKind::Func || null_ptr_const(e)) return;
+    if (e->kind == ExprKind::FuncRef && !cxx()) {
+        const Func* f = e->fn;
+        const StrictDecl* d = strict_ann(f);
+        const StringView n = name_of(f);
+        bool named = d && (d->own.has(Ann::Requires) || d->own.has(Ann::Acquires) || d->own.has(Ann::Releases));
+        if ((f->runtime || diag_line_in_system_header(f->loc.line)) && !one_of(n, {"malloc", "calloc", "free", "realloc"}))
+            named |= t->variadic || one_of(n, {"longjmp", "_longjmp", "siglongjmp", "setjmp", "_setjmp"})
+                || std::ranges::any_of(t->params, [](const Type* p) { return p->is_ptr(); });
+        if (named)
+            return error(e->loc, "'{}' is checked only when it is called by name: call it inside a function of your own and use that one's "
+                                 "address", String(n));
+    }
     const StrictPlace p = strict_place(e);
     static const StrictFn none;
     const StrictFn &src = p.t && p.t->fn ? *p.t->fn : none, &dst = to && to->fn ? *to->fn : none;
@@ -1345,7 +1367,9 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     auto nullable = [](const StrictType& x) { return !x.levels.empty() && x.levels[0].has(Ann::Nullable); };
     auto kinds = [](const StrictType& x, usize k) {
         u64 set = 0;
-        for (Ann a : {Ann::Owned, Ann::OwnedBy, Ann::Static, Ann::Unchecked, Ann::Empties, Ann::InPool, Ann::InPoolOf, Ann::ResetsPool})
+        for (Ann a : {Ann::Owned, Ann::OwnedBy, Ann::Static, Ann::Unchecked, Ann::Empties, Ann::InPool, Ann::InPoolOf, Ann::ResetsPool,
+                      Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull, Ann::EndedBy, Ann::Indexable, Ann::BidiIndexable,
+                      Ann::UnsafeIndexable})
             if (k < x.levels.size()) set |= x.levels[k].set & u64{1} << u32(a);
         return set;
     };

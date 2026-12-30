@@ -388,8 +388,12 @@ struct LibCheck {
                                        "would not be checked: use another variable and assign this one from it");
                 return changed(e->a, true);
             case ExprKind::PreInc:
-            case ExprKind::PostInc: return changed(e->a, false), step(e);
-            case ExprKind::Assign: return nested_count(e->a);
+            case ExprKind::PostInc: return changed(e->a, false);
+            case ExprKind::Assign:
+                nested_count(e->a);
+                if (e->a->ty->is_struct() && r.holds_sync(e->a->ty) && copies(e->b)) sync(e->loc, e->a->ty);
+                read_only(e->b, e->a->ty);
+                return;
             case ExprKind::Add:
             case ExprKind::Sub:
                 if (!e->ty->is_ptr()) return;
@@ -403,9 +407,78 @@ struct LibCheck {
             default: return;
         }
     }
-    void step(const Expr* e) {
-        (void)e;
+    void sync(SrcLoc loc, const Type* t) {
+        refuse(loc, "'" + Types::display(t) + "' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without "
+                    "the atomic operations or the lock: use its fields one by one");
     }
+    static bool copies(const Expr* e) {
+        while (e->kind == ExprKind::Cast || e->kind == ExprKind::Comma) e = e->kind == ExprKind::Cast ? e->a : e->b;
+        if (e->kind == ExprKind::Var) return !e->var->is_temp;
+        return e->kind == ExprKind::Member || e->kind == ExprKind::Deref;
+    }
+    // main's argument strings: any thread may be handed one.
+    bool argument_string(const Expr* e) const {
+        if (!is_main) return false;
+        while (e->kind == ExprKind::Cast && e->a->ty->is_ptr()) e = e->a;
+        if (!lib_text(e->ty) || e->kind != ExprKind::Deref) return false;
+        const Expr* q = lib_from(e->a);
+        return q->kind == ExprKind::Var && std::ranges::find(f->params, q->var) != f->params.end();
+    }
+    void read_only(const Expr* e, const Type* to) {
+        if (to->is_ptr() && !OwnRules::to_const({to, nullptr, 0}) && argument_string(e))
+            refuse(e->loc.line ? e->loc : f->loc, "main's argument strings are read only, since any thread may be handed one: make this pointer's type "
+                                                 "'const char *', or change a copy");
+    }
+    bool frees(const Func* g) const {
+        return g && (r.library(OwnRules::name(g)) == OwnLib::Frees || r.any_decl(g, [](const OwnFnDecl& d) { return !d.takes.empty(); }));
+    }
+    void parameters() {
+        for (usize i = f->hidden; i < f->params.size(); ++i) {
+            const Var* v = f->params[i];
+            const Type* t = v->ty;
+            const SrcLoc loc = v->loc.line ? v->loc : f->loc;
+            if (v->restrict_ptr) refuse(loc, "'restrict' promises that no other pointer reaches this memory, and nothing checks it: leave it out");
+            while (t->is_ptr()) t = t->base;
+            for (; t->kind == TypeKind::Array; t = t->base)
+                if (t->vla()) {
+                    refuse(loc, "a parameter whose row length is another parameter is not checked: pass one row at a time, or a flat array with "
+                                "'__counted_by(rows * cols)'");
+                    break;
+                }
+        }
+        if (!is_main) return;
+        for (usize i = f->hidden; i < f->params.size(); ++i) {
+            const Var* v = f->params[i];
+            const StrictDecl* d = p.strict_ann(v);
+            if (!d || d->type.levels.empty()) continue;
+            const SrcLoc loc = v->loc.line ? v->loc : f->loc;
+            if (counted(d->type.levels[0])) {
+                const StrictNote* n = nullptr;
+                for (const StrictNote* x : d->type.levels[0].notes)
+                    if (!x->exprs.empty()) n = x;
+                const Expr* c = n && n->kind == Ann::CountedBy ? n->exprs[0] : nullptr;
+                while (c && c->kind == ExprKind::Cast) c = c->a;
+                if (i != 1 || !c || c->kind != ExprKind::Var || c->var->name != f->params[0]->name)
+                    refuse(loc, "the only count 'main' is given is 'argc'");
+            }
+            const bool said = counted(d->type.levels[0]) || (d->type.levels.size() > 1 && d->type.levels[1].set);
+            if (i && said && v->ty->is_ptr() && lib_text(v->ty->base) && !OwnRules::to_const({v->ty->base, nullptr, 0}))
+                refuse(loc, "the strings in '" + String(OwnRules::name(v)) + "' are read only, since any thread may be handed one: write "
+                                "'const char' in its type");
+        }
+    }
+    // An array whose length is known only when it runs is not zeroed.
+    void lengths() {
+        for (const auto& [v, t] : p.vla_types_) {
+            if (v->loc.line < f->loc.line || diag_line_in_system_header(v->loc.line) || !r.vlas.insert(v).second) continue;
+            const Type* e = t;
+            while (e->kind == TypeKind::Array) e = e->base;
+            if (!p.strict_plain(const_cast<Type*>(e), true))
+                refuse(v->loc, "a variable-length array is not zeroed, and '" + Types::display(e) + "' holds pointers, so reading one before it is "
+                               "set reads whatever was there: use a constant length, or 'calloc'");
+        }
+    }
+    bool is_main = false;
     // Only the parser knows a lane index that is constant: the tree has it as an offset.
     void lane(const Expr* e) {
         const Expr* at = e->a;
@@ -437,6 +510,14 @@ struct LibCheck {
         const Func* g = e->fn;
         if (!g) return;
         const auto& args = e->args();
+        const bool gone = frees(g);
+        for (usize i = g->hidden; i < args.size() && i < g->ty->params.size(); ++i) {
+            const Type *to = g->ty->params[i], *was = to->is_ptr() ? original_pointee(args[i]) : nullptr;
+            read_only(args[i], to);
+            if (!was || gone) continue;
+            const StructDef *x = was->is_struct() ? was->sd : nullptr, *y = to->base->is_struct() ? to->base->sd : nullptr;
+            if (x != y && x && r.holds_sync(was)) sync(args[i]->loc, was);
+        }
         for (usize i = g->hidden; i < args.size() && !g->dispatcher; ++i) {
             const StrictType* a = p.strict_param(g, i - g->hidden);
             if (!a || a->levels.empty() || !(counted(a->levels[0]) || a->levels[0].has(Ann::Indexable) || a->levels[0].has(Ann::BidiIndexable)))
@@ -565,11 +646,35 @@ void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
 void Parser::strict_library_function(Func* f, Stmt* body) {
     if (!strict_rules || cxx() || strict_unsafe(f) || f->body_errors || !f->loc.line || diag_line_in_system_header(f->loc.line)) return;
     LibCheck c{*this, strict_own(), f};
+    c.is_main = OwnRules::name(f) == "main";
+    c.parameters();
+    c.lengths();
     c.allocates = strict_ban().promises[f].bits & PromAllocSize;
     c.find_counts();
     c.stmt(body);
 }
 
+// A pthread mutex that starts as anything but its initializer may lock nothing.
+void Parser::strict_library_global(const Var* v, const Expr* init, SrcLoc loc) {
+    OwnRules& r = strict_own();
+    if (!strict_rules || cxx() || soft_depth || v->tls || !r.mine(loc)) return;
+    const Type* t = v->ty;
+    while (t->kind == TypeKind::Array) t = t->base;
+    if (!r.capability(t)) return;
+    const Entry* m = lookup(interner().intern("pthread_mutex_t"));
+    const Type* mutex = m && m->kind == EntryKind::Type ? static_cast<const Type*>(m->p) : nullptr;
+    auto holds = [&](auto& self, const Type* x) -> bool {
+        while (x->kind == TypeKind::Array) x = x->base;
+        return x->is_struct()
+            && (x->sd == mutex->sd || any_of(x->sd->fields, [&](const Field& f) { return self(self, f.ty); }));
+    };
+    if (!mutex || !mutex->is_struct() || !holds(holds, t)) return;
+    bool ok = false;
+    for (u32 k = loc.line; init && k <= toks_[pos_].line; ++k)
+        ok |= diag_source_line_has(k, "MUTEX_INIT") || diag_source_line_has(k, "PTHREAD_MUTEX_INITIALIZER");
+    if (!ok)
+        error(loc, "'{}' is a lock, and a lock that is not initialized may lock nothing: write '= MUTEX_INIT'", String(interner().name(v->name)));
+}
 
 // ---- Types files
 

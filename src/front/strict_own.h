@@ -43,6 +43,7 @@ struct OwnFnDecl {
     Vec<Pair<String, u32>> deallocs; // 'malloc(f, i)': f frees its parameter i
     u32 takes_arg = 0;
     int cb = -1, cb_user = -1, cb_pos = -1; // 'callback(cb, user)'
+    SrcLoc cb_loc{};
     Vec<SrcLoc> param_locs;
 };
 struct OwnCallback {
@@ -124,6 +125,30 @@ struct OwnRules {
     UnorderedMap<const Func*, bool> calls_other; // does its body call more than 'write' and '_exit'?
     UnorderedSet<const StructDef*> described;    // a library's structs whose fields a types file annotates
     UnorderedSet<const StructDef*> restated;     // how a types file wrote them
+    UnorderedSet<const Var*> vlas;               // already looked at
+    // How this file uses its functions as callbacks, for strict_callback.cpp.
+    struct Use {
+        const Expr *call, *user;
+        u32 pos, skip; // ~0u: the function is called itself
+        SrcLoc loc;
+    };
+    struct Handed {
+        const Expr *call, *user;
+        const Func* cb;
+        u32 pos;
+    };
+    struct Turn {
+        const Func* f;
+        const Var* v;
+        Type* to;
+        SrcLoc loc;
+        String text;
+    };
+    UnorderedMap<const Func*, Vec<Use>> uses;
+    UnorderedSet<const Func*> escapes;
+    UnorderedMap<const Var*, u32> reads, turned; // of a 'void *' variable: every use, and the uses that give it a type
+    Vec<Handed> handed;
+    Vec<Turn> turns; // a parameter's conversions from 'void *', and what is wrong with them
     bool collected = false;
     UnorderedMap<String, u32> dealloc_arg; // the parameter each deallocator frees
 
