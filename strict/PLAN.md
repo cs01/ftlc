@@ -17,6 +17,22 @@ ownership, lifetime and "no way around the checks" rules).
 `strict/ann-test.sh` checks what is recorded for each annotation, by comparing `--strict-dump` with
 `strict/tests/ann/NAME.c.expect` (`--update` rewrites those).
 
+## The whole suite
+
+`bun strict/suite.ts` (4 s) scores every Safe C and Safe C++ test that states verdicts with `-verify`: Sema,
+Frontend (ownership, lifetimes, libraries) and CIR for C, SemaCXX for C++. `--suite`, `--filter`, `--show` narrow it.
+
+| Date | Suite | Units | Exact | Refused lines caught | Wrongly refused |
+|---|---|---|---|---|---|
+| 2026-12-30, null rules in | sema | 113 | 29 | 149 of 503 | 14 |
+| | frontend | 211 | 30 | 36 of 632 | 63 |
+| | cir | 23 | 7 | 7 of 97 | 10 |
+| | cxx | 122 | 2 | 63 of 849 | 190 |
+| | all | 469 | 68 | 255 of 2,081 | 277 |
+
+Not scored: CodeGen tests (they check generated code, and here nothing is generated for the checks) and Apple's
+973 `BoundsSafety` tests (run-time wide pointers).
+
 ## Where the code goes
 
 - `src/front/strict.cpp`: `Parser::strict_check_function`, called once per function body from
