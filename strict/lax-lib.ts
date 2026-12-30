@@ -13,7 +13,7 @@ const work = `${top}/build/lax-c/${id}`;
 const home = process.env.HOME;
 // 0.5.32 has proven bounds as a mode of the whole file; the older build is what strict/lax-c.sh uses.
 export const safecc =
-  process.env.SAFECC ?? `/private/tmp/claude-501/s/382439318764/scratchpad/sc/pkg/safe-c-macos-arm64/bin/safecc`;
+  process.env.SAFECC ?? "safecc";
 export const FTLC = process.env.FTLC ?? "ftlc"; // which binary of build/
 
 export type Verdict = { errors: string[] }; // the first is what refused it

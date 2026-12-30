@@ -1801,7 +1801,7 @@ struct Parser::StrictBounds {
     };
     Spot* spot = nullptr;
     template <class F>
-    auto on_the_spot(bool pure, F&& fn) {
+    decltype(std::declval<F>()()) on_the_spot(bool pure, F&& fn) {
         Spot here{pure};
         const bool kept = exchange(keeping, false);
         Spot* around = exchange(spot, &here);

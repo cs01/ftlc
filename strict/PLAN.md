@@ -118,3 +118,28 @@ built with -O1), in milliseconds:
   130 ms over the flag being off). Start with the C bounds prover.
 - With the flag off the cost should be zero, and it measures 0 to 5 ms on most files. Find out on a quiet machine whether that
   is real: look for work done without testing `strict_safe`.
+
+## Structure: rules, not cases
+
+A hole is fixed by naming the property the rule enforces and computing it in one place. A fact about a library function,
+attribute or builtin is a row in a table, and what isn't in the table is refused. No rule tests for one spelling.
+
+Measured 2026-12-30, about 25,000 lines in all. In order:
+
+1. `strict_bounds.cpp` (4,117 lines) has its own walk of the tree. Move it to the shared flow graph, as null and
+   ownership were, and split the prover (what follows from what) from the facts (what each statement shows).
+2. `CxxFlow::call` (315 lines) and `CxxFlow::walk` (220 lines) do many jobs each. The C++ flow also has its own loops and
+   joins, which the flow graph has once.
+3. Names of library functions inside C++ rule code (`strict_cxx_rules.cpp`, `strict_cxx_flow.cpp`,
+   `strict_cxx_builtin.h`) become columns of the table in `strict_cxx_lib.cpp`.
+4. Operators are found by comparing text (`c.member == "operator[]"`) on 58 lines of the C++ rules. `callee()` works out once
+   which operator a call is, as an enum, and what it does (reads an element, reaches through a pointer, replaces the
+   object) comes from the library table. Rules ask for what it does, not what it is called.
+
+Each step has to leave every verdict the same (`strict/diff-base.sh`) and remove more lines than it adds.
+
+## Messages: show where the borrow breaks
+
+FTLC's own `-Witerator-invalidation` points at the borrow, the change and the use. The C++ `--strict` error for the same
+mistake points only at the borrow, and for a range-for at the function. Give it the same three places, and print one of
+the two when both fire.
