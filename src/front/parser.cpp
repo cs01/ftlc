@@ -988,6 +988,17 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             packed_mark.sym = 0;
             continue;
         }
+        // What Safe C's own '__unsafe' expands to.
+        if (strict_safe && t[i].kind == Tok::LBrack && i + 9 < t.size() && t[i + 1].kind == Tok::LBrack && t[i + 2].kind == Tok::Ident
+            && t[i + 3].kind == Tok::ColonColon && t[i + 4].kind == Tok::Ident && t[i + 5].kind == Tok::LParen && t[i + 6].kind == Tok::StrLit
+            && interner().name(t[i + 2].sym) == "clang" && interner().name(t[i + 4].sym) == "suppress" && lx.strings[t[i + 6].str] == "safe-c"
+            && t[i + 8].kind == Tok::RBrack && t[i + 9].kind == Tok::RBrack) {
+            LexResult::StrictRec rec;
+            rec.at = u32(w), rec.kind = u8(Ann::Unsafe), rec.loc = t[i].loc();
+            lx.strict_recs.push_back(std::move(rec));
+            i += 10;
+            continue;
+        }
         if (strict_safe && t[i].kind == Tok::Ident && (t[i].sym == sym_attr || t[i].sym == sym_attr2) && i + 5 < t.size()
             && t[i + 1].kind == Tok::LParen && t[i + 2].kind == Tok::LParen && t[i + 3].kind == Tok::Ident)
             if (Ann a = ann_attribute(t[i + 3].sym); a != Ann::Count) {

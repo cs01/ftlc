@@ -172,6 +172,7 @@ struct Ptr {
     u64 field = 0;
     const StrictType* type = nullptr;
     int level = 0;
+    const Func* fn = nullptr; // a function by name
 };
 
 struct Val {
@@ -1473,6 +1474,9 @@ struct Parser::StrictBounds {
                 if (const Expr* x = bare(ptr); x->kind == ExprKind::Var && one_element.contains(x->var))
                     flat(loc, "'{}' was given a pointer to one element, so it can't be moved or indexed past 0; "
                               "declare the length where that pointer comes from", text(ptr));
+                if (index && constant(d) && st.live && ptr->kind == ExprKind::AddrOf && ptr->a->ty->kind == TypeKind::Array && ptr->a->ty->count > 0
+                    && (d.c < 0 || d.c / u >= ptr->a->ty->count))
+                    flat(loc, "'{}' has {} elements, so there is none at {}", text(ptr), ptr->a->ty->count, floor_div(d.c, u));
                 v.p.off = plus(v.p.off, d), v.p.known = v.p.known && v.p.off.ok;
                 return;
             default: return;
@@ -1487,14 +1491,14 @@ struct Parser::StrictBounds {
         switch (e->kind) {
             case ExprKind::Int:
                 if (e->ty->is_ptr()) {
-                    if (e->ty->base->kind == TypeKind::Func) function_value(e, p.func_of_id(e->ival));
+                    if (e->ty->base->kind == TypeKind::Func) function_value(e, p.func_of_id(e->ival), v);
                     else if (!e->ival) v.p.kind = Ptr::Null, v.p.known = true, v.p.off = lin(0), v.p.cnt = lin(0);
                     return v;
                 }
                 if (e->ival < 0 && e->ty->is_unsigned()) return v.n = any_value(e), v;
                 v.n = lin(e->ival), v.n.written = true;
                 return v;
-            case ExprKind::FuncRef: return function_value(e, e->fn), v;
+            case ExprKind::FuncRef: return function_value(e, e->fn, v), v;
             case ExprKind::Float:
             case ExprKind::Str: return v;
             case ExprKind::Member:
@@ -1576,7 +1580,9 @@ struct Parser::StrictBounds {
     }
 
     // A call through a pointer would not prove what the function asks.
-    void function_value(const Expr* e, const Func* fn) {
+    void function_value(const Expr* e, const Func* fn, Val& v) {
+        v.p.fn = fn;
+        if (const StrictDecl* d = fn ? p.strict_ann(fn) : nullptr) v.p.type = &d->type;
         if (fn && p.strict_flag(fn, Ann::Pre))
             flat(e->loc, "'{}' has a '_Pre', which a call through a pointer would not prove; call it by name", of_name(fn->name));
     }
@@ -1982,6 +1988,25 @@ struct Parser::StrictBounds {
         if (v.obj && !own_obj && !followed(v.obj)) i.obj = 0;
     }
 
+    // A call through a pointer goes by the pointer's type, so a function put there must
+    // take pointers of the same kinds.
+    void callback(const Ptr& v, const StrictType* to, const Type* t, SrcLoc loc) {
+        if (!v.fn || t->base->kind != TypeKind::Func) return;
+        const StrictFn *want = to ? to->fn : nullptr, *have = v.type ? v.type->fn : nullptr;
+        const auto &as = t->base->params, &bs = v.fn->ty->params;
+        for (usize i = 0; i < as.size() && i < bs.size(); ++i) {
+            const Type *a = as[i], *b = bs[i];
+            for (int k = 0; a->is_ptr() && b->is_ptr() && a->base->kind != TypeKind::Func; ++k, a = a->base, b = b->base) {
+                const Said x = said(want && i < want->params.size() ? &want->params[i] : nullptr, k, a);
+                const Said y = said(have && i < have->params.size() ? &have->params[i] : nullptr, k, b);
+                if (x.kind == y.kind) continue;
+                flat(loc, "parameter {} of this function has other bounds than the pointer's type says, and a caller goes by the type; "
+                          "annotate both the same way", i + 1);
+                return;
+            }
+        }
+    }
+
     // Where a pointer goes, which decides what may be converted on the way.
     enum Use : u8 { Store, Argument, Result, Cast, Initial };
 
@@ -2189,6 +2214,7 @@ struct Parser::StrictBounds {
             Site site;
             if (s.count) site.bytes = times(length(s.count, Scope{l.at ? places[l.at].up : 0}), s.unit);
             const SrcLoc loc = e->loc;
+            callback(v.p, l.type, t, loc);
             if (!(var && var->is_temp)) {
                 if (s.count && grouped(e)) postpone(e, l, s, v);
                 else give(v, s, t, e->b ? e->b : lv, loc, Store, site);
@@ -2248,6 +2274,8 @@ struct Parser::StrictBounds {
             return post ? out : load(e->a, l);
         }
         if (!t->is_integer()) return store_through(l, t, 0), end(e), out;
+        if (e->a->kind == ExprKind::Deref && is_text_store(l, e->a))
+            flat(e->loc, "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
         const Lin next = plus(v.n, e->ival);
         const bool exact = fits(next, t);
         if (post && !exact) out.n = held(v.n, e, 5);
@@ -2288,6 +2316,8 @@ struct Parser::StrictBounds {
                 flat(e->loc, "'_Take' of '{}' would lose its bounds: its length is not one field or a constant; "
                              "read the length into a local first", text(lv));
         }
+        if (const StrictNote* n = p.strict_forge(e); n && n->by_address && s.count)
+            flat(e->loc, "'_Take' of '{}' would lose its bounds: its length is read through the field's name; take the field itself", text(lv));
         hold(v, e);
         store_through(l, lv->ty, l.at);
         if (l.at) {
@@ -2347,12 +2377,30 @@ struct Parser::StrictBounds {
             hold(vals[i], x);
         }
         const Scope in{0, nullptr, sd, &vals};
+        if (!sd->fields.empty())
+            if (const Field& fd = sd->fields.back(); fd.name && fd.ty->kind == TypeKind::Array && fd.ty->count < 0) {
+                const usize i = sd->fields.size() - 1;
+                const Expr* x = i < xs.size() && !left_out(xs[i]) ? xs[i] : nullptr;
+                const i64 have = !x ? 0 : x->kind == ExprKind::InitList ? i64(x->args().size()) : max<i64>(x->ty->count, 0);
+                const StrictDecl* d = p.strict_ann(sd, fd);
+                const StrictNote* n = nullptr;
+                if (d)
+                    for (const StrictNote* q : d->type.array.notes)
+                        if (q->kind == Ann::CountedBy || q->kind == Ann::SizedBy) n = q;
+                const SrcLoc loc = x && x->loc.line ? x->loc : list->loc;
+                if (!n && have)
+                    flat(loc, "'{}' is given elements but has no length, so none could be read; declare one with '__counted_by(n)'", of_name(fd.name));
+                if (n && !n->exprs.empty())
+                    if (const Lin c = length(n->exprs[0], in); constant(c) && c.c != have * (n->kind == Ann::SizedBy ? fd.ty->base->size : 1))
+                        flat(loc, "'{}' is given {} elements here, and its count says {}", of_name(fd.name), have, c.c);
+            }
         for (usize i = 0; i < sd->fields.size(); ++i) {
             const Field& fd = sd->fields[i];
             const Expr* x = i < xs.size() && !left_out(xs[i]) ? xs[i] : nullptr;
             if (!fd.ty->is_ptr() || !x) continue;
             const StrictDecl* d = p.strict_ann(sd, fd);
             const Said s = said(d ? &d->type : nullptr, 0, fd.ty);
+            callback(vals[i].p, d ? &d->type : nullptr, fd.ty, x->loc.line ? x->loc : list->loc);
             Site site;
             if (s.count) site.bytes = times(length(s.count, in), s.unit);
             give(vals[i], s, fd.ty, x, x->loc.line ? x->loc : list->loc, Initial, site);
@@ -2749,8 +2797,12 @@ struct Parser::StrictBounds {
             const Expr* a = args[where[i]];
             const Type* t = where[i] < fn->ty->params.size() ? fn->ty->params[where[i]] : nullptr;
             const SrcLoc loc = a->loc.line ? a->loc : e->loc;
-            if (!t || !t->is_ptr() || t->base->kind == TypeKind::Func) continue;
+            if (!t || !t->is_ptr()) continue;
             const StrictType* pt = c.type && i < c.type->params.size() ? &c.type->params[i] : nullptr;
+            if (t->base->kind == TypeKind::Func) {
+                callback(vals[where[i]].p, pt, t, loc);
+                continue;
+            }
             Said s = param_said(c, pt, i, t);
             Site site;
             site.callee = callee;
@@ -2774,6 +2826,7 @@ struct Parser::StrictBounds {
                 quiet = was;
                 continue;
             }
+            if (s.kind == Ptr::Terminated && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) as_string(e, c, where, i, vals[where[i]].p, loc);
             give(vals[where[i]], s, t, a, loc, Argument, site);
         }
         if (takes_character(c.name) && !numbers.empty() && proven
@@ -2835,6 +2888,219 @@ struct Parser::StrictBounds {
                 s.kind = Ptr::Wide, s.count = it->second, s.unit = unit_of(t);
         return s;
     }
+    // ---- A buffer passed as a string: its terminator is looked for before the call,
+    // so nothing may keep the pointer, or change the buffer, after that.
+
+    static bool keeps_string(StringView n) {
+        static constexpr StringView names[] = {"strtok", "strtok_r", "strsep", "setenv", "putenv", "setbuf", "setvbuf"};
+        return among(n, names);
+    }
+    static bool reads_string(StringView n) {
+        static constexpr StringView names[] = {"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "strcoll", "strchr",
+            "strrchr", "strstr", "strspn", "strcspn", "strpbrk", "strdup", "strndup", "strcpy", "strcat", "strlcpy", "strlcat", "puts",
+            "fputs", "printf", "fprintf", "snprintf", "sprintf", "dprintf", "vprintf", "vfprintf", "vsnprintf", "sscanf", "atoi", "atol",
+            "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull", "strtod", "strtof", "strtold", "getenv", "fopen", "freopen",
+            "remove", "rename", "access", "open", "stat", "lstat", "mkdir", "rmdir", "unlink", "chdir", "system", "perror"};
+        return among(n, names);
+    }
+    // i counts from the first parameter in the source.
+    bool only_for_call(const Func* fn, u32 i, Vec<Pair<const Func*, u32>>& seen) const {
+        if (const StrictType* t = p.strict_param(fn, i); t && any_of(t->levels, [](const StrictLevel& l) { return l.has(Ann::Noescape); })) return true;
+        const StringView n = interner().name(fn->name);
+        if (keeps_string(n)) return false;
+        if (reads_string(n) || fn->runtime || p.strict_declared_outside(fn->loc.line)) return true;
+        auto it = p.strict_.string_uses.find(fn);
+        if (it == p.strict_.string_uses.end() || i >= it->second.size() || it->second[i].kept) return false;
+        // Functions that only pass it around in a circle never store it.
+        if (contains(seen, Pair<const Func*, u32>{fn, i})) return true;
+        seen.push_back({fn, i});
+        return none_of(it->second[i].passed, [&](const auto& x) { return !only_for_call(x.first, x.second, seen); });
+    }
+
+    // How this body uses one of its string parameters.
+    struct UseOf {
+        const StrictBounds& b;
+        const Var* v;
+        StrictTables::StringUse out{};
+        UnorderedSet<const Var*> printed{}; // temporaries printf reads a string from
+
+        bool is_it(const Expr* e) const {
+            while (e->kind == ExprKind::Cast && e->ty->is_ptr() && e->a->ty->is_ptr() && e->ty->base->size == 1) e = e->a;
+            return e->kind == ExprKind::Var && e->var == v;
+        }
+        void find_printed(const Expr* e) {
+            if (!e) return;
+            if (e->kind == ExprKind::Call && e->fn && interner().name(e->fn->name).starts_with("__ftl_put_"))
+                for (const Expr* a : e->args())
+                    if (a->kind == ExprKind::Var && a->var->is_temp) printed.insert(a->var);
+            find_printed(e->a), find_printed(e->b), find_printed(e->third());
+            for (const Expr* a : e->args()) find_printed(a);
+        }
+        void tested(const Expr* e) { if (e && !(bare(e)->kind == ExprKind::Var && bare(e)->var == v)) walk(e); }
+        void walk(const Expr* e, bool read = true) {
+            if (!e || out.kept) return;
+            switch (e->kind) {
+                case ExprKind::Var: if (e->var == v) out.kept = true; return;
+                case ExprKind::Deref: {
+                    const Expr* add = index_of(e);
+                    const bool index = add && add->loc.line == e->loc.line && add->loc.col == e->loc.col;
+                    const Expr* base = index ? add->a : e->a;
+                    if (index) walk(add->b);
+                    if (!read || !is_it(base)) walk(base);
+                    return;
+                }
+                case ExprKind::AddrOf:
+                case ExprKind::PreInc:
+                case ExprKind::PostInc: return walk(e->a, false);
+                case ExprKind::Member: return walk(e->a, read);
+                case ExprKind::Assign:
+                    if (!(e->a->kind == ExprKind::Var && printed.contains(e->a->var) && is_it(e->b))) walk(e->b);
+                    return walk(e->a, false);
+                case ExprKind::Eq:
+                case ExprKind::Ne:
+                case ExprKind::Lt:
+                case ExprKind::Le:
+                case ExprKind::Gt:
+                case ExprKind::Ge:
+                case ExprKind::LogAnd:
+                case ExprKind::LogOr: return tested(e->a), tested(e->b);
+                case ExprKind::LogNot: return tested(e->a);
+                case ExprKind::Cond: return tested(e->a), walk(e->b), walk(e->c);
+                case ExprKind::Call: {
+                    walk(e->a);
+                    const auto& args = e->args();
+                    for (u32 i = 0; i < args.size(); ++i) {
+                        if (!is_it(args[i])) { walk(args[i]); continue; }
+                        static constexpr StringView prints[] = {"printf", "fprintf", "snprintf", "sprintf", "dprintf", "sscanf"};
+                        if (!e->fn || e->fn->dispatcher) out.kept = true;
+                        else if (i < e->fn->ty->params.size()) out.passed.push_back({e->fn, i - e->fn->hidden});
+                        else out.kept |= !among(interner().name(e->fn->name), prints);
+                    }
+                    return;
+                }
+                default: break;
+            }
+            walk(e->a), walk(e->b), walk(e->third());
+            for (const Expr* a : e->args()) walk(a);
+            walk(e->body_stmt());
+        }
+        void walk(const Stmt* s) {
+            if (!s || out.kept) return;
+            find_printed(s->expr), find_printed(s->step_expr());
+            const bool tests = s->kind == StmtKind::If || s->kind == StmtKind::While || s->kind == StmtKind::DoWhile || s->kind == StmtKind::For;
+            tests ? tested(s->expr) : walk(s->expr);
+            walk(s->init), walk(s->body), walk(s->else_stmt()), walk(s->step_expr());
+            for (const Stmt* x : s->list()) walk(x);
+        }
+    };
+    void note_string_uses(const Stmt* body) {
+        Vec<StrictTables::StringUse> uses;
+        for (usize i = f->hidden; i < f->params.size(); ++i) {
+            const Var* v = f->params[i];
+            UseOf u{*this, v};
+            if (v->ty->is_ptr() && v->ty->base->size == 1) u.walk(body);
+            else u.out.kept = true;
+            uses.push_back(std::move(u.out));
+        }
+        p.strict_.string_uses[f] = std::move(uses);
+    }
+
+    // The variable a pointer expression starts from.
+    static const Var* starts_from(const Expr* e, bool through = false) {
+        for (;;) {
+            e = bare(e);
+            if (e->kind == ExprKind::Var) return e->var;
+            if ((e->kind == ExprKind::Add || e->kind == ExprKind::Sub) && e->ty->is_ptr()) e = e->a->ty->is_ptr() ? e->a : e->b;
+            else if (e->kind == ExprKind::AddrOf || (through && (e->kind == ExprKind::Member || e->kind == ExprKind::Deref))) e = e->a;
+            else return nullptr;
+        }
+    }
+    static bool holds_writable(const Type* t, int depth = 0) {
+        while (t->kind == TypeKind::Array) t = t->base;
+        return t->sd && depth < 8 && any_of(t->sd->fields, [&](const Field& x) {
+            const Type* q = x.ty;
+            while (q->kind == TypeKind::Array) q = q->base;
+            return q->is_ptr() ? !to_const(q) && q->base->kind != TypeKind::Func : holds_writable(q, depth + 1);
+        });
+    }
+    static bool calls_ours(const StrictBounds& b, const Expr* e) {
+        if (!e) return false;
+        if (e->kind == ExprKind::Call && (!e->fn || e->fn->dispatcher || !(e->fn->runtime || b.p.strict_declared_outside(e->fn->loc.line)))) return true;
+        return calls_ours(b, e->a) || calls_ours(b, e->b) || calls_ours(b, e->third())
+            || any_of(e->args(), [&](const Expr* x) { return calls_ours(b, x); });
+    }
+    bool owned(const StrictType* t) const { return t && !t->levels.empty() && t->levels[0].has(Ann::Owned); }
+    bool owner(const Var* v) const {
+        const StrictDecl* d = v->global ? nullptr : p.strict_ann(v);
+        return d && owned(&d->type);
+    }
+    void as_string(const Expr* e, const Callee& c, const Vec<u32>& where, usize i, const Ptr& x, SrcLoc loc) {
+        const auto& args = e->args();
+        const Expr* src = args[where[i]];
+        Vec<Pair<const Func*, u32>> seen;
+        if (!c.pointer && !only_for_call(c.fn, u32(i), seen)) {
+            const Var* param = where[i] < c.fn->params.size() ? c.fn->params[where[i]] : c.type && i < c.type->vars.size() ? c.type->vars[i] : nullptr;
+            const String name = param && param->name ? of_name(param->name) : "parameter " + std::to_string(i + 1);
+            flat(loc, "'{}' may keep the pointer to '{}', and a later write to the buffer could erase its terminator; "
+                      "annotate '{}' '_Noescape', or pass a string", name, text(src), name);
+        }
+        const Var* buf = starts_from(src);
+        const bool local = buf && !buf->global && !is_param(buf) && buf->ty->kind == TypeKind::Array;
+        const Var* in = var_of(x.local);
+        // No global leads to it, so only the arguments do.
+        const bool ours = local || (in && !in->global) || x.mem == Mem::Alloc || (buf && owner(buf));
+        const StrictType* ret = c.type ? &c.type->ret : nullptr;
+        const bool lasting = ret && !ret->levels.empty()
+            && (ret->levels[0].has(Ann::Owned) || ret->levels[0].has(Ann::Static) || ret->levels[0].has(Ann::Unchecked));
+        if (c.system) {
+            static constexpr StringView fresh_result[] = {"strdup", "strndup", "getenv", "strcpy", "strcat"};
+            if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !among(c.name, fresh_result))
+                flat(loc, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
+                     c.name, text(src));
+        } else if (!lasting && (e->ty->is_struct() || (e->ty->is_ptr() && said(ret, 0, e->ty).kind == Ptr::Terminated))) {
+            bool first = true;
+            for (usize k = 0; k < i; ++k) {
+                const Type* t = args[where[k]]->ty;
+                const StrictType* pt = c.type && k < c.type->params.size() ? &c.type->params[k] : nullptr;
+                const bool apart = pt && !pt->levels.empty()
+                    && (pt->levels[0].has(Ann::Owned) || pt->levels[0].has(Ann::Static) || pt->levels[0].has(Ann::Unchecked));
+                first &= !(t->is_struct() || (t->is_ptr() && !apart));
+            }
+            if (first)
+                flat(loc, "the result may be a string inside '{}', which can still be changed; pass a string, or copy it first", text(src));
+        }
+        for (usize k = 0; k < where.size(); ++k) {
+            if (k == i) continue;
+            const Expr* o = args[where[k]];
+            const SrcLoc at = o->loc.line ? o->loc : e->loc;
+            Effects fx;
+            effects(o, fx);
+            const bool sets = fx.mem_write || !fx.field_writes.empty() || any_of(fx.writes, [](const Var* v) { return !v->is_temp; });
+            if (sets || (!ours && calls_ours(*this, o))) flat(at, "'{}' could change '{}' after its terminator was found; do it before the call", text(o), text(src));
+            const Type* ot = o->ty;
+            const Type* rt = ot->is_ptr() ? ot->base : ot;
+            if (!opaque_struct(rt) && holds_writable(rt)) {
+                const StrictLevel* rec = rt->sd ? p.strict_ann(rt->sd) : nullptr;
+                const Var* root = starts_from(o, true);
+                if ((rec && rec->has(Ann::View)) || (root && root == starts_from(src, true))) {
+                    flat(at, "'{}' holds a pointer that could change '{}' after its terminator was found; pass a string, or drop the writable pointer",
+                         text(o), text(src));
+                    continue;
+                }
+            }
+            const Type* to = where[k] < c.fn->ty->params.size() && c.fn->ty->params[where[k]]->is_ptr() ? c.fn->ty->params[where[k]] : ot->is_ptr() ? ot : nullptr;
+            if (!to || to_const(to) || to->base->kind == TypeKind::Func) continue;
+            const bool bytes = to->base->kind == TypeKind::Char || (c.system && to->base->kind == TypeKind::Void);
+            const Var* other = starts_from(o);
+            const bool arrays = other && buf && other->ty->kind == TypeKind::Array && buf->ty->kind == TypeKind::Array;
+            const bool apart = other && buf && other != buf
+                && (arrays || (local && is_param(other)) || (other->ty->kind == TypeKind::Array && !other->global && is_param(buf)) || owner(buf) || owner(other));
+            if (bytes && !apart) flat(at, "'{}' could change '{}' after its terminator was found; pass a string, or a local array no other argument reaches", text(o), text(src));
+        }
+        if (!c.system && !ours)
+            flat(loc, "'{}' could change '{}' after its terminator was found, as it is not a local array; pass a string", c.pointer ? String("this function") : String(c.name), text(src));
+    }
+    bool opaque_struct(const Type* t) const { return !t->sd || !t->sd->def_pos || p.strict_declared_outside(p.toks_[t->sd->def_pos].line); }
     // '&local' where the callee stores a pointer: a local pointer keeps its bounds beside it.
     bool nested_mismatch(const Ptr& v, const Expr* a, const Type* t, const StrictType* pt) const {
         a = bare(a);
@@ -3127,6 +3393,7 @@ struct Parser::StrictBounds {
             // Count and pointer declared side by side: both are what the source says.
             if (constant_count(s.count)) site.bytes.written = true;
         }
+        callback(x.p, places[at].type, v->ty, e->loc);
         give(x, s, v->ty, e->b, e->b->loc.line ? e->b->loc : e->loc, Initial, site);
         hold(x, e);
         set_pointer(at, x.p);
@@ -3185,7 +3452,26 @@ struct Parser::StrictBounds {
                     atoms(n->exprs[0], {}, [&](const Lin& l, const Expr*) { learn(l); });
     }
 
+    // Shapes of parameters no length can be read from.
+    void parameters() {
+        for (const Var* v : f->params) {
+            const SrcLoc loc = v->loc.line ? v->loc : f->loc;
+            for (const Type* t = v->ty; t->is_ptr() || t->kind == TypeKind::Array; t = t->base)
+                if (t != v->ty && t->kind == TypeKind::Array && t->vla()) {
+                    flat(loc, "the row length of '{}' is another parameter, which nothing checks; pass one row at a time, or a flat array with "
+                              "'__counted_by(rows * cols)'", of_name(v->name));
+                    break;
+                }
+            const StrictDecl* d = p.strict_ann(v);
+            if (const StrictNote* n = d ? count_note(&d->type) : nullptr)
+                if (any_of(n->exprs, [](const Expr* x) { return bare(x)->kind == ExprKind::Deref; }))
+                    flat(loc, "the count of '{}' is behind a pointer, where it can be changed through another name; pass it by value and "
+                              "return the new one", of_name(v->name));
+        }
+    }
+
     void function(const Stmt* body) {
+        note_string_uses(body);
         look_over(body);
         find_runs(body);
         bool stable = false;
@@ -3196,6 +3482,7 @@ struct Parser::StrictBounds {
         }
         if (!stable) return error(f->loc, "this function is too complicated to prove its bounds; split it up");
         settled = true;
+        parameters();
         for (const Later& x : deferred) flat(x.loc, "{}", x.msg);
         enter(), stmt(body);
     }
@@ -3212,7 +3499,7 @@ bool Parser::strict_declared_outside(u32 line) const {
     const char *file = nullptr, *own = nullptr;
     u32 at = 0;
     if (!diag_line_file(line, &file, &at) || !file) return false;
-    return !(diag_line_file(toks_[toks_.size() - 1].line, &own, &at) && own && StringView(own) == file);
+    return !(diag_line_file(strict_.last_line, &own, &at) && own && StringView(own) == file);
 }
 
 void Parser::strict_bounds_function(Func* f, Stmt* body) {
@@ -3224,8 +3511,111 @@ void Parser::strict_bounds_function(Func* f, Stmt* body) {
     b.function(body);
 }
 
-void Parser::strict_bounds_static(const Var*, const Type*, const Expr*, SrcLoc) {}
+void Parser::strict_bounds_static(const Var* v, const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc) {
+    if (!init) return;
+    Func none{};
+    StrictBounds b{*this, &none};
+    b.settled = true, b.proven = !strict_bounds_runtime;
+    if (init->kind == ExprKind::InitList) return b.init_list(init, t, ann, 0);
+    if (!t->is_ptr()) return void(b.eval(init));
+    Val x = b.eval(init);
+    const SrcLoc at = init->loc.line ? init->loc : loc;
+    b.callback(x.p, ann, t, at);
+    const Said s = b.said(ann, 0, t);
+    StrictBounds::Site site;
+    if (s.count) {
+        site.bytes = times(b.length(s.count, {}), s.unit);
+        site.bytes.written = constant(site.bytes);
+    }
+    b.give(x, s, t, init, at, StrictBounds::Initial, site);
+}
 
-void Parser::strict_bounds_declared(const Func*, const StrictDecl&, const StrictDecl*) {}
+namespace {
+
+// 'x - y <= c' of two parameters, by number; none where there is only one.
+struct PreAtom {
+    i32 x = -1, y = -1;
+    i64 c = 0;
+    auto operator<=>(const PreAtom&) const = default;
+};
+
+}
+
+void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before) {
+    if (soft_depth > 0 || in_runtime()) return;
+    const StrictNote* pre = d.own.get(Ann::Pre);
+    if (!f) {
+        if (pre) error(pre->loc, "'_Pre' only applies to functions: it is what their callers prove");
+        return;
+    }
+    const String name(interner().name(f->name));
+    Vec<Ann> kinds;
+    for (Ann a : {Ann::BoundsProven, Ann::BoundsUnproven, Ann::NoBoundsChecks})
+        if (d.own.has(a) || (before && before->own.has(a))) kinds.push_back(a);
+    if (kinds.size() > 1 && (!before || any_of(kinds, [&](Ann a) { return !before->own.has(a); })))
+        error(d.loc, "'{}' has two bounds annotations, '{}' and '{}', which say different things; keep one", name, ann_info(kinds[0]).text,
+              ann_info(kinds[1]).text);
+    if (!pre) return;
+    if (name == "main") return error(pre->loc, "'main' has no caller to prove its '_Pre'; test the condition in its body");
+
+    auto atoms = [&](const StrictDecl& of, const StrictNote& n, bool report) {
+        Vec<PreAtom> out;
+        const char* why = nullptr;
+        // Adds k * e to 'sum': the parameters by number, and a constant at 0.
+        Vec<i64> sum(1 + (of.type.fn ? of.type.fn->vars.size() : 0));
+        auto add = [&](auto& self, const Expr* e, i64 k) -> void {
+            e = bare(e);
+            switch (e->kind) {
+                case ExprKind::Int: sum[0] += k * e->ival; return;
+                case ExprKind::Add: return self(self, e->a, k), self(self, e->b, k);
+                case ExprKind::Sub: return self(self, e->a, k), self(self, e->b, -k);
+                case ExprKind::Neg: return self(self, e->a, -k);
+                case ExprKind::Var:
+                    if (of.type.fn && e->var->ty->is_integer())
+                        for (usize i = 0; i < of.type.fn->vars.size(); ++i)
+                            if (of.type.fn->vars[i] == e->var) return void(sum[i + 1] += k);
+                    why = "it may name only parameters that are integers";
+                    return;
+                default: why = "only sums and differences of parameters and constants can be compared"; return;
+            }
+        };
+        auto side = [&](const Expr* a, const Expr* b, i64 strict) { // a - b + strict <= 0
+            sum.assign(sum.size(), 0);
+            add(add, a, 1), add(add, b, -1);
+            PreAtom at;
+            for (usize i = 1; i < sum.size() && !why; ++i) {
+                i32& to = sum[i] > 0 ? at.x : at.y;
+                if (sum[i] && (to >= 0 || sum[i] > 1 || sum[i] < -1)) why = "each comparison may relate at most two parameters, as in 'a - b < 4'";
+                if (sum[i]) to = i32(i);
+            }
+            if (at.x < 0 && at.y < 0 && !why) why = "each comparison must name a parameter";
+            at.c = -sum[0] - strict;
+            out.push_back(at);
+        };
+        auto walk = [&](auto& self, const Expr* e) -> void {
+            e = bare(e);
+            switch (e->kind) {
+                case ExprKind::LogAnd: return self(self, e->a), self(self, e->b);
+                case ExprKind::Lt: return side(e->a, e->b, 1);
+                case ExprKind::Le: return side(e->a, e->b, 0);
+                case ExprKind::Gt: return side(e->b, e->a, 1);
+                case ExprKind::Ge: return side(e->b, e->a, 0);
+                case ExprKind::Eq: return side(e->a, e->b, 0), side(e->b, e->a, 0);
+                default: why = "it must be comparisons joined by '&&'"; return;
+            }
+        };
+        if (n.exprs.empty()) why = "it must be a comparison";
+        else walk(walk, n.exprs[0]);
+        if (why && report) error(n.loc, "'{}' cannot be in a '_Pre': {}", n.text, why);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return why ? Vec<PreAtom>() : out;
+    };
+    const Vec<PreAtom> now = atoms(d, *pre, true);
+    if (now.empty() || (!before && !strict_.plain_funcs.contains(f))) return;
+    const StrictNote* first = before ? before->own.get(Ann::Pre) : nullptr;
+    if (!first || atoms(*before, *first, false) != now)
+        error(pre->loc, "this '_Pre' differs from the first declaration of '{}', which callers above it went by; write the same one there", name);
+}
 
 }

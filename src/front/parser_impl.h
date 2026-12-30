@@ -594,6 +594,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         scopes_.emplace_back();
         lazy_decl_end_ = min(lx.runtime_end, user_start);
         strict_.on = !lx.strict_recs.empty();
+        if (strict_safe && !toks_.empty()) strict_.last_line = toks_[toks_.size() - 1].line;
         if (!lx.plugin_attrs.empty()) sym_derive_mark_ = interner().intern("__ftl_derive");
         if (!lx.plugins_used.empty() || sym_derive_mark_) sym_support_mark_ = interner().intern("__ftl_support");
         if (Plugin::whole_program)
@@ -2164,7 +2165,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     struct StrictBounds;
     bool strict_declared_outside(u32 line) const;
     void strict_array_param(const Var* v, const Type* t, SrcLoc loc);
-    void strict_bounds_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
+    void strict_bounds_static(const Var* v, const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc);
     void strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before);
     void strict_own_function(Func* f, Stmt* body);
 

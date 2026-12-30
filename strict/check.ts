@@ -11,7 +11,7 @@ const tests = resolve(arg("--tests", process.env.SAFEC_TESTS ?? `${process.env.H
 const filter = new RegExp(arg("--filter", "."));
 const show = arg("--show");
 
-type T = {name: string; expected: Set<number>; skip?: string; bounds: string};
+type T = {name: string; expected: Set<number>; optional: Set<number>; skip?: string; bounds: string};
 const list: T[] = [];
 for (const name of readdirSync(tests).filter(f => /^safe-c-.*\.c$/.test(f) && filter.test(f)).sort()) {
   const src = readFileSync(join(tests, name), "utf8");
@@ -21,14 +21,16 @@ for (const name of readdirSync(tests).filter(f => /^safe-c-.*\.c$/.test(f) && fi
   if (/split-file/.test(runs)) skip = "split-file";
   else if (!/-fsafe-c\b/.test(runs)) skip = "not -fsafe-c";
   else if (!/-verify(?![=-])/.test(runs)) skip = "no plain -verify";
-  const expected = new Set<number>();
+  const expected = new Set<number>(), optional = new Set<number>();
   lines.forEach((l, i) => {
+    // 'expected-error 0+' allows an error without asking for one.
+    if (/\bexpected-error 0\+/.test(l) && !/\bexpected-error(?! 0\+)/.test(l)) return void optional.add(i + 1);
     for (const m of l.matchAll(/\bexpected-error(?:-re)?(@[-+]?\d+)?(?:\s+\d+\+?)?\s*\{\{/g)) {
       const at = m[1];
       expected.add(!at ? i + 1 : /^@[-+]/.test(at) ? i + 1 + +at.slice(1) : +at.slice(1));
     }
   });
-  list.push({name, expected, skip, bounds: /-fsafe-c-bounds=proven/.test(runs) ? "proven" : "runtime"});
+  list.push({name, expected, optional, skip, bounds: /-fsafe-c-bounds=proven/.test(runs) ? "proven" : "runtime"});
 }
 const run = list.filter(t => !t.skip);
 // One container for the whole run: starting one per file would cost more than the checks.
@@ -55,7 +57,7 @@ for (const t of run) {
     try {
       const d = JSON.parse(l);
       if (d.severity !== "error" || !d.file || !String(d.file).endsWith(t.name)) continue;
-      got.add(d.line); msgs.push(`${d.line}: ${d.message}`);
+      if (!t.optional.has(d.line)) got.add(d.line); msgs.push(`${d.line}: ${d.message}`);
     } catch {}
   }
   const c = [...t.expected].filter(x => got.has(x)).length;
