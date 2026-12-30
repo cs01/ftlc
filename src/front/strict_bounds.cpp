@@ -151,9 +151,16 @@ struct Zero {
     bool operator==(const Zero&) const = default;
 };
 
+// lo <= v <= hi
+struct Limit {
+    u32 v;
+    i64 lo = -none, hi = none;
+    bool operator==(const Limit&) const = default;
+};
+
 struct BoundsState {
     bool live = true;
-    Vec<i64> lo, hi;
+    Vec<Limit> limits; // sorted by v; none that says nothing
     Vec<Fact> facts; // sorted by x, y
     Vec<u32> nonzero;
     Vec<Zero> zeros;
@@ -417,8 +424,23 @@ struct Parser::StrictBounds {
     // This whole part is Safe C's prover, step for step: a stronger one would accept what it refuses.
     i64 lo(u32 v) const { return lo(st, v); }
     i64 hi(u32 v) const { return hi(st, v); }
-    static i64 lo(const BoundsState& s, u32 v) { return !v ? 0 : v < s.lo.size() ? s.lo[v] : -none; }
-    static i64 hi(const BoundsState& s, u32 v) { return !v ? 0 : v < s.hi.size() ? s.hi[v] : none; }
+    static const Limit* limit(const BoundsState& s, u32 v) {
+        auto it = std::ranges::lower_bound(s.limits, v, {}, &Limit::v);
+        return it != s.limits.end() && it->v == v ? &*it : nullptr;
+    }
+    static i64 lo(const BoundsState& s, u32 v) {
+        const Limit* x = v ? limit(s, v) : nullptr;
+        return !v ? 0 : x ? x->lo : -none;
+    }
+    static i64 hi(const BoundsState& s, u32 v) {
+        const Limit* x = v ? limit(s, v) : nullptr;
+        return !v ? 0 : x ? x->hi : none;
+    }
+    Limit& limit_of(u32 v) {
+        auto it = std::ranges::lower_bound(st.limits, v, {}, &Limit::v);
+        if (it == st.limits.end() || it->v != v) it = st.limits.insert(it, Limit{v});
+        return *it;
+    }
 
     // ---- Facts
 
@@ -465,11 +487,11 @@ struct Parser::StrictBounds {
                 if (a == b) {
                     if (r < 0) return void(st.live = false);
                 } else if (!b) {
-                    if (a >= st.hi.size()) st.hi.resize(a + 1, none);
-                    st.hi[a] = min(st.hi[a], r);
+                    i64& h = limit_of(a).hi;
+                    h = min(h, r);
                 } else if (!a) {
-                    if (b >= st.lo.size()) st.lo.resize(b + 1, -none);
-                    st.lo[b] = max(st.lo[b], -r);
+                    i64& l = limit_of(b).lo;
+                    l = max(l, -r);
                 } else {
                     fresh.push_back({a, b, r});
                 }
@@ -488,8 +510,7 @@ struct Parser::StrictBounds {
     }
 
     void drop_var(u32 v) {
-        if (v < st.lo.size()) st.lo[v] = -none;
-        if (v < st.hi.size()) st.hi[v] = none;
+        if (const Limit* x = limit(st, v)) st.limits.erase(st.limits.begin() + (x - st.limits.data()));
         erase_if(st.facts, [&](const Fact& x) { return x.x == v || x.y == v; });
         erase_if(st.nonzero, [&](u32 x) { return x == v; });
         erase_if(st.zeros, [&](const Zero& z) { return z.pos == v || z.cond == v; });
@@ -516,14 +537,20 @@ struct Parser::StrictBounds {
         drop_all(v);
     }
     bool depends(u32 v, u32 on) const { return v == on || (known[v].kind >= Known::Sum && (depends(known[v].a, on) || depends(known[v].b, on))); }
+    bool deep(u32 v, int depth = 0) const { return known[v].kind >= Known::Sum && (depth > 2 || deep(known[v].a, depth + 1) || deep(known[v].b, depth + 1)); }
     // v += c
     void shift(u32 v, i64 c) {
         if (!c) return;
         auto move = [&](i64& x, i64 by) {
             if (x != none && x != -none && past(x, by, x)) x = by > 0 ? none : -none;
         };
-        if (v < st.lo.size()) move(st.lo[v], c), st.lo[v] = st.lo[v] == none ? -none : st.lo[v];
-        if (v < st.hi.size()) move(st.hi[v], c), st.hi[v] = st.hi[v] == -none ? none : st.hi[v];
+        if (limit(st, v)) {
+            Limit& x = limit_of(v);
+            move(x.lo, c), move(x.hi, c);
+            if (x.lo == none) x.lo = -none;
+            if (x.hi == -none) x.hi = none;
+            if (x.lo == -none && x.hi == none) st.limits.erase(st.limits.begin() + (&x - st.limits.data()));
+        }
         for (Fact& z : st.facts) {
             if (z.x == v) move(z.c, c);
             else if (z.y == v) move(z.c, -c);
@@ -610,24 +637,27 @@ struct Parser::StrictBounds {
     }
     void learn_equal(const Lin& a, const Lin& b) { learn(minus(a, b)), learn(minus(b, a)); }
 
+    template <class F>
+    bool any_fact(u32 x, bool turned, F&& fn) const {
+        return any_of(st.facts, [&](const Fact& z) { return (turned ? z.y : z.x) == x && fn(turned ? z.x : z.y, apart(st, z.x, z.y)); });
+    }
     // Calls fn(y, c) for each x - y <= c known (or, turned, y - x <= c), 0 first, until it returns true.
     template <class F>
     bool any_from(u32 x, bool turned, F&& fn) const {
         const i64 own = turned ? lo(x) : hi(x);
         const bool bound = own != none && own != -none;
         if (x && bound && fn(0u, turned ? -own : own)) return true;
-        const usize n = max(st.lo.size(), st.hi.size());
         Vec<Pair<u32, i64>> on;
         for (const Fact& z : st.facts)
             if ((turned ? z.y : z.x) == x) on.push_back({turned ? z.x : z.y, apart(st, z.x, z.y)});
         for (auto [y, c] : on)
             if (fn(y, c)) return true;
         if (!bound) return false;
-        for (u32 y = 1; y < n; ++y) {
-            if (y == x || any_of(on, [&](const auto& q) { return q.first == y; })) continue;
-            if (const i64 c = turned ? implied(hi(y), own) : implied(own, lo(y)); c != none && fn(y, c)) return true;
-        }
-        return false;
+        return any_of(st.limits, [&](const Limit& y) {
+            if (y.v == x || any_of(on, [&](const auto& q) { return q.first == y.v; })) return false;
+            const i64 c = turned ? implied(y.hi, own) : implied(own, y.lo);
+            return c != none && fn(y.v, c);
+        });
     }
 
     // Is l <= 0 on every path here?
@@ -648,7 +678,8 @@ struct Parser::StrictBounds {
         if (swapped < 2)
             for (u32 i = 0; i < l.n; ++i) {
                 const auto [v, kv] = l.t[i];
-                if (any_from(v, kv < 0, [&](u32 w, i64 c) {
+                // Only by what is said of the two: their limits alone would try every sum there is.
+                if (any_fact(v, kv < 0, [&](u32 w, i64 c) {
                         if (!w || known[w].kind < Known::Sum || factor(l, w) || depends(w, v)) return false;
                         i64 kc;
                         Lin r = l;
@@ -716,18 +747,20 @@ struct Parser::StrictBounds {
         if (!a.live) return b;
         if (!b.live) return a;
         BoundsState r;
-        r.lo.resize(min(a.lo.size(), b.lo.size()), -none), r.hi.resize(min(a.hi.size(), b.hi.size()), none);
+
         // Two limits that changed in opposite directions can say less of the difference than both sides did.
         Vec<u32> up_a, up_b, down_a, down_b;
-        for (u32 v = 1; v < r.hi.size(); ++v) {
-            const i64 x = a.hi[v], y = b.hi[v];
-            r.hi[v] = max(x, y);
-            if (x != none && y != none && x != y) (x > y ? up_a : up_b).push_back(v);
-        }
-        for (u32 v = 1; v < r.lo.size(); ++v) {
-            const i64 x = a.lo[v], y = b.lo[v];
-            r.lo[v] = min(x, y);
-            if (x != -none && y != -none && x != y) (x < y ? down_a : down_b).push_back(v);
+        for (usize i = 0, j = 0; i < a.limits.size() && j < b.limits.size();) {
+            const Limit &x = a.limits[i], &y = b.limits[j];
+            if (x.v != y.v) {
+                x.v < y.v ? ++i : ++j;
+                continue;
+            }
+            ++i, ++j;
+            const Limit both{x.v, min(x.lo, y.lo), max(x.hi, y.hi)};
+            if (x.hi != none && y.hi != none && x.hi != y.hi) (x.hi > y.hi ? up_a : up_b).push_back(x.v);
+            if (x.lo != -none && y.lo != -none && x.lo != y.lo) (x.lo < y.lo ? down_a : down_b).push_back(x.v);
+            if (both.lo != -none || both.hi != none) r.limits.push_back(both);
         }
         auto keep = [&](u32 x, u32 y) {
             const i64 p = apart(a, x, y), q = apart(b, x, y);
@@ -770,17 +803,18 @@ struct Parser::StrictBounds {
     BoundsState widened(const BoundsState& old, const BoundsState& in) const {
         BoundsState r = joined(old, in);
         if (!old.live || !in.live) return r;
-        for (u32 v = 1; v < r.lo.size(); ++v)
-            if (r.lo[v] < lo(old, v)) r.lo[v] = -none;
-        for (u32 v = 1; v < r.hi.size(); ++v)
-            if (r.hi[v] > hi(old, v)) r.hi[v] = none;
+        for (Limit& x : r.limits) {
+            const Limit* was = limit(old, x.v);
+            if (!was || x.lo < was->lo) x.lo = -none;
+            if (!was || x.hi > was->hi) x.hi = none;
+        }
+        erase_if(r.limits, [](const Limit& x) { return x.lo == -none && x.hi == none; });
         erase_if(r.facts, [&](const Fact& x) { return x.c > apart(old, x.x, x.y); });
         return r;
     }
     static bool same_state(const BoundsState& a, const BoundsState& b) {
         if (a.live != b.live || a.nonzero != b.nonzero || a.zeros != b.zeros || a.ptrs != b.ptrs) return false;
-        for (u32 v = 1; v < max(max(a.lo.size(), b.lo.size()), max(a.hi.size(), b.hi.size())); ++v)
-            if (lo(a, v) != lo(b, v) || hi(a, v) != hi(b, v)) return false;
+        if (a.limits != b.limits) return false;
         auto same_facts = [&](const Vec<Fact>& fs) { return none_of(fs, [&](const Fact& x) { return apart(a, x.x, x.y) != apart(b, x.x, x.y); }); };
         return same_facts(a.facts) && same_facts(b.facts);
     }
@@ -1177,6 +1211,11 @@ struct Parser::StrictBounds {
         if (v.p.known) v.p.off = held(v.p.off, e, 2), v.p.cnt = held(v.p.cnt, e, 3);
     }
 
+    // The value of an operand is asked for once, and what it says of the result is said by now.
+    void used_up(const Lin& l, const Lin& result) {
+        if (l.ok && l.n == 1 && known[l.t[0].v].kind == Known::Tmp && !(result.n && depends(result.t[0].v, l.t[0].v))) drop_all(l.t[0].v);
+    }
+
     // ---- What running an expression reads and writes
 
     bool impure(const Expr* e) {
@@ -1568,7 +1607,8 @@ struct Parser::StrictBounds {
                 unordered(e->a, e->b, e->loc);
                 if (!e->ty->is_integer()) return v;
                 if (collide(e->a, e->b)) return v.n = any_value(e), v;
-                return v.n = arithmetic(e, a.n, b.n), v;
+                v.n = arithmetic(e, a.n, b.n);
+                return used_up(a.n, v.n), used_up(b.n, v.n), v;
             }
             case ExprKind::Neg: {
                 const Lin a = eval(e->a).n;
@@ -1724,6 +1764,8 @@ struct Parser::StrictBounds {
             bottom = bottom || (low != -none && proves(plus(minus(b, a), low)));
         }
         if (!top || !bottom) return any_value(e);
+        // Sums of sums of sums are not taken apart again, and what is known of each grows with all before it.
+        if (deep(a.n ? a.t[0].v : 0) || deep(b.t[0].v)) return any_value(e);
         Lin r = adds ? add(a, b) : sub(a, b);
         if (!r.ok || !r.n) r = temp(e);
         if (low != -none) learn(plus(times(r, -1), low));
@@ -3427,14 +3469,10 @@ struct Parser::StrictBounds {
                 if (contains_term(x.v.p.off, v) || contains_term(x.v.p.cnt, v)) return false;
             return true;
         };
-        const usize n = max(st.lo.size(), st.hi.size());
+        // Only what was made since the last time, or is still said something of, can be left.
         for (u32 v = 1; v < known.size(); ++v)
-            if (over(v) && !known[v].uses.empty()) kill(v);
-        for (u32 v = 1; v < n; ++v)
-            if (over(v)) {
-                if (v < st.lo.size()) st.lo[v] = -none;
-                if (v < st.hi.size()) st.hi[v] = none;
-            }
+            if (!known[v].uses.empty() && over(v)) drop_all(v);
+        erase_if(st.limits, [&](const Limit& x) { return over(x.v); });
         erase_if(st.facts, [&](const Fact& x) { return over(x.x) || over(x.y); });
         erase_if(st.nonzero, over);
     }
@@ -3467,7 +3505,7 @@ struct Parser::StrictBounds {
             head = std::move(next);
             if (i > 60) {
                 // Give up on what still changes: a state with no facts is always right.
-                head.lo.clear(), head.hi.clear(), head.facts.clear(), head.nonzero.clear(), head.zeros.clear(), head.ptrs.clear();
+                head.limits.clear(), head.facts.clear(), head.nonzero.clear(), head.zeros.clear(), head.ptrs.clear();
             }
             if (i > 62) break;
         }
