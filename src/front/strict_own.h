@@ -233,7 +233,15 @@ struct OwnRules {
     bool trusted(const Func* f) const {
         return unsafe(f) && !any_decl(f, [](const OwnFnDecl& d) { return d.must_check_body; });
     }
-    bool until_next_call(const Func* f) const { return p.strict_flag(f, Ann::UntilNextCall); }
+    // An annotation on a function may sit on it or on its result.
+    bool fn_flag(const Func* f, Ann a) const {
+        return p.strict_flag(f, a) || any_decl(f, [&](const OwnFnDecl& d) {
+            if (!d.d) return false;
+            const StrictType* t = d.d->type.fn ? &d.d->type.fn->ret : nullptr;
+            return d.d->own.has(a) || (t && !t->levels.empty() && t->levels[0].has(a));
+        });
+    }
+    bool until_next_call(const Func* f) const { return fn_flag(f, Ann::UntilNextCall); }
     bool pool_allocator(const Func* f) const;
     i32 pool_param(const Func* f, i32 i) const; // the parameter '_In_pool_of' names: -1 none, -2 not a parameter
     i32 pool_root(const Func* f, i32 i) const;

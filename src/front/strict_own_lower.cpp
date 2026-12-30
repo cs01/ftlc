@@ -31,6 +31,8 @@ struct OwnLower {
     int unsafe = 0;
     u32 result = 0;
     Vec<u32> gotos; // computed ones
+    Vec<u32>* made_numbers = nullptr; // the pointers that the number being computed was made from
+    const Var* only_returned = nullptr; // a struct that every return returns lives in the caller's place from the start
 
     OwnLower(Parser& p, OwnRules& r, OwnBody& b) : p(p), r(r), b(b) {}
 
@@ -96,14 +98,6 @@ struct OwnLower {
 
     // ---- Types
 
-    static const Expr* bare(const Expr* e) {
-        while (e->kind == ExprKind::Comma || (e->kind == ExprKind::Cast && !e->ty->is_ptr())) e = e->kind == ExprKind::Comma ? e->b : e->a;
-        return e;
-    }
-    static OwnT deref(const Expr* ptr, OwnT a) {
-        (void)ptr;
-        return OwnRules::to(a);
-    }
     OwnT ann(const Expr* e, int depth = 0) const {
         const OwnT plain{e->ty, nullptr, 0};
         if (depth > 64) return plain;
@@ -666,9 +660,6 @@ struct OwnLower {
         put(std::move(i));
     }
 
-    static bool returned_place(const Expr* lv) {
-        return lv->kind == ExprKind::Deref && lv->a->kind == ExprKind::Var && OwnRules::name(lv->a->var) == "__ret";
-    }
     u32 assign(const Expr* e) {
         const Expr* lv = e->a;
         if (lv->kind == ExprKind::Var && lv->var->is_temp && lv->ty->is_scalar() && !lv->var->addr_taken && !lv->var->global) {
@@ -721,17 +712,25 @@ struct OwnLower {
         if (e->ty->kind == TypeKind::Bool && e->a->ty->is_ptr()) return truth(e->a);
         if (!ptr) {
             const u32 v = rv(e->a);
-            if (e->a->ty->is_ptr()) return 0;
-            return v;
+            if (!e->a->ty->is_ptr() || !v) return v;
+            if (made_numbers) made_numbers->push_back(v);
+            OwnIns i = make(OwnOp::Cast, e->loc, {Types::int_type, nullptr, 0});
+            i.eq = true;
+            i.in.push_back(v);
+            return put(std::move(i)), 0;
         }
         if (!e->a->ty->is_ptr()) {
             if (zero_int(e->a)) return emit(OwnOp::Null, e->loc, {e->ty, nullptr, 0});
             // A pointer that went through a number the parser made is the same pointer.
             if (const Expr* as = compared(e->a); as && !as->ty->is_struct()) return convert(pointer(as), as, e, ann(e));
-            const u32 v = rv(e->a);
+            Vec<u32> from;
+            Vec<u32>* outer = exchange(made_numbers, &from);
+            rv(e->a);
+            made_numbers = outer;
             OwnIns i = make(OwnOp::Cast, e->loc, {e->ty, nullptr, 0});
             i.number = true;
-            if (v) i.in.push_back(v);
+            for (u32 v : from)
+                if (!contains(i.in, v)) i.in.push_back(v);
             return put(std::move(i));
         }
         return convert(pointer(e->a), e->a, e, ann(e));
@@ -819,6 +818,13 @@ struct OwnLower {
         if (!s) return;
         open(), stmt(s), close();
     }
+    // Where the block being built got to.
+    SrcLoc last(SrcLoc otherwise) const {
+        const auto& ops = b.blocks[cur].ops;
+        for (usize i = ops.size(); i-- > 0;)
+            if (b.ins[ops[i]].op != OwnOp::Slot && b.ins[ops[i]].loc.line) return b.ins[ops[i]].loc;
+        return otherwise;
+    }
     void loop(const Stmt* s, const Expr* c, const Stmt* inside, const Expr* step, bool test_first) {
         const u32 head = block(), in = block(), again = block(), out = block();
         go(test_first ? head : in, s->loc);
@@ -860,8 +866,8 @@ struct OwnLower {
                 stmt(s->init);
                 const u32 yes = block(), no = block(), end = s->else_stmt() ? block() : no;
                 cond(s->expr, yes, no);
-                cur = yes, scoped(s->body), go(end, s->loc);
-                if (s->else_stmt()) cur = no, scoped(s->else_stmt()), go(end, s->loc);
+                cur = yes, scoped(s->body), go(end, last(s->body->loc));
+                if (s->else_stmt()) cur = no, scoped(s->else_stmt()), go(end, last(s->else_stmt()->loc));
                 cur = end;
                 close();
                 return;
@@ -983,7 +989,7 @@ struct OwnLower {
         const Expr* init = s->expr && s->expr->kind == ExprKind::Assign && s->expr->a->kind == ExprKind::Var && s->expr->a->var == v
             ? s->expr->b : nullptr;
         if (init && OwnRules::ptr(n.ty) && OwnRules::kind(n.ty) == OwnKind::None && fresh_owner(init)) n.owned = n.inferred = true;
-        const u32 at = slot(std::move(n), s->loc);
+        const u32 at = v == only_returned && result ? result : slot(std::move(n), s->loc);
         slot_of[v] = at;
         if (!s->expr) return;
         if (init) {
@@ -1012,6 +1018,23 @@ struct OwnLower {
         return OwnRules::owned(r.ret(e->fn)) || r.returns_owner(e->fn);
     }
 
+    // The local struct that every return returns, if there is one.
+    void find_returned(const Expr* e, bool& mixed) {
+        if (!e) return;
+        if (e->kind == ExprKind::Assign && e->a->kind == ExprKind::Deref && e->a->a->kind == ExprKind::Var && OwnRules::name(e->a->a->var) == "__ret") {
+            const Var* v = e->b->kind == ExprKind::Var && !e->b->var->is_temp && !e->b->var->global && !contains(b.f->params, e->b->var) ? e->b->var : nullptr;
+            mixed |= !v || (only_returned && only_returned != v);
+            only_returned = v;
+        }
+        find_returned(e->a, mixed), find_returned(e->b, mixed);
+    }
+    void find_returned(const Stmt* s, bool& mixed) {
+        if (!s) return;
+        find_returned(s->expr, mixed);
+        find_returned(s->init, mixed), find_returned(s->body, mixed), find_returned(s->else_stmt(), mixed);
+        for (const Stmt* x : s->list()) find_returned(x, mixed);
+    }
+
     void function(const Stmt* s, SrcLoc end) {
         const Func* f = b.f;
         b.ins.push_back({}); // 0 is no step
@@ -1025,6 +1048,11 @@ struct OwnLower {
             OwnSlot x;
             x.ty = {rt, p.strict_return(f), 0}, x.temp = true, x.result = true;
             result = slot(std::move(x), f->loc);
+        }
+        if (f->hidden) {
+            bool mixed = false;
+            find_returned(s, mixed);
+            if (mixed) only_returned = nullptr;
         }
         i32 n = 0;
         for (const Var* v : f->params) {

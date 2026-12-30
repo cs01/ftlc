@@ -1008,6 +1008,8 @@ struct Parser::StrictNull {
             if (v.place && wrote_nonnull(param(c, i))) st.set(v.place, NonNull);
             const u32 x = pointed(v, t);
             if (!x || ((t->pcv | t->base->cv) & Type::cv_const)) return;
+            // An owner out parameter: the ownership check asks for the test after the call.
+            if (const StrictType* a = param(c, i); a && a->levels.size() > 1 && (a->levels[1].has(Ann::Owned) || a->levels[1].has(Ann::OwnedBy))) return;
             const bool may_be_null = written(param(c, i), 1) == MayBeNull;
             forget(x);
             st.set(x, may_be_null ? MayBeNull : NonNull);

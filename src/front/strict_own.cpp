@@ -288,7 +288,7 @@ void OwnFlow::cast(u32 res) {
     const OwnV src = i.in[0];
     const OwnVal* xp = val(src);
     const Type *ft = i.cast_from->base, *tt = i.ty.t->base;
-    const bool same = OwnRules::same(ft, tt);
+    const bool same = OwnRules::same(ft, tt) || (ft->is_struct() && tt->is_struct() && p.strict_same_struct(ft, tt));
     if (!same && (ft->kind == TypeKind::Func || tt->kind == TypeKind::Func) && !(xp && xp->k == OwnVal::Null))
         return fail("a function pointer is converted, which --strict has no ownership rule for");
     if (!xp) return fail("--strict has no rule for where this pointer comes from");
@@ -1220,7 +1220,7 @@ void OwnFlow::call(u32 res) {
         const i32 h = res_pool >= 0 ? res_pool : first;
         n.home = usize(h) < args.size() ? handle_home(args[usize(h)]) : OwnHome{};
     }
-    if (alloc && !res_view) v.fresh = true, v.zeroed = p.strict_flag(callee, Ann::Zeroed);
+    if (alloc && !res_view) v.fresh = true, v.zeroed = r.fn_flag(callee, Ann::Zeroed);
     set_node(res, n);
     vals[res] = v;
 }
