@@ -361,6 +361,13 @@ struct LazyBody {
         : pos(p), params(ps), bindings(std::move(b)) {}
 };
 
+
+// Parser names these as friends, which it can only do for ones it has seen in this namespace.
+struct CxxTypes;
+struct CxxFlow;
+struct CxxRules;
+struct CxxClassRules;
+
 namespace {
 struct Deduction;
 

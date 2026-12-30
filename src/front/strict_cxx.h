@@ -6,10 +6,10 @@
     bool strict_cxx_unused();
     void strict_cxx_function(Func* f, Stmt* body);
     void strict_cxx_dump(const Func* f, const Stmt* body) const;
-    friend struct CxxTypes;
-    friend struct CxxFlow;
-    friend struct CxxRules;
-    friend struct CxxClassRules;
+    friend struct Ftl::CxxTypes;
+    friend struct Ftl::CxxFlow;
+    friend struct Ftl::CxxRules;
+    friend struct Ftl::CxxClassRules;
     Vec<const StructDef*> strict_cxx_made_; // the unit's own classes, as they are finished
     void strict_cxx_classes();
     void strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc);

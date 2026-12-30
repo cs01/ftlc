@@ -353,7 +353,7 @@ struct AsmReg {
     u32 set = 0;  // low bits known to hold a value the program computed
 };
 
-struct A64Asm {
+struct AsmText64 {
     Vec<AsmReg> regs;
     String why;
     bool wrote_shared = false; // an output that may share an input's register
@@ -572,7 +572,7 @@ String Parser::strict_asm_refused(StringView tmpl, const Vec<AsmOperand>& outs, 
     if (target_is_x64) return "on x86-64 only a single 'cpuid' or 'xgetbv' is allowed";
 
     if (outs.size() > 1) return "it has more than one output";
-    A64Asm a;
+    AsmText64 a;
     for (usize i = 0; i < count; ++i) {
         AsmReg r;
         r.name = operand(i).name, r.out = i < outs.size();
