@@ -137,9 +137,29 @@ struct CxxTypes {
         if (strict_dump) std::printf("class %s std=%d view=%d borrows=%d owner=%d lib=%d\n", c.name.c_str(), c.std, c.view, c.borrows, c.owner, bool(c.lib));
         return classes[sd] = std::move(c);
     }
+    // A container whose allocator is a std::pmr one.
+    bool on_resource(const Type* t) {
+        t = pointee(t);
+        const CxxClass* k = cls(t);
+        bool on = false;
+        if (k && k->std && !k->name.ends_with("polymorphic_allocator")) each_bound(t->sd, [&](const Type* a) { const CxxClass* q = cls(a); on |= q && q->std && q->name.ends_with("polymorphic_allocator"); });
+        return on;
+    }
+    // Another library class around one: its elements may be on any arena, and nothing in its type says so.
+    bool holds_pmr(const Type* t) {
+        const CxxClass* k = cls(pointee(t));
+        if (!k || !k->std || k->view || on_resource(t) || (t->kind == TypeKind::Ref && k->name == "std::pair")) return false;
+        if (!cxx_one_of(k->name, {"std::vector", "std::array", "std::deque", "std::list", "std::map", "std::set", "std::multimap", "std::multiset", "std::unordered_map", "std::unordered_set", "std::unordered_multimap", "std::unordered_multiset", "std::optional", "std::expected",
+                                  "std::variant", "std::pair", "std::tuple", "std::unique_ptr", "std::shared_ptr", "std::weak_ptr", "std::stack", "std::queue", "std::priority_queue", "std::any"}))
+            return false;
+        bool holds = false;
+        each_bound(pointee(t)->sd, [&](const Type* a) { holds |= on_resource(a) || holds_pmr(a); });
+        return holds;
+    }
     // Whether it can be told what the views inside a library object of this type point to. A map or a set hashes and
     // compares them in code nothing follows, and a tuple or a smart pointer has no rule for them.
     bool followed(const Type* t, int depth = 0) {
+        if (holds_pmr(t)) return false;
         t = pointee(t);
         const CxxClass* k = cls(t);
         if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 6 || (k->lib && k->lib->kind == 'n') || cxx_one_of(k->name, {"std::function", "std::hash", "std::less", "std::greater", "std::equal_to", "std::initializer_list"})) return true;
@@ -542,7 +562,7 @@ struct CxxFlow {
 
     void use(const CxxLoans& l) {
         for (const CxxHeld& h : l) {
-            if (h.end == CxxEnd::Live) continue;
+            if (h.end == CxxEnd::Live || ty.holds_pmr(h.loan.place.root->ty)) continue; // the second is refused where it is declared
             const String what = name(h.loan.place.root);
             switch (h.end) {
                 case CxxEnd::Scope: report(h.loan.at, what + " is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value"); break;

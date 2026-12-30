@@ -88,6 +88,7 @@ struct CxxClassRules {
             if (!x.init && !x.init_pos && ty.starts_unset(t))
                 say(at, "field " + n + " has no value until something sets it: give it one here, as in 'int n = 0;'");
             if (k.unsafe) continue;
+            if (ty.holds_pmr(t)) say(at, "nothing says which memory resource the containers inside " + n + " are on: use a std::pmr container for it too");
             if (const String bad = unlisted(t); !bad.empty()) say(at, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
             if (viewing) {
                 if (t->kind == TypeKind::Ref && ty.borrows(t->base)) say(at, "this refers to a view, which may be a temporary: hold the view itself");
@@ -244,6 +245,7 @@ struct CxxClassRules {
         if (monitor(ty, sd)) guarded(sd);
         for (const BaseSpec& b : sd->bases) {
             if (b.ty && b.ty->sd && monitor(ty, b.ty->sd)) say(at, "a class derived from one with a mutex could reach what the mutex guards without the lock: hold it as a member");
+            if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->std && q->name.ends_with("_resource")) say(at, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
             if (const String bad = b.ty && !k.unsafe ? unlisted(b.ty) : String(); !bad.empty()) say(at, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
         }
     }

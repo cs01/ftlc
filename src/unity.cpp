@@ -67,6 +67,7 @@
 #include "front/strict_cxx_flow.cpp"
 #include "front/strict_cxx_class.cpp"
 #include "front/strict_cxx_rules.cpp"
+#include "front/strict_cxx_arena.cpp"
 #include "front/strict_cxx.cpp"
 #include "ir/print.cpp"
 #include "ir/cfg.cpp"
