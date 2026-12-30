@@ -894,6 +894,27 @@ struct CxxFlow {
     // ---- Expressions
 
     static bool is_local(const Var* v) { return v && !v->global && !v->tls; }
+    // A local reference through which a view could be made to point at something shorter-lived: to a view, or to an optional of one.
+    bool repoints(const Var* v) {
+        if (!is_local(v) || v->is_temp || v->ty->kind != TypeKind::Ref || v->ty->rref || CxxTypes::is_const(v->ty->base) || std::ranges::contains(fn->params, v)) return false;
+        const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty));
+        return k && k->std && k->borrows && (k->view || (k->is(CxxIs::Fallible) && k->is(CxxIs::Single)));
+    }
+    // The variable whose element an lvalue is: 'r' in '*std::move(r)' and 'r.value()'.
+    const Var* element_of(const Expr* e) {
+        bool called = false;
+        for (;;) {
+            e = strip(e);
+            if (e->kind == ExprKind::Var) return called ? e->var : nullptr;
+            if (e->kind == ExprKind::Call && e->fn) {
+                const usize self = usize(max(ty.callee(e->fn, e).sret, 0));
+                if (self >= e->args().size()) return nullptr;
+                called = true, e = e->args()[self];
+            } else if (e->kind == ExprKind::Comma) e = e->b;
+            else if (e->kind == ExprKind::Deref || e->kind == ExprKind::AddrOf) e = e->a;
+            else return nullptr;
+        }
+    }
     UnorderedSet<const Var*> caught; // references to a caught exception, which is destroyed when the handler ends
     bool copy_param(const Var* v) const { return v->ty->kind == TypeKind::Ref && (v->ty->copy_in || caught.contains(v)); }
 
@@ -1162,6 +1183,7 @@ struct CxxFlow {
     void store(const Expr* to, const CxxLoans& l, SrcLoc at) {
         to = strip(to);
         prove(to);
+        if (const Var* r = ty.borrows(to->ty) ? element_of(to) : nullptr; r && repoints(r)) report(at, 149, "a view is given a new value through the reference " + name(r) + ": use the variable itself");
         if (to->kind == ExprKind::Var && !copy_param(to->var)) {
             if (const CxxClass* k = ty.cls(to->ty); k && !k->view && !k->closure && !to->var->is_temp) change({var_of(to), {}}, at);
             return set(var_of(to), l);
@@ -1499,6 +1521,8 @@ struct CxxFlow {
             for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc);
         for (const CxxHeld& h : a[i].loans) use(held(h.loan.place.root));
         for (usize j = first; c.std && j < n; ++j) {
+            // The next element is read after the lambda has run.
+            for (const CxxHeld& h : a[j].loans) use(held(h.loan.place.root));
             CxxLoans read = inner[j];
             if (j != i) cxx_add(read, a[j].loans);
             for (const CxxHeld& r : read)
@@ -1585,8 +1609,9 @@ struct CxxFlow {
                 usize to = into == S_this && c.method ? self : n;
                 for (usize j = 0; j < c.facts->params.size() && first + j < n; ++j)
                     if (c.facts->params[j] == into) to = first + j;
+                // A span is given as a copy: what it views keeps the borrow.
                 if (to < n)
-                    for (const CxxHeld& h : direct[to]) keep(h.loan.place.root, gives(from), e->args()[from]->loc);
+                    for (const CxxHeld& h : direct[to].empty() ? inner[to] : direct[to]) keep(h.loan.place.root, gives(from), e->args()[from]->loc);
             }
             return;
         }
@@ -2554,9 +2579,8 @@ struct CxxFlow {
             set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
         if (ref) reference_from(s->expr), hand_out(st.held[v], v->ty, s->loc);
         if (top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) top = strip(top->b);
-        if (ref && !v->ty->rref && !v->is_temp && !CxxTypes::is_const(v->ty->base) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
-            if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || (k->is(CxxIs::Fallible) && k->is(CxxIs::Single))) && k->borrows)
-                report(v->loc, 82, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");
+        if (repoints(v) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
+            report(v->loc, 82, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");
         this_pass(v);
         made_view(v, s->expr);
         st.unset.erase(v);

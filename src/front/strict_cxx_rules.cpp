@@ -561,8 +561,12 @@ struct CxxRules {
         return r;
     }
     void iterators(const Expr* e, const Func* f, const CxxCallee& c, usize first, usize n) {
-        if (c.op != CxxOp::None || c.does(CxxAct::Walks, CxxAct::SwapsAt, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves)) return;
         auto iter = [&](usize i) { return iterator(f->ty->params[i]); };
+        // As std::ranges::advance(it, bound) can: 'it' is changed, and the call has another position to give it.
+        if ((c.op == CxxOp::Call || (c.op == CxxOp::None && !c.method)) && !c.does(CxxAct::Swaps) && n > first + 1 && iter(first) && f->ty->params[first]->kind == TypeKind::Ref && !f->ty->params[first]->rref && !f->ty->params[first]->copy_in && ty.param_writes(f, first))
+            for (usize i = first + 1; i < n; ++i)
+                if (iter(i)) return report(e->args()[first]->loc, 34, "this iterator could be left in another container, which may die first: advance it by a number, or assign the bound to it");
+        if (c.op != CxxOp::None || c.does(CxxAct::Walks, CxxAct::SwapsAt, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves)) return;
         for (usize i = first; i < n; ++i) {
             if (!iter(i)) continue;
             if (builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n))
@@ -805,8 +809,11 @@ struct CxxRules {
         for (const Stmt* x : s->list()) stmt(x);
     }
     // Whether the body hands parameter i on with std::forward or std::move.
-    bool passes_on(usize i) {
+    // The parser names the elements of 'T &&...v' v#0, v#1 and so on.
+    static bool in_pack(const Var* v) { return v->name && interner().name(v->name).find('#') != StringView::npos; }
+    bool passes_on(const Stmt* body, usize i) {
         const Var* v = i < fn->params.size() ? fn->params[i] : nullptr;
+        if (v && in_pack(v)) return true; // it is there to be passed on
         bool found = false;
         std::function<void(const Expr*)> in = [&](const Expr* x) {
             if (!x || found) return;
@@ -814,6 +821,10 @@ struct CxxRules {
                 && strip(x->args()[0])->var == v)
                 found = true;
             if (x->kind == ExprKind::Var && x->var == v && CxxTypes::moved_here(x)) found = true;
+            // std::forward<T>(v) as an argument is 'v' given to a T&&.
+            if (x->kind == ExprKind::Call && x->fn)
+                for (usize j = 0; j < min(x->args().size(), x->fn->ty->params.size()); ++j)
+                    if (const Type* to = x->fn->ty->params[j]; to->kind == TypeKind::Ref && to->rref && !to->copy_in && strip(x->args()[j])->kind == ExprKind::Var && strip(x->args()[j])->var == v) found = true;
             in(x->a), in(x->b);
             for (const Expr* y : x->args()) in(y);
         };
@@ -822,7 +833,7 @@ struct CxxRules {
             in(s->expr), each(s->init), each(s->body), each(s->else_stmt());
             for (const Stmt* x : s->list()) each(x);
         };
-        each(fn->body);
+        each(body);
         return found || !v;
     }
     // What callers are checked against holds for an __unsafe function too.
@@ -893,7 +904,7 @@ struct CxxRules {
         }
         if (alias) report(fn->loc, 170, "the library calls this with an object and itself, which it may not handle: use the standard one, which moves member by member");
     }
-    void signature(SrcLoc end, bool falls) {
+    void signature(const Stmt* body, SrcLoc end, bool falls) {
         declaration();
         const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
         const Type* r = fn->ty->base;
@@ -925,7 +936,7 @@ struct CxxRules {
             // A span or string_view, or a container of them, checks its bounds however it is changed, and the body is checked for what it stores.
             auto checked = [&](const Type* v) { return ty.is(v, CxxIs::Span, CxxIs::TextView); };
             if (!pt->rref && (checked(t) || (k && k->std && k->owner && checked(CxxTypes::element_of(t))))) continue;
-            if (pt->rref && fn->inst_of && !passes_on(i)) continue;
+            if (pt->rref && fn->inst_of && !passes_on(body, i)) continue;
             report(ty.param_loc(fn, facts, i - fn->hidden), 22,
                    "through this parameter the function could make the caller's view point at something shorter-lived: return the new view");
         }
