@@ -101,7 +101,7 @@ struct Fact {
 // Something the state is about.
 struct Known {
     enum Kind : u8 {
-        Num, Bits,      // the integer at a place; what a bit-field holds there
+        Num,            // the integer at a place
         Off, Cnt,       // where a local pointer stands in its buffer and how long that is, in elements
         Len,            // strlen of the string a place points to
         Tmp, Hold,      // the value of an expression; a copy of one that later operands can't change
@@ -1460,8 +1460,7 @@ struct Parser::StrictBounds {
             case Ptr::Single:
                 flat(loc, "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
                      index ? "indexed past 0" : "moved");
-                v.p = {}, v.p.kind = Ptr::Unsafe, ++quieted;
-                v.p.kind = Ptr::None;
+                v.p = {};
                 return;
             case Ptr::Terminated:
                 if (index)
@@ -1486,7 +1485,6 @@ struct Parser::StrictBounds {
             default: return;
         }
     }
-    int quieted = 0;
 
     Val eval(const Expr* e) {
         Val v;
@@ -1701,6 +1699,9 @@ struct Parser::StrictBounds {
                 }
                 v.p.type = &d->type, v.p.level = 0;
             }
+            // One element of a smaller type is only that much.
+            if (v.p.kind == Ptr::Single && v.p.known && !v.p.counted && constant(v.p.cnt) && is_const(v.p.off, 0) && sized(t) && t->base->size < v.p.cnt.c)
+                v.p.cnt = lin(t->base->size);
             // Text read as another kind of character is still text; as anything else it is one object.
             if (v.p.kind == Ptr::Terminated && t->base->size != 1 && t->base->kind != TypeKind::Void) v.p = one_object(t);
             return v;
@@ -1915,7 +1916,7 @@ struct Parser::StrictBounds {
         }
         v.p.known = b.p.known && c.p.known;
         v.p.off = lin_var(slot(Known::Hold, e, 2), u), v.p.cnt = lin_var(slot(Known::Hold, e, 3), u);
-        if (v.p.kind == Ptr::Terminated || v.p.kind == Ptr::Single) v.p.off = lin(0), v.p.cnt = b.p.cnt;
+        if (v.p.kind == Ptr::Terminated || v.p.kind == Ptr::Single) v.p.off = lin(0), v.p.cnt = constant(c.p.cnt) && !(constant(b.p.cnt) && b.p.cnt.c <= c.p.cnt.c) ? c.p.cnt : b.p.cnt;
         v.p.literal = b.p.literal && c.p.literal;
         v.p.obj = b.p.obj == c.p.obj ? b.p.obj : 0, v.p.base = b.p.base == c.p.base ? b.p.base : 0;
         v.p.local = b.p.local == c.p.local ? b.p.local : 0;
@@ -1967,7 +1968,6 @@ struct Parser::StrictBounds {
         const bool shifted = wide && o.ok && o.n == 1 && o.t[0].v == off && o.t[0].k == 1 && keep_cnt;
         if (shifted) {
             const PtrInfo was = info(at);
-            const Vec<Fact> facts = st.facts;
             forget_inside(at, true);
             for (PtrInfo& x : st.ptrs)
                 if (x.obj && under(x.obj, at)) x.obj = 0;
@@ -2059,7 +2059,10 @@ struct Parser::StrictBounds {
     void holds(const Ptr& x, const Lin& bytes, const Expr* src, SrcLoc loc, const Site& site) {
         if (x.no_length) return;
         const Lin end = plus(x.off, bytes);
-        if (x.known && constant(x.cnt) && constant(end) && bytes.written && end.c > x.cnt.c)
+        // Too small by what is written right here: a named array, or a pointer to one element.
+        const Expr* named = bare(src);
+        const bool in_sight = (named->kind == ExprKind::AddrOf && named->a->kind == ExprKind::Var && named->a->ty->kind == TypeKind::Array) || (x.kind == Ptr::Single && !x.counted);
+        if (in_sight && x.known && constant(x.cnt) && constant(end) && bytes.written && end.c > x.cnt.c)
             return flat(loc, "'{}' has {} bytes here, and its count says {}", text(src), x.cnt.c - x.off.c, bytes.c);
         if (!proven) return;
         if (x.known && end.ok && proves(times(x.off, -1)) && proves(times(bytes, -1)) && below(end, x.cnt)) return;
@@ -2166,6 +2169,13 @@ struct Parser::StrictBounds {
         if (e->kind == ExprKind::Ne) swap(st, no);
     }
 
+    // Safe C drops what it knows of a struct's integers at a store to an element of an array in it.
+    static bool in_member_array(const Lv& l) {
+        if (!l.sd) return false;
+        for (const Field& f : l.sd->fields)
+            if (field_key(f) == l.field) return f.ty->kind == TypeKind::Array;
+        return false;
+    }
     void store_through(const Lv& l, const Type* t, u32 except) {
         const Var* v = var_of(l.local);
         if (l.local && !(v && escapes.contains(v))) {
@@ -2174,6 +2184,8 @@ struct Parser::StrictBounds {
                 for (u32 q = 1; q < places.size(); ++q)
                     if (places[q].ty && places[q].ty->kind == TypeKind::Array && var_of(q) == v)
                         erase_if(st.zeros, [&](const Zero& z) { return z.base == q; });
+                    else if (places[q].ty && places[q].kind == Cell::Field && places[q].ty->is_integer() && !t->is_ptr() && in_member_array(l) && var_of(q) == v)
+                        kill(num(q));
             }
             return;
         }
@@ -2183,7 +2195,7 @@ struct Parser::StrictBounds {
         via.mem = l.from_mem, via.from = l.from;
         Writer w;
         w.through = &via, w.sd = l.sd, w.field = l.field, w.pointer = t->is_ptr(), w.except = except, w.only = l.local ? v : nullptr;
-        if (t->is_struct()) w.sd = nullptr;
+        if (t->is_struct() || in_member_array(l)) w.sd = nullptr;
         wrote(w);
     }
 
@@ -2200,10 +2212,6 @@ struct Parser::StrictBounds {
         Val v = eval(e->b);
         if (impure(lv)) hold(v, e);
         const Lv l = lvalue(lv);
-        if (collide(lv, e->b) && impure(e->b) && lv->kind != ExprKind::Var) {
-            Effects w, r;
-            effects(e->b, w), effects(lv, r);
-        }
         store(e, lv, l, v);
         end(e);
         if (lv->ty->is_integer() && followed(l.at)) v.n = lin_var(num(l.at));
@@ -2262,7 +2270,6 @@ struct Parser::StrictBounds {
         const bool post = e->kind == ExprKind::PostInc;
         if (t->is_ptr()) {
             Val old = v;
-            const u32 obj = v.p.obj;
             move(v, e->a, lin(e->ival), unit_of(t), e->loc, false);
             v.p.obj = 0;
             store(e, e->a, l, v);
@@ -2273,7 +2280,6 @@ struct Parser::StrictBounds {
                 out.p.off = plus(now.p.off, -e->ival), out.p.cnt = now.p.cnt;
             }
             out.p.obj = 0, out.p.base = old.p.kind == Ptr::Terminated ? 0 : old.p.base;
-            (void)obj;
             end(e);
             return post ? out : load(e->a, l);
         }
@@ -2540,7 +2546,6 @@ struct Parser::StrictBounds {
         }
         return g;
     }
-    static const Expr* target(const Expr* e) { return e->a; }
     bool same_object(const Named& a, const Named& b) const {
         if (a.var || b.var) return a.var && b.var;
         return a.base && b.base && a.sd == b.sd && same(a.base, b.base);
@@ -2640,11 +2645,11 @@ struct Parser::StrictBounds {
         if (parts.empty()) return;
         const u32 r = u32(runs.size());
         Vec<Named> names;
-        for (const Expr* e : parts) names.push_back(name_of(target(e)));
+        for (const Expr* e : parts) names.push_back(name_of(e->a));
         for (u32 i = 0; i < parts.size(); ++i) {
             const Group g = group(names[i]);
             const bool hidden = p.strict_in_unsafe(parts[i]);
-            const String what = "'" + text(unpinned(target(parts[i]))) + "'";
+            const String what = "'" + text(unpinned(parts[i]->a)) + "'";
             if (g.array && !hidden) {
                 // The count of a trailing array describes memory that already exists.
                 const Expr* owner = names[i].base && names[i].base->kind == ExprKind::Deref ? names[i].base->a : nullptr;
@@ -2693,12 +2698,12 @@ struct Parser::StrictBounds {
     void begin(const Expr* e) {
         auto it = run_of.find(e);
         if (it == run_of.end()) return;
-        const Named n = name_of(target(e));
+        const Named n = name_of(e->a);
         const Run& r = runs[it->second.first];
         // The first of its group: lengths read from here on are the old ones.
         for (const Expr* x : r.parts) {
             if (x == e) break;
-            if (auto o = run_of.find(x); o != run_of.end() && o->second.second == it->second.second && same_object(name_of(target(x)), n)) return;
+            if (auto o = run_of.find(x); o != run_of.end() && o->second.second == it->second.second && same_object(name_of(x->a), n)) return;
         }
         const Group g = group(n);
         auto freeze = [&](u32 at, u32 which) {
@@ -2719,7 +2724,7 @@ struct Parser::StrictBounds {
         }
     }
     void postpone(const Expr* e, const Lv& l, const Said& s, Val& v) {
-        if (v.p.kind == Ptr::Terminated || v.p.kind == Ptr::Unsafe) give(v, s, target(e)->ty, e->b ? e->b : e->a, e->loc, Store, {});
+        if (v.p.kind == Ptr::Terminated || v.p.kind == Ptr::Unsafe) give(v, s, e->a->ty, e->b ? e->b : e->a, e->loc, Store, {});
         hold(v, e);
         auto [r, last] = run_of.find(e)->second;
         pending.push_back({runs[r].parts[last], s, v, l.at ? places[l.at].up : 0, e->loc, e->b ? e->b : e->a});
@@ -2823,7 +2828,7 @@ struct Parser::StrictBounds {
                 continue;
             }
             if (c.system && c.name == "free") continue;
-            if (nested_mismatch(vals[where[i]].p, a, t, pt)) {
+            if (nested_mismatch(a, t, pt)) {
                 const int was = exchange(quiet, 0); // the caller's pointer would be left wrong in __unsafe too
                 flat(loc, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
                           "declare it with the annotation the parameter has", text(bare(a)->a), callee);
@@ -3123,10 +3128,9 @@ struct Parser::StrictBounds {
     }
     bool opaque_struct(const Type* t) const { return !t->sd || !t->sd->def_pos || p.strict_declared_outside(p.toks_[t->sd->def_pos].line); }
     // '&local' where the callee stores a pointer: a local pointer keeps its bounds beside it.
-    bool nested_mismatch(const Ptr& v, const Expr* a, const Type* t, const StrictType* pt) const {
+    bool nested_mismatch(const Expr* a, const Type* t, const StrictType* pt) const {
         a = bare(a);
         if (a->kind != ExprKind::AddrOf || a->a->kind != ExprKind::Var || !a->a->ty->is_ptr() || !t->base->is_ptr()) return false;
-        (void)v;
         const Var* var = a->a->var;
         if (var->global || is_param(var) || a->a->ty->base->kind == TypeKind::Func || opaque(a->a->ty->base)) return false;
         const StrictDecl* d = p.strict_ann(var);
@@ -3240,6 +3244,10 @@ struct Parser::StrictBounds {
                 if (z.pos == v || z.cond == v) return false;
             for (const Choice& c : switches)
                 if (contains_term(c.on, v)) return false;
+            for (const Frozen& x : frozen)
+                if (contains_term(x.cnt, v)) return false;
+            for (const Pending& x : pending)
+                if (contains_term(x.v.p.off, v) || contains_term(x.v.p.cnt, v)) return false;
             return true;
         };
         const usize n = max(st.lo.size(), st.hi.size());
@@ -3254,11 +3262,9 @@ struct Parser::StrictBounds {
         erase_if(st.nonzero, over);
     }
 
-    void loop(const Stmt* s, const Expr* cond, const Stmt* body, const Expr* step, bool test_first) {
+    void loop(const Expr* cond, const Stmt* body, const Expr* step, bool test_first) {
         BoundsState head = st;
         const bool report = exchange(settled, false);
-        const u64 frozen_visits = visits.size();
-        (void)frozen_visits;
         BoundsState out;
         auto round = [&] {
             out = dead();
@@ -3293,7 +3299,6 @@ struct Parser::StrictBounds {
             round();
         }
         st = std::move(out);
-        (void)s;
     }
 
     void arrive(i64 label) {
@@ -3304,9 +3309,14 @@ struct Parser::StrictBounds {
 
     void run(const Stmt* s) {
         switch (s->kind) {
-            case StmtKind::Block:
+            case StmtKind::Block: {
+                // The parser wraps the variables of one declaration in a block of their own.
+                const bool group = !s->list().empty() && none_of(s->list(), [](const Stmt* x) { return x->kind != StmtKind::Decl; });
+                if (!group) scopes.push_back({});
                 for (const Stmt* x : s->list()) stmt(x);
+                if (!group) scopes.pop_back();
                 return;
+            }
             case StmtKind::Expr: return void(eval(s->expr));
             case StmtKind::Decl: return declare(s);
             case StmtKind::If: {
@@ -3319,9 +3329,9 @@ struct Parser::StrictBounds {
                 join(st, yes);
                 return;
             }
-            case StmtKind::While: return stmt(s->init), loop(s, s->expr, s->body, nullptr, true);
-            case StmtKind::DoWhile: return loop(s, s->expr, s->body, nullptr, false);
-            case StmtKind::For: return stmt(s->init), loop(s, s->expr, s->body, s->step_expr(), true);
+            case StmtKind::While: return stmt(s->init), loop(s->expr, s->body, nullptr, true);
+            case StmtKind::DoWhile: return loop(s->expr, s->body, nullptr, false);
+            case StmtKind::For: return stmt(s->init), loop(s->expr, s->body, s->step_expr(), true);
             case StmtKind::Return: {
                 Val v = eval(s->expr);
                 const Type* t = f->ty->base;
@@ -3392,11 +3402,25 @@ struct Parser::StrictBounds {
         if (!v) return void(eval(s->expr));
         const u32 at = root(v);
         forget_inside(at);
+        same_scope(v);
         if (!s->expr) return;
         if (s->expr->kind == ExprKind::InitList) return init_list(s->expr, v->ty, places[at].type, at);
         const Expr* e = s->expr;
         if (v->ty->is_ptr() && e->kind == ExprKind::Assign && e->a->kind == ExprKind::Var && e->a->var == v) return declare_pointer(e, v, at);
         eval(e);
+    }
+    Vec<Vec<const Var*>> scopes;
+    // A count is assigned with its pointer, so both live in one block.
+    void same_scope(const Var* v) {
+        const StrictDecl* d = p.strict_ann(v);
+        Vec<const Var*> in;
+        if (const StrictNote* n = d ? count_note(&d->type) : nullptr)
+            for (const Expr* e : n->exprs) vars_in(e, in);
+        for (const Var* w : in)
+            if (!w->global && !p.strict_field_of(w).first && (scopes.empty() || !contains(scopes.back(), w)))
+                flat(d->loc, "the length of '{}' is '{}', which is not declared in the same block; copy it into a local next to '{}'",
+                     of_name(v->name), of_name(w->name), of_name(v->name));
+        if (!scopes.empty()) scopes.back().push_back(v);
     }
     // A local that says nothing of its own takes the kind of what it starts with.
     void declare_pointer(const Expr* e, const Var* v, u32 at) {
@@ -3412,14 +3436,15 @@ struct Parser::StrictBounds {
         if (s.count) {
             site.bytes = times(length(s.count, {}), s.unit);
             // Count and pointer declared side by side: both are what the source says.
-            if (constant_count(s.count)) site.bytes.written = true;
+            const Lin& n = site.bytes;
+            if (n.ok && n.n == 1 && lo(n.t[0].v) != -none && lo(n.t[0].v) == hi(n.t[0].v)) site.bytes = plus(lin(lo(n.t[0].v) * n.t[0].k), n.c);
+            site.bytes.written = constant(site.bytes);
         }
         callback(x.p, places[at].type, v->ty, e->loc);
         give(x, s, v->ty, e->b, e->b->loc.line ? e->b->loc : e->loc, Initial, site);
         hold(x, e);
         set_pointer(at, x.p);
     }
-    static bool constant_count(const Expr* e) { return bare(e)->kind == ExprKind::Int; }
 
     // ---- The body as a whole
 
@@ -3435,7 +3460,9 @@ struct Parser::StrictBounds {
     // A variable whose address goes anywhere but straight into an access can be reached by others.
     void look_over(const Expr* e) {
         if (!e) return;
-        if (assigns(e) && e->a->kind == ExprKind::Var) assigned.insert(e->a->var);
+        // 'q += 1' is q = q + 1: q still points into what it started with.
+        if (e->kind == ExprKind::Assign && e->a->kind == ExprKind::Var && !(e->b->a && bare(e->b)->a && bare(bare(e->b)->a)->kind == ExprKind::Var && bare(bare(e->b)->a)->var == e->a->var))
+            assigned.insert(e->a->var);
         if (e->kind == ExprKind::Deref) {
             const Expr* a = e->a;
             if ((a->kind == ExprKind::Add || a->kind == ExprKind::Sub) && a->ty->is_ptr()) {
@@ -3510,8 +3537,8 @@ struct Parser::StrictBounds {
 };
 
 void Parser::strict_array_param(const Var* v, const Type* t, SrcLoc loc) {
-    if (t->count >= 0) strict_.array_params[v] = int_lit(t->count, Types::ulong_type, loc);
-    else if (t->vla()) strict_.array_params[v] = t->vla();
+    if (t->vla()) strict_.array_params[v] = t->vla();
+    else if (t->count >= 0) strict_.array_params[v] = int_lit(t->count, Types::ulong_type, loc);
 }
 
 // Whether a line comes from a header, not from the file being compiled.
