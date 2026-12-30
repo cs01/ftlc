@@ -295,6 +295,8 @@ struct CxxRules {
             return report(e->loc, 216, "this makes an object whose pointer '" + String(interner().name(x->name)) + "' is empty, and code that uses it does not check: give '" + String(interner().name(x->name)) + "' a value where it is declared, or declare it _Nullable");
         if (c.member == "__ctor_array_fwd") return;
         if (c.member == "await_resume" && f->cls && written_here(f->cls)) return report(e->loc, 71, "an awaiter of your own can resume the coroutine twice or never: await a task");
+        // What a view waits for is what it was made from. Anything else may hand out what is in another frame.
+        if (c.member == "await_resume" && f->cls && ty.borrows(CxxTypes::result(f, c)) && !ty.cls(f->cls)->view) return report(e->loc, 222, "this could point into another coroutine's frame, or into what is awaited: produce a value");
         if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->args().back()->loc, 222, "this could point into the coroutine's own frame: yield a value");
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.facts && c.facts->buffer) report(e->loc, 30, "'" + c.member + "' is annotated [[clang::unsafe_buffer_usage]]: call a function whose bounds are checked");

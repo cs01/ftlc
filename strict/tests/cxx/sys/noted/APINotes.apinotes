@@ -44,3 +44,10 @@ Namespaces:
   - Name: window
     TrustedInterface: true
     ThreadAccess: one_thread
+- Name: later
+  Tags:
+  - {Name: task, SafeCXXKind: owner, ThreadAccess: movable}
+  - {Name: lock, TrustedInterface: true, ThreadAccess: shareable}
+  - {Name: locking, SafeCXXKind: view, ThreadAccess: movable}
+  - {Name: held, SafeCXXKind: view, ThreadAccess: movable}
+  - {Name: line, SafeCXXKind: owner, ThreadAccess: movable}

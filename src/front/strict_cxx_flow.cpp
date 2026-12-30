@@ -353,6 +353,19 @@ struct CxxTypes {
         }
         return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty); });
     }
+    // Whether destroying an object of this type may read what it borrows.
+    bool drop_reads(const Type* t) {
+        t = bare(t);
+        while (t->kind == TypeKind::Array) t = bare(t->base);
+        const CxxClass* k = cls(t);
+        if (!k || !k->borrows || k->closure) return false;
+        if (!k->std) return !k->plain;
+        return look_into(t, false, [&] {
+            bool reads = k->is(CxxIs::Lock);
+            each_bound(t->sd, [&](const Type* a) { reads |= drop_reads(a); });
+            return reads;
+        });
+    }
     // Whether an object reached through a const value of this type can still be changed, other than a number or an enum:
     // a const std::shared_ptr<T> hands out a T&.
     bool open_through_const(const Type* t) {
@@ -1755,11 +1768,11 @@ struct CxxFlow {
         return CxxTypes::is_const(e->ty);
     }
     void destroy(const Expr* o, const CxxClass* k, SrcLoc at) {
-        if (!k || !k->borrows || k->plain || k->std || k->view) return;
         for (const CxxHeld& h : value_quiet(o).loans)
             if (auto it = st.held.find(h.loan.place.root); it != st.held.end()) {
-                // Its destructor may read what it borrows. Temporaries are destroyed newest first, which their frees here do not show.
-                if (!h.loan.place.root->is_temp) use(CxxLoans(it->second));
+                // Temporaries are destroyed newest first, which their frees here do not show.
+                if (!h.loan.place.root->is_temp && ty.drop_reads(o->ty->is_ptr() ? o->ty->base : o->ty)) use(CxxLoans(it->second));
+                if (!k || !k->borrows || k->plain || k->std || k->view) continue;
                 for (const CxxHeld& x : CxxLoans(it->second))
                     if (x.loan.writes) {
                         CxxPlace o = x.loan.place;
@@ -2378,6 +2391,23 @@ struct CxxFlow {
         given(0);
         end([&](const CxxLoan& l) { return l.place.root->is_temp && l.place.root != keep && !kept.contains(l.place.root); }, CxxEnd::Temporary, {});
         for (CxxState* t : tries) t->join(st);
+        drop_order();
+    }
+    // An exception destroys the variables newest first, whatever the code after it would have done: an object whose
+    // destructor reads its borrows may never hold one of a later variable.
+    void drop_order() {
+        UnorderedSet<const Var*> later;
+        for (usize s = scopes.size(); s--;)
+            for (usize i = scopes[s].size(); i--;) {
+                const Var* v = scopes[s][i];
+                if (auto it = st.held.find(v); it != st.held.end() && v->ty->is_struct() && ty.drop_reads(v->ty))
+                    for (const CxxHeld& h : it->second)
+                        if (const Var* x = h.loan.place.root; later.contains(x) || (x->is_temp && !kept.contains(x))) {
+                            report(v->loc, 10, "the destructor of " + name(v) + " may read what it borrows, and " + name(x) + " is destroyed first: declare what it borrows before it");
+                            break;
+                        }
+                later.insert(v);
+            }
     }
     Vec<std::unique_ptr<Var>> waiting; // arguments already evaluated, while the others are
     UnorderedSet<const Var*> kept; // temporaries a reference keeps alive
