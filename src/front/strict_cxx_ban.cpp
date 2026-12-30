@@ -479,6 +479,27 @@ struct CxxTokens {
             if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
                 refuse(i, "a designator into a member that is already set replaces part of it: initialize each member once");
             if (k == Tok::KwGoto) refuse(i, word_banned("goto"));
+            // The loop's own iterators have no name for the flow walk to report.
+            if (k == Tok::KwFor && n == Tok::LParen) {
+                const usize end = close(i + 1);
+                bool range = false;
+                for (usize j = i + 2; j < end; ++j) {
+                    if (kind(j) == Tok::Question || kind(j) == Tok::Semi) range = false;
+                    range |= kind(j) == Tok::Colon;
+                    if (opens(kind(j))) j = close(j);
+                }
+                usize to = end;
+                do {
+                    ++to;
+                    while (to < t.size() && kind(to) != Tok::Semi && kind(to) != Tok::LBrace && kind(to) != Tok::Eof) to = opens(kind(to)) ? close(to) + 1 : to + 1;
+                    if (kind(to) == Tok::LBrace) to = close(to);
+                } while (kind(to + 1) == Tok::KwElse);
+                for (usize j = end; range && j < to; ++j)
+                    if (is(j, "co_await")) {
+                        refuse(i, "the coroutine may go on in another thread, and this loop's iterators would go with it: loop over an index");
+                        break;
+                    }
+            }
             // A call on this object: a declaration has a type before the name.
             if (k == Tok::Ident && t[i].sym == S_operator && n == Tok::LBrack
                 && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn))

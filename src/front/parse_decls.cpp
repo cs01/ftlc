@@ -1038,6 +1038,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                     continue;
                 }
                 if (is_function_wrapper_name(n) && cxx() && peek(1).kind == Tok::Lt) {
+                    const SrcLoc wrapper_loc = peek().loc();
                     next();
                     next();
                     Type* sig = type_name();
@@ -1054,6 +1055,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                         continue;
                     }
                     base = function_wrapper(sig, n == "move_only_function");
+                    if (strict_cxx) [[unlikely]] strict_cxx_function_type(sig, wrapper_loc);
                     if (is(Tok::ColonColon) && peek(1).kind == Tok::Ident) base = nested_type(base);
                     continue;
                 }

@@ -65,6 +65,9 @@ struct CxxUnit {
     UnorderedMap<u64, Named> named; // by the place of the call
     UnorderedSet<u64> xvalues; // where a variable is named under a cast to T&&, which the tree does not show
     UnorderedSet<String> coroutine_types; // classes with a promise_type
+    // Verdicts of the rules run at each member access and braced list, once a class is complete. Working them out each time doubled the check's time on a large unit.
+    UnorderedMap<const StructDef*, UnorderedMap<u32, bool>> closed_fields;
+    UnorderedMap<const StructDef*, bool> needs_ctor;
     UnorderedSet<String> own_std; // the classes the unit's own standard headers declare
     StringMap<CxxFnFacts> noted; // by qualified name, from API notes
     StringMap<CxxClassFacts> classes;  // by qualified name, see cxx_plain_name
