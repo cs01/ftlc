@@ -101,3 +101,20 @@ on each code serve here too. The code is an argument where the error is reported
 - C++: done. `strict/codes.sh` fails when the two compilers give a line different codes and
   `strict/baseline/codes.txt` doesn't list it.
 - C: not started. It waits for the work on those files to be merged.
+
+## Speed: after correctness
+
+Measured 2026-12-30 on generated files of small functions (compile to an object, best of 9, busy machine, compilers
+built with -O1), in milliseconds:
+
+| File | FTLC 0.5.8 | This branch, flag off | `--strict` |
+|---|---:|---:|---:|
+| C++, headers only | 3.9 | 4.4 | 5.1 |
+| C++, 8,000 functions | 81 | 90 | 322 |
+| C, 8,000 functions | 37 | 42 | 1,296 |
+
+- Time grows in line with the number of functions, from 1,000 to 8,000.
+- With 4,000 functions, a file of only bounds checks takes twice as long as one of only ownership checks (320 ms and
+  130 ms over the flag being off). Start with the C bounds prover.
+- With the flag off the cost should be zero, and it measures 0 to 5 ms on most files. Find out on a quiet machine whether that
+  is real: look for work done without testing `strict_safe`.
