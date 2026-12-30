@@ -76,7 +76,9 @@ struct CxxRules {
     CxxTypes& ty;
     UnorderedSet<u32> reported;
 
+    SrcLoc now{};
     void report(SrcLoc at, const String& text) {
+        if (!cxx_unit.sites.contains(CxxUnit::key(at))) at = now; // code the front end made has no place of its own
         if (!cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || diag_line_in_system_header(at.line) || !reported.insert(at.line).second) return;
         error(at, "{}", text);
     }
@@ -148,14 +150,15 @@ struct CxxRules {
 
     void call(const Expr* e) {
         const Func* f = e->fn;
-        const CxxCallee& c = ty.callee(f);
-        if (interner().name(f->name).starts_with("__ftl_co")) return;
+        const CxxCallee& c = ty.callee(f, e);
+        // Helpers of the built-in library: the flow walk has a rule for each, or refuses it.
+        if (!f->cls && !c.std && interner().name(f->name).starts_with("__ftl_")) return;
         if (c.member == "await_resume" && f->cls && written_here(f->cls)) return report(e->loc, "an awaiter of your own can resume the coroutine twice or never: await a task");
         if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->args().back()->loc, "this could point into the coroutine's own frame: yield a value");
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.facts && c.facts->buffer) report(e->loc, "'" + c.member + "' is annotated [[clang::unsafe_buffer_usage]]: call a function whose bounds are checked");
         if (!f->cls && c.member == "main" && c.cls.empty()) report(e->loc, "calling 'main' again would break what is assumed of its arguments: call another function");
-        const CxxClass* obj = c.method ? ty.cls(CxxTypes::bare(f->cls)) : nullptr;
+        const CxxClass* obj = !c.method ? nullptr : c.on ? &ty.cls(c.on) : ty.cls(CxxTypes::bare(f->cls));
 
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.member == "close") return report(e->loc, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
@@ -183,6 +186,7 @@ struct CxxRules {
             if (!obj->lib && !cxx_lib_type_listed(last) && !obj->view)
                 return report(e->loc, "'" + obj->name + "' is not on the list of library classes known to be safe: use another class");
         }
+        if (c.std && c.system && ty.built_in_call(f) && raw_text(e, f, c, obj, first, n)) return;
         if (c.facts && c.facts->pre) return report(e->loc, "'" + c.member + "' has a '_Pre', which nothing proves for C++: call it from a checked __unsafe wrapper");
         // The object may be of a trusted class that names this base's method in a using-declaration.
         if (!c.std && c.system && !vouched(f, c) && !(c.method && n > self && vouched(strip(e->args()[self])->ty)))
@@ -222,13 +226,41 @@ struct CxxRules {
                     report(e->loc, "nothing follows what the result of a std::function points to: return a value");
     }
 
+    static i64 known_length(const Expr* a) {
+        if (a->kind == ExprKind::Deref) a = strip(a->a);
+        const Type* t = CxxTypes::bare(a->ty);
+        if (t->kind == TypeKind::Ref || (t->kind == TypeKind::Ptr && a->kind == ExprKind::Var)) t = CxxTypes::bare(t->base);
+        return t->kind == TypeKind::Array ? t->count : -1;
+    }
+    // Pointers handed to the built-in library, whose own headers would say they are not checked.
+    bool raw_text(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, usize first, usize n) {
+        const bool text = obj && (obj->name == "std::basic_string" || obj->name == "std::basic_string_view");
+        for (usize i = first; i < n; ++i) {
+            const Type* pt = CxxTypes::bare(f->ty->params[i]);
+            if (pt->kind == TypeKind::Ref) pt = CxxTypes::bare(pt->base);
+            if (pt->nullp || (pt->kind != TypeKind::Ptr && pt->kind != TypeKind::Array) || (pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)) continue;
+            const Expr* a = strip(e->args()[i]);
+            if (a->kind == ExprKind::AddrOf) a = strip(a->a);
+            // find("x", from) has a count only as its third argument.
+            const usize count = c.member.starts_with("find") || c.member == "rfind" ? i + 2 : i + 1;
+            const bool counted = count < n && f->ty->params[count]->is_integer();
+            if (const Expr* m = counted ? strip(e->args()[count]) : nullptr; m && m->kind == ExprKind::Int && obj && obj->view && known_length(a) >= m->ival) continue;
+            if (text && (a->kind != ExprKind::Str || counted || c.member == "replace"))
+                return report(e->args()[i]->loc, "nothing checks where the text at this raw pointer ends: use a std::string_view"), true;
+            if (obj && obj->name == "std::optional" && c.op_assign) return report(e->loc, "std::optional would build its value from a raw pointer nothing follows: name the type, as in std::string(\"...\")"), true;
+            if (obj && c.member == "emplace" && (obj->name.ends_with("map") || obj->name.ends_with("set")))
+                return report(e->args()[i]->loc, "a pointer is handed to a constructor nothing here sees, which may keep it: build the value first"), true;
+        }
+        return false;
+    }
+
     // Which container an iterator argument comes from, and whether it is its begin (b) or its end (e).
     Pair<const Var*, char> origin(const Expr* e) {
         Pair<const Var*, char> r{nullptr, '?'};
         std::function<void(const Expr*)> in = [&](const Expr* x) {
             if (!x || r.first) return;
             if (x->kind == ExprKind::Call && x->fn) {
-                const CxxCallee& c = ty.callee(x->fn);
+                const CxxCallee& c = ty.callee(x->fn, x);
                 const char k = cxx_one_of(c.member, {"begin", "cbegin", "rbegin", "crbegin"}) ? 'b' : cxx_one_of(c.member, {"end", "cend", "rend", "crend"}) ? 'e' : '?';
                 if (k != '?' && x->args().size() > usize(max(c.sret, 0))) {
                     const Expr* o = strip(x->args()[usize(max(c.sret, 0))]);
@@ -389,6 +421,7 @@ struct CxxRules {
     }
     void stmt(const Stmt* s) {
         if (!s) return;
+        if (cxx_unit.sites.contains(CxxUnit::key(s->loc))) now = s->loc;
         if (s->kind == StmtKind::For && s->init) {
             const Expr* b = nullptr;
             std::function<void(const Expr*)> in = [&](const Expr* x) {

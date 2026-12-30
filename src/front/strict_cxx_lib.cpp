@@ -42,7 +42,7 @@ flat_multimap o r:begin,end,rbegin,rend,crbegin,crend,cbegin,cend,find,lower_bou
 priority_queue o i:push,emplace,push_range,pop,operator= a:size,empty,top
 unique_ptr o r:operator*,operator->,operator[] i:reset,operator=,swap,release a:get
 array o r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[] i:fill a:size,empty,max_size
-optional o r:value,operator*,operator-> i:emplace,operator=,swap,value_or a:has_value
+optional o r:value,operator*,operator-> i:emplace,operator=,swap,value_or a:has_value,reset
 expected o r:value,operator*,operator-> i:error,value_or,operator= a:has_value
 span ? r:front,back,begin,end,rbegin,rend,data,operator[] i:operator= a:size,empty,first,last,subspan,size_bytes
 basic_string_view ? r:at,front,back,begin,end,rbegin,rend,crbegin,crend,cbegin,cend,data,operator[],find a:size,empty,substr,remove_prefix,compare,remove_suffix,length,max_size,starts_with,ends_with,contains,rfind,find_first_of,find_last_of,find_first_not_of,find_last_not_of
@@ -313,6 +313,104 @@ bool cxx_lib_type_listed(StringView name) {
 bool cxx_lib_function_listed(StringView name) {
     static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_functions);
     return names.contains(interner().intern(name));
+}
+
+// ---- The built-in library's own names
+
+static StringView cxx_pair(InitList<Pair<StringView, StringView>> table, StringView n) {
+    for (auto& [from, to] : table)
+        if (n == from) return to;
+    return {};
+}
+
+StringView cxx_public_class(StringView n) {
+    return cxx_pair({{"string_view", "basic_string_view"}, {"__ftl_ustring_view", "basic_string_view"}, {"__ftl_vec_members", "vector"},
+                     {"__ftl_str_members", "basic_string"}}, n);
+}
+
+StringView cxx_public_function(StringView n) {
+    return cxx_pair({{"__ftl_sort_any", "sort"}, {"__ftl_reverse_any", "reverse"}}, n);
+}
+
+// A letter an argument. n: an object given a new value, o: one changed, f: one destroyed, p: elements written or destroyed,
+// r: only read, t: text only read, by address and then length, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
+// into the arguments; 0: a count of zero empties the object; *: all the others are read.
+static constexpr StringView cxx_runtime_table = R"(
+str_set nt
+str_copy nr
+str_set_char n
+str_set_cstr nt
+str_cat nt.t
+str_from_digits nr
+str_from_i64 n
+str_from_u64 n
+str_from_f64 n
+str_from_ld n
+str_fill n
+str_substr nr
+str_append_raw ot
+str_append or
+str_append_cstr ot
+str_push o
+str_setlen o0
+str_resize_zeroed o0
+str_resize o0
+str_reserve o
+str_shrink o
+str_splice o..t
+str_cstr R>
+str_capacity r
+str_eq rr
+str_eq_raw rt
+str_lt rr
+str_cmp rr
+str_cmp_raw rt
+str_cmp_lit rt
+str_cmp_cstr rt
+str_range ..r
+str_len_check ..r
+str_free f
+sv_eq t.t
+vec_free f
+vec_resize n
+vec_resize_uninit n
+vec_copy nr
+vec_copy_assign nr
+vec_assign_il nr
+vec_push_slot o>
+vec_grow o>
+vecx_slot o.p>
+vecx_finish or
+vec_regrow o
+vec_reserve o
+vec_set_capacity o
+vec_fill_copy or
+vec_assign_fill o.r
+vec_erase o
+vec_insert_gap o>
+vec_reloc_copy pp.p
+copy pr
+copyc pr
+destroy p
+destroy_fwd p
+range_assign nrr
+check_index .
+hard_index .
+alloc_exc .
+exc_end .
+)";
+
+StringView cxx_runtime_effects(StringView n) {
+    static thread_local const StringMap<StringView> table = [] {
+        StringMap<StringView> out;
+        for (StringView rest = cxx_runtime_table; !rest.empty();) {
+            StringView line = cxx_word(rest, "\n"), name = cxx_word(line, " "), rule = cxx_word(line, " ");
+            if (!name.empty()) out["__ftl_" + String(name)] = rule;
+        }
+        return out;
+    }();
+    auto it = table.find(String(n));
+    return it == table.end() ? StringView() : it->second;
 }
 
 String cxx_plain_name(String s) {

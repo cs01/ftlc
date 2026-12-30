@@ -3172,6 +3172,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                                                                     : opt.x87_long_double == Options::Tri::On;
     Ftl::c_before_c23 = opt.c_before_c23;
     Ftl::strict_cxx = opt.strict && cxx;
+    // Safe C++ leaves an index it does not prove to the library's run-time check, so the built-in library has to make one.
+    if (Ftl::strict_cxx) Ftl::lex_options.hardened = true;
     Ftl::strict_safe = opt.strict && !cxx, Ftl::strict_dump = opt.strict_dump;
     Ftl::strict_check_only = opt.strict && opt.syntax_only;
     Ftl::strict_rules = opt.strict && !opt.strict_dump && !cxx;
