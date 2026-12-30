@@ -2197,6 +2197,7 @@ struct Parser::StrictBounds {
         st.zeros.push_back({v.base, pos, 0});
     }
 
+    static bool by_name(const Val& v, const Expr* x) { return v.p.counted && bare(x)->kind != ExprKind::Add && bare(x)->kind != ExprKind::Sub; }
     Val choose(const Expr* e) {
         BoundsState other;
         const u32 seq = visits[e];
@@ -2216,7 +2217,7 @@ struct Parser::StrictBounds {
                 const u32 off = slot(Known::Hold, e, 2), cnt = slot(Known::Hold, e, 3);
                 kill(off), kill(cnt);
                 // (A counted pointer by its name is no step of its own in Safe C's flow graph, so it says nothing.)
-                named |= out.p.counted && bare(x)->kind != ExprKind::Add && bare(x)->kind != ExprKind::Sub;
+                named |= by_name(out, x);
                 if (out.p.known && !impure(x)) learn_equal(lin_var(off), out.p.off), learn_equal(lin_var(cnt), out.p.cnt);
                 lower(cnt, 0);
             }
@@ -2235,8 +2236,8 @@ struct Parser::StrictBounds {
         // An arm that is null says nothing against the other.
         const bool only_c = b.p.kind == Ptr::Null || !b_runs, only_b = c.p.kind == Ptr::Null || !c_runs;
         // Where it points is known only from two arms that are not.
-        if (only_c && !only_b) return c.p.known &= !b_runs || c.p.kind != Ptr::Wide, c;
-        if (only_b) return b.p.known &= !c_runs || b.p.kind != Ptr::Wide, b;
+        if (only_c && !only_b) return c.p.known &= (!b_runs || c.p.kind != Ptr::Wide) && !by_name(c, e->c), c;
+        if (only_b) return b.p.known &= (!c_runs || b.p.kind != Ptr::Wide) && !by_name(b, e->b), b;
         v.p = b.p;
         if (b.p.kind != c.p.kind) {
             // A literal beside a string is a string.

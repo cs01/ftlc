@@ -432,7 +432,8 @@ struct NullFlow {
         auto either = [&](const PlacePair& x) { return dead[x.first] || dead[x.second]; };
         auto is_dead = [&](u32 q) { return bool(dead[q]); };
         erase_if(st->same, either);
-        erase_if(st->to, either);
+        // A new value in a named object does not change what points to it.
+        erase_if(st->to, [&](const PlacePair& x) { return dead[x.first] || (dead[x.second] && !fixed(x.second)); });
         for (Implied& x : st->flags) erase_if(x.yes, is_dead), erase_if(x.no, is_dead);
         erase_if(st->flags, [&](const Implied& x) { return dead[x.flag] || (x.yes.empty() && x.no.empty()); });
         auto value = [&](NullValue& v) {
@@ -1041,8 +1042,16 @@ struct NullFlow {
         const Expr* flag = skip_casts(e->a);
         for (; flag->kind == ExprKind::LogNot || (flag->kind == ExprKind::Eq && is_null_int(flag->b)); v.chosen_not = !v.chosen_not)
             flag = skip_casts(flag->a);
-        if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !null_volatile(flag)) v.chosen_by = root(flag->var);
+        if (flag->kind == ExprKind::Var && flag->var->ty->is_integer() && !null_volatile(flag) && !reaches(e, flag->var)) v.chosen_by = root(flag->var);
         return v;
+    }
+    // Does e change v, or take its address?
+    static bool reaches(const Expr* e, const Var* v) {
+        if (!e) return false;
+        if (e->kind == ExprKind::AddrOf || e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc)
+            if (e->a->kind == ExprKind::Var && e->a->var == v) return true;
+        if (e->kind == ExprKind::StmtExpr) return true;
+        return reaches(e->a, v) || reaches(e->b, v) || reaches(e->third(), v) || any_of(e->args(), [&](const Expr* x) { return reaches(x, v); });
     }
 
     void returns(const Expr* e, SrcLoc at, const NullValue& v) {

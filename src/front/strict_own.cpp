@@ -1343,7 +1343,12 @@ void OwnFlow::ret(u32 op) {
     }
     // Struct variables end here: their owning fields hold nothing. An '_Empties' parameter is left that way too.
     for (const auto& [k, x] : vars) {
-        if (!x.v || x.name.empty()) continue;
+        if (!x.v || x.name.empty()) {
+            // Nothing can free what a struct with no name owns: '(struct owner){0, malloc(4)}'.
+            if (!x.pointer && !x.param && OwnRules::rec(x.ty.t) && node(k) && full_field(k, {}))
+                return fail("this function fills a struct that has no name with memory it owns, so nothing can free it; declare a variable");
+            continue;
+        }
         const bool empties = x.param && OwnRules::kind(x.ty) == OwnKind::Empties;
         if (x.pointer ? !empties : x.param) continue;
         if ((!x.pointer && !OwnRules::rec(x.ty.t)) || !node(k)) continue;

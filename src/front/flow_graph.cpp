@@ -331,7 +331,9 @@ struct Parser::FlowBuilder {
         const u32 merge = valued ? add(EK::Merge, e) : none;
         cur = back;
         const bool arms = e->kind == ExprKind::Cond;
-        if (arms) cond(e->a, yes, no);
+        // Safe C's null rules look at both arms of a pointer, whatever the condition is.
+        if (arms && as_written && e->ty->is_ptr() && bare(e->a)->kind == ExprKind::Int) branch(none, yes, no);
+        else if (arms) cond(e->a, yes, no);
         else operands_of(e, yes, no);
         for (int i = 0; i < 2; ++i) {
             cur = i ? no : yes;
