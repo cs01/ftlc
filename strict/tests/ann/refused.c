@@ -5,7 +5,7 @@ typedef int _Owned oint;
 int x __bounds_proven;
 int f(int a _Pre(a > 0));
 struct _Owned bad { int x; };
-int *__counted_by(nowhere) p;
+extern int *__counted_by(nowhere) p;
 struct s { int *__counted_by(missing) p; };
 int f2(int *__counted_by(m) p, int n);
 int g(int *p) { return p[__unsafe 0]; }

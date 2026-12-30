@@ -9,11 +9,11 @@ int a[3 __single];
 enum color { RED _Nullable };
 int call(int *p) { return call(p _Nullable); }
 int ret(int *p) { return *p _Unchecked; }
-int *__counted_by(1 +) half;
-int *__counted_by() none;
+extern int *__counted_by(1 +) half;
+extern int *__counted_by() none;
 _Tagged_by(k) union outside { int x; };
 union alone { int x; } _Tagged_by(k);
-int *p2 _When(1) _Guarded_by(nolock);
+extern int *p2 _When(1) _Guarded_by(nolock);
 struct _View fwd;
 int (_Nullable paren);
 int f3(int n) { if (n) _Nullable n = 1; return n; }

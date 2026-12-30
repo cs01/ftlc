@@ -21,7 +21,7 @@ void empty(struct s *_Owned _Nullable *_Empties p);
 void reset(struct s *_Resets_pool pool);
 struct s *_Nullable _In_pool_of(pool) child(struct s *pool, struct s *_In_pool_of(pool) parent);
 void callback(int (*_Nonnull cmp)(const void *_Nonnull, const void *_Nullable b), void visit(int *_Nullable));
-int *_Nullable (*_Nonnull pick(int *_Nullable a))(int *__single b) { (void)a; return 0; }
+int *_Nullable (*_Nonnull pick(int *_Nullable a))(int *__single b) { (void)a; return pick(0); }
 void qsort2(void *__sized_by(n *size) base, size_t n, size_t size, int (*_Nonnull)(const void *_Nonnull, const void *));
 struct _Capability("mutex") mutex { int state; } lock;
 void lock_it(struct mutex *m) _Acquires(m);

@@ -307,6 +307,8 @@ struct Parser::StrictNull {
     // function may be stored only in a type that asks no more of it.
     void check_function_type(const Expr* from, const StrictType* to, const Type* t, SrcLoc loc) {
         if (!settled || !t || !t->is_ptr() || t->base->kind != TypeKind::Func || is_null_int(skip_casts(from))) return;
+        // A 'void *' says nothing of parameters; whether it may become a function is the cast rule's.
+        if (!from->ty->is_ptr() || from->ty->base->kind != TypeKind::Func) return;
         const Type* ft = t->base;
         const StrictFn* want = to ? to->fn : nullptr;
         types(from, 0, [&](const StrictType* s, int) {

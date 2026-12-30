@@ -29,11 +29,14 @@
 34: type name int**: [1] _Nullable
 35: type name int*: [0] _Nonnull
 36: value __unsafe_forge_single:
+37: local many: [0] _Nullable
 37: value __unsafe_forge_bidi_indexable: 4 * sizeof *q
 38: value __unsafe_forge_null_terminated:
 39: value __null_terminated_to_indexable:
 40: value __unsafe_null_terminated_to_indexable:
 41: value __unsafe_null_terminated_from_indexable:
+42: local __safec_p: [1] _Nullable
+42: local __safec_t: [0] _Nullable
 42: value _Take:
 43: type name int*[]: [0] _Nonnull
 46: function slice: param 0 out {[0] __counted_by(n) -> param 1}

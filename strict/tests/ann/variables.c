@@ -1,7 +1,7 @@
 typedef __SIZE_TYPE__ size_t;
 int count;
-int *__counted_by(count) table;
-int *_Nullable first, *second, *_Nonnull *_Nullable third;
+extern int *__counted_by(count) table;
+extern int *_Nullable first, *second, *_Nonnull *_Nullable third;
 extern char *_Null_unspecified seen;
 char *seen; // keeps the annotation above
 int *_Nonnull elems[3] = {&count, &count, &count};
@@ -34,14 +34,14 @@ void *casts(void *_Nullable p, int *q) {
   int *_Nullable *deep = (int *_Nullable *)p;
   int *same = (int *_Nonnull)q;
   int *one = __unsafe_forge_single(int *, p);
-  int *many = __unsafe_forge_bidi_indexable(int *, p, 4 * sizeof *q);
+  int *_Nullable many = __unsafe_forge_bidi_indexable(int *, p, 4 * sizeof *q);
   const char *str = __unsafe_forge_null_terminated(const char *, p);
   const char *idx = __null_terminated_to_indexable(str);
   idx = __unsafe_null_terminated_to_indexable(str);
   idx = __unsafe_null_terminated_from_indexable(idx, 0);
   one = _Take(many);
   int *lit = (int *_Nonnull[]){q}[0];
-  return deep ? same : (void)idx, (void)lit, one;
+  return deep ? same : (void)idx, (void)lit, (void)one, same;
 }
 void slice(const unsigned char *__counted_by(n) out, size_t n, size_t at) {
   _Slice(const unsigned char, from, out, at, 4);
