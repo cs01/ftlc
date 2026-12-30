@@ -183,6 +183,7 @@ static bool names_var(const Expr* e, const Var* v) {
 Expr* Parser::assignment() {
     usize l0 = pos_, lt = temps_.size(), le = exc_calls_.size();
     Expr* l = conditional();
+    if (strict_.const_read_at > l0 && l->ty->is_ptr()) [[unlikely]] strict_.const_offsets.insert(l);
     if (Tok k = peek().kind; k != Tok::Assign && (k < Tok::PlusEq || k > Tok::ShrEq)) return l;
     return assignment_op(l, l0, lt, le);
 }
@@ -1012,7 +1013,8 @@ bool Parser::cond_no_common(const Expr* a, const Expr* b) {
 
 bool Parser::null_ptr_const(const Expr* e) {
     while (e->kind == ExprKind::Cast) e = e->a;
-    return e->kind == ExprKind::Int && e->ival == 0;
+    // 'spelled': the value of 'const int zero = 0;', which is no null pointer constant in C (--strict).
+    return e->kind == ExprKind::Int && e->ival == 0 && !e->spelled;
 }
 
 Type* Parser::composite_ptr(Type* a, Type* b) {
@@ -4014,7 +4016,12 @@ Expr* Parser::var_value(Var* v, SrcLoc loc, i64 entry_value) {
     if (v->header_static == 2 || v->name == sym_placeholder_) [[unlikely]]
         v = var_value_rare(v, loc);
     if (v->const_init) {
-        if (!address_of()) return folded_const(v, loc);
+        const bool read = strict_rules && !cxx() && strict_.const_vars.contains(v);
+        if (read) strict_.const_read_at = pos_;
+        if (!address_of()) {
+            Expr* e = folded_const(v, loc);
+            return e->spelled = read, e;
+        }
         if (lambdas_.empty() && !v->global && !v->nttp && fn_ && fn_->cls && fn_->cls->is_struct()
             && fn_->cls->sd->is_closure && !unevaluated() && !in_runtime() && !contains(fn_->locals, v)) [[unlikely]]
             fatal(loc, "'{}' is not captured", String(interner().name(v->name)));

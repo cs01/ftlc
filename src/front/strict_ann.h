@@ -201,6 +201,11 @@ struct StrictTables {
     Vec<Address> addresses; // since the last function
     UnorderedMap<const Expr*, const Expr*> address_of; // the value of an '&' to its operand
 
+    // C: 'const int n = 4;' is a variable to Safe C, though this parser puts its value where it is read.
+    UnorderedSet<const Var*> const_vars;
+    usize const_read_at = 0; // the token after the last such read
+    UnorderedSet<const Expr*> const_offsets; // pointers that were worked out with one
+
     struct StringUse {
         bool kept = false;
         Vec<Pair<const Func*, u32>> passed;

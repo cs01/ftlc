@@ -1362,7 +1362,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                     const Expr* old = x->args()[0];
                     while (old->kind == ExprKind::Cast && old->a->ty->is_ptr()) old = old->a;
                     Type* ob = old->ty->is_ptr() ? Types::unqual(old->ty->base) : nullptr;
-                    if (!ob || !(same_type(ob, tb) || (strict_plain(ob) && plain_to && strict_may_alias(ob, tb)))) return false;
+                    if (!ob || !same_type(ob, tb)) return false;
                 }
                 if (holds)
                     why = "'" + Types::display(tb) + "' holds pointers, and the memory '" + String(n) + "' " + (n == "aligned_alloc" ? "returns" : "adds")

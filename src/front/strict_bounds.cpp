@@ -1364,7 +1364,7 @@ struct Parser::StrictBounds {
         if (auto i = find(st.ptrs, l.at, &PtrInfo::at); l.at && i != st.ptrs.end()) {
             if (i->obj) v.p.obj = i->obj;
             v.p.base = i->base ? i->base : l.at, v.p.local = i->local, v.p.mem = i->mem, v.p.from = i->from;
-            if (i->mem == Mem::Alloc && !(var && newly.contains(var) && !stale.contains(var))) v.p.mem = Mem::Any;
+            if (i->mem == Mem::Alloc && !(var && !s.count && newly.contains(var) && !stale.contains(var))) v.p.mem = Mem::Any;
         }
         return v;
     }
@@ -1627,7 +1627,7 @@ struct Parser::StrictBounds {
                 // 0 or 1: which one says nothing of what was compared. A '!' is any int.
                 BoundsState no;
                 const u32 seq = visits[e];
-                split(e, no, false);
+                split(e, no);
                 visits[e] = seq;
                 join(st, no);
                 if (e->spelled) return v.n = any_value(e), v;
@@ -1810,7 +1810,9 @@ struct Parser::StrictBounds {
         const Type *t = e->ty, *from = e->a->ty;
         if (t->is_ptr()) {
             if (forge) return forged(e, *forge, v);
-            if (!from->is_ptr() && !(e->a->kind == ExprKind::Int && !e->a->ival)) {
+            const Expr* zero = e->a;
+            while (zero->kind == ExprKind::Cast && zero->ty->is_integer() && zero->a->ty->is_integer()) zero = zero->a;
+            if (!from->is_ptr() && !(zero->kind == ExprKind::Int && !zero->ival)) {
                 v = {};
                 if (t->base->kind != TypeKind::Func) v.p.kind = Ptr::Unsafe;
                 return v;
@@ -1888,13 +1890,13 @@ struct Parser::StrictBounds {
     // ---- Conditions
 
     // Runs a condition. The state becomes the one where it holds; 'no' gets the other.
-    // apart: the condition branches by itself, so 'a || b' is known by what a and b each say. Under a '!' or as a
-    // value it is one number: only 'both' of '&&' and 'neither' of '||' say anything.
-    void split(const Expr* e, BoundsState& no, bool apart = true) {
+    // This is the condition as one number: of 'a && b' only that both hold says anything, of 'a || b' only that neither
+    // does. 'test' is for one that branches by its parts.
+    void split(const Expr* e, BoundsState& no) {
         switch (e->kind) {
             case ExprKind::LogNot: {
                 BoundsState yes;
-                split(e->a, yes, false);
+                split(e->a, yes);
                 no = std::move(st), st = std::move(yes);
                 return;
             }
@@ -1903,29 +1905,29 @@ struct Parser::StrictBounds {
                 // 'on' is where b is asked, 'off' where a already decided.
                 const bool both = e->kind == ExprKind::LogAnd;
                 BoundsState off;
-                split(e->a, off, apart);
+                split(e->a, off);
                 if (!both) swap(st, off);
                 BoundsState on = st;
-                split(e->b, no, apart);
+                split(e->b, no);
                 if (!both) swap(st, no);
-                if (!apart) no = impure(e->b) ? joined(st, no) : std::move(on);
+                no = impure(e->b) ? joined(st, no) : std::move(on);
                 join(no, off);
                 if (!both) swap(st, no);
                 return;
             }
-            case ExprKind::Comma: return void((eval(e->a), split(e->b, no, apart)));
+            case ExprKind::Comma: return void((eval(e->a), split(e->b, no)));
             case ExprKind::Cast:
                 if (e->ty->is_integer() && !e->spelled && e->a->ty->is_integer() && (e->ty->kind == TypeKind::Bool || e->ty->size >= e->a->ty->size))
-                    return split(e->a, no, apart);
+                    return split(e->a, no);
                 break;
             case ExprKind::Call:
                 if (e->fn && interner().name(e->fn->name).starts_with("__builtin_expect") && !e->args().empty())
-                    return split(e->args()[0], no, false);
+                    return split(e->args()[0], no);
                 break;
             case ExprKind::Eq:
                 // How the parser writes '!x'.
                 if (e->spelled && e->b->kind == ExprKind::Int && !e->b->ival && e->a->ty->is_integer() && !wide_call(e->a)) {
-                    split(e->a, no, false);
+                    split(e->a, no);
                     return swap(st, no);
                 }
                 [[fallthrough]];
@@ -1943,18 +1945,63 @@ struct Parser::StrictBounds {
         not_the_end(e), differ(v.n, lin(0));
         swap(st, no), learn_equal(v.n, lin(0)), note_zero(e), swap(st, no);
     }
-    // A whole condition. What its parts say is learned twice: the later ones can make more of the first.
+    static bool logical(const Expr* e) { return e->kind == ExprKind::LogAnd || e->kind == ExprKind::LogOr; }
+    static u32 parts(const Expr* e) { return logical(e) ? parts(e->a) + parts(e->b) : 1; }
+    // A whole condition, which branches after each part of its '&&' and '||'.
     void test(const Expr* e, BoundsState& no) {
-        split(e, no);
         const Expr* x = e;
-        while (x->kind == ExprKind::Cast && !x->spelled) x = x->a;
-        if ((x->kind != ExprKind::LogAnd && x->kind != ExprKind::LogOr) || impure(x)) return;
-        const bool both = x->kind == ExprKind::LogAnd, was = exchange(settled, false);
-        BoundsState other = no, rest;
-        if (!both) swap(st, other);
-        split(x, rest);
-        if (!both) st = std::move(rest), swap(st, other), no = std::move(other);
+        while (x->kind == ExprKind::Cast && !x->spelled && x->a->ty->is_integer()) x = x->a;
+        if (!logical(x)) return split(e, no);
+        chain(x, no, x, true);
+    }
+    // told: what is assumed again on the way out of e's last part. For 'a && b && c' that is a; then a and b; then all
+    // three, so a is learned again once b is known, but never once only c is. A stronger order would prove what Safe C can't.
+    void chain(const Expr* e, BoundsState& no, const Expr* told, bool whole) {
+        if (logical(e)) {
+            const bool both = e->kind == ExprKind::LogAnd;
+            BoundsState off;
+            chain(e->a, off, e->a, false);
+            if (!both) swap(st, off);
+            chain(e->b, no, told, whole);
+            join(both ? no : st, off);
+            return;
+        }
+        // (On the way to the rest of the condition only 'told' is assumed, which may say nothing of e.)
+        const bool says_true = whole || leads(told, e, true), says_false = whole || leads(told, e, false);
+        const BoundsState before = says_true && says_false ? BoundsState() : st;
+        split(e, no);
+        if (!says_true) rerun(e, before);
+        if (!says_false) swap(st, no), rerun(e, before), swap(st, no);
+        const u32 n = parts(told);
+        if (n < 3 || n > 32 || impure(told)) return;
+        const bool was = exchange(settled, false);
+        again(told, true, whole);
+        swap(st, no), again(told, false, whole), swap(st, no);
         settled = was;
+    }
+    // Whether 'told' being true (or false) says the same of its last part e.
+    static bool leads(const Expr* told, const Expr* e, bool truth) {
+        for (; told != e; told = told->b)
+            if ((told->kind == ExprKind::LogAnd) != truth) return false;
+        return true;
+    }
+    void rerun(const Expr* e, const BoundsState& before) {
+        const bool was = exchange(settled, false);
+        st = before, eval(e), settled = was;
+    }
+    void again(const Expr* told, bool truth, bool whole) {
+        assume(told, truth);
+        for (; whole && logical(told); assume(told, truth)) told = told->b;
+    }
+    void assume(const Expr* e, bool truth) {
+        if (!st.live) return;
+        if (logical(e)) {
+            if ((e->kind == ExprKind::LogAnd) == truth) assume(e->a, truth), assume(e->b, truth);
+            return;
+        }
+        BoundsState no;
+        split(e, no);
+        if (!truth) st = std::move(no);
     }
     // Learns a != b.
     void differ(const Lin& a, const Lin& b) {
@@ -2028,7 +2075,7 @@ struct Parser::StrictBounds {
         BoundsState other;
         const u32 seq = visits[e];
         bool named = false;
-        split(e->a, other);
+        test(e->a, other);
         Val v;
         auto arm = [&](const Expr* x, Val& out) {
             out = eval(x);
@@ -2244,7 +2291,9 @@ struct Parser::StrictBounds {
         if (in_sight && x.known && constant(x.cnt) && constant(end) && bytes.written && end.c > x.cnt.c)
             return flat(loc, "'{}' has {} bytes here, and its count says {}", text(src), x.cnt.c - x.off.c, bytes.c);
         if (!proven) return;
-        if (x.known && end.ok && proves(times(x.off, -1)) && proves(times(bytes, -1)) && below(end, x.cnt)) return;
+        // What is left after the start is a value of its own: 8 - s is not one the prover works with.
+        if (x.known && proves(times(x.off, -1)) && below(x.off, x.cnt) && proves(times(bytes, -1)))
+            if (const Lin left = constant(x.cnt) && p.strict_.const_offsets.contains(src) ? unknown() : sub(x.cnt, x.off); left.ok && below(bytes, left)) return;
         if (site.callee.empty())
             unproven(loc, "cannot prove that '{}' holds as many elements as its count says; assign a count it is known to hold", text(src));
         else
@@ -2456,12 +2505,9 @@ struct Parser::StrictBounds {
             move(v, e->a, lin(e->ival), unit_of(t), e->loc, false);
             v.p.obj = 0;
             store(e, e->a, l, v);
-            // The old pointer, as seen from the new one.
+            // Safe C does not say where 'p++' was: write '*p' and count it up after.
             out = old;
-            if (old.p.known && l.at && said_place(l.at).kind == Ptr::Wide && !said_place(l.at).count) {
-                const Val now = load(e->a, l);
-                out.p.off = plus(now.p.off, -e->ival), out.p.cnt = now.p.cnt;
-            }
+            out.p.known &= old.p.kind != Ptr::Wide;
             out.p.obj = 0, out.p.base = old.p.kind == Ptr::Terminated ? 0 : old.p.base;
             end(e);
             return post ? out : load(e->a, l);
@@ -2471,13 +2517,12 @@ struct Parser::StrictBounds {
             made_up(e->loc, "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
         const Lin next = plus(v.n, e->ival);
         const bool exact = fits(next, t);
-        if (post && !exact) out.n = held(v.n, e, 5);
         v.n = exact ? next : unknown();
         if (exact && followed(l.at) && places[l.at].kind == Cell::Root) shift(num(l.at), e->ival);
         else store(e, e->a, l, v);
         const Lin now = followed(l.at) ? lin_var(num(l.at)) : any_value(e);
         if (!post) out.n = now;
-        else if (exact) out.n = followed(l.at) ? plus(now, -e->ival) : any_value(e);
+        else out.n = exact && followed(l.at) ? plus(now, -e->ival) : any_value(e); // 'c--' that may wrap says nothing of c
         end(e);
         return out;
     }
@@ -3523,6 +3568,8 @@ struct Parser::StrictBounds {
     void arrive(i64 label) {
         BoundsState& at = labels.try_emplace(label, dead()).first->second;
         BoundsState next = pass > 3 || contains(passed, label) ? widened(at, st) : joined(at, st);
+        // What still changes is given up on: a state with no facts is always right.
+        if (pass > 12 && !same_state(next, at)) next = {};
         if (!same_state(next, at)) at = std::move(next), changed = true;
     }
 
@@ -3690,6 +3737,13 @@ struct Parser::StrictBounds {
         (none_yet || news ? newly : stale).insert(e->a->var);
     }
     // A variable whose address goes anywhere but straight into an access can be reached by others.
+    // The address of the place r is taken.
+    void reaches(const Expr* r) {
+        auto& in = r->ty->kind == TypeKind::Array ? decays : escapes;
+        while (r->kind == ExprKind::Member || (r->kind == ExprKind::Deref && index_of(r) && index_of(r)->a->kind == ExprKind::AddrOf)) r = r->kind == ExprKind::Member ? r->a : index_of(r)->a->a;
+        if (r->kind == ExprKind::Deref && r->a->kind == ExprKind::Var && r->a->var->ty->kind == TypeKind::Ref) r = r->a;
+        if (r->kind == ExprKind::Var) in.insert(r->var);
+    }
     void look_over(const Expr* e) {
         if (!e) return;
         if (e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc) note_write(e);
@@ -3698,6 +3752,8 @@ struct Parser::StrictBounds {
         // 'q += 1' is q = q + 1: q still points into what it started with.
         if (e->kind == ExprKind::Assign && e->a->kind == ExprKind::Var && !(e->b->a && bare(e->b)->a && bare(bare(e->b)->a)->kind == ExprKind::Var && bare(bare(e->b)->a)->var == e->a->var))
             assigned.insert(e->a->var);
+        // '&v.a[i]' arrives as v.a + i, but it is the address of a part of v.
+        if (auto it = p.strict_.address_of.find(e); it != p.strict_.address_of.end() && e->kind != ExprKind::AddrOf) reaches(it->second);
         if (e->kind == ExprKind::Deref) {
             const Expr* a = e->a;
             if ((a->kind == ExprKind::Add || a->kind == ExprKind::Sub) && a->ty->is_ptr()) {
@@ -3707,12 +3763,7 @@ struct Parser::StrictBounds {
             if (a->kind == ExprKind::AddrOf) return look_over(a->a);
             return look_over(a);
         }
-        if (e->kind == ExprKind::AddrOf) {
-            const Expr* r = e->a;
-            while (r->kind == ExprKind::Member || (r->kind == ExprKind::Deref && index_of(r) && index_of(r)->a->kind == ExprKind::AddrOf)) r = r->kind == ExprKind::Member ? r->a : index_of(r)->a->a;
-            if (r->kind == ExprKind::Deref && r->a->kind == ExprKind::Var && r->a->var->ty->kind == TypeKind::Ref) r = r->a;
-            if (r->kind == ExprKind::Var) (e->a->ty->kind == TypeKind::Array ? decays : escapes).insert(r->var);
-        }
+        if (e->kind == ExprKind::AddrOf) reaches(e->a);
         look_over(e->a), look_over(e->b), look_over(e->third());
         for (const Expr* a : e->args()) look_over(a);
         look_over(e->body_stmt());

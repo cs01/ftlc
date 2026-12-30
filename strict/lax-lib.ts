@@ -29,7 +29,7 @@ async function compile(who: Who, mode: Mode, files: string[]): Promise<string[]>
     let next = 0;
     await Promise.all(Array.from({ length: JOBS }, async () => {
       for (let i; (i = next++) < files.length;) {
-        const p = Bun.spawn([safecc, `-fsafe-c-bounds=${mode}`, "-fsyntax-only", "-ferror-limit=0", "-w", files[i]], {
+        const p = Bun.spawn([safecc, "-funsigned-char" /* as on Linux arm64 */, `-fsafe-c-bounds=${mode}`, "-fsyntax-only", "-ferror-limit=0", "-w", files[i]], {
           env: { ...process.env, SDKROOT: sdk }, stderr: "pipe", stdout: "ignore", cwd: work });
         out[i] = await new Response(p.stderr).text() + `\nexit ${await p.exited}\n`;
       }
@@ -38,19 +38,24 @@ async function compile(who: Who, mode: Mode, files: string[]): Promise<string[]>
   }
   const flags = who === "plain" ? "-include /w/strict/include/safec.h"
     : `--strict --strict-bounds=${mode} -include /w/strict/include/safec.h`;
-  const script = `${work}/run${round}.sh`;
-  writeFileSync(script,
-    `cd /w/build/lax-c/${id}\none() { timeout 60 /w/build/${FTLC} ${flags} -w -fsyntax-only -ferror-limit=0 $1 > /tmp/$1.out 2>&1; echo "exit $?" >> /tmp/$1.out; }\n` +
-    `export -f one\nxargs -P ${JOBS} -I{} bash -c 'one {}'\ncd /tmp; for f in *.out; do echo "@@@ $f"; cat $f; done\n`);
+  const script = `mkdir -p /tmp/o; cd /w/build/lax-c/${id}\none() { timeout 60 /w/build/${FTLC} ${flags} -w -fsyntax-only -ferror-limit=0 $1 > /tmp/o/$1.out 2>&1; echo "exit $?" >> /tmp/o/$1.out; }\n` +
+    `export -f one\nxargs -P ${JOBS} -I{} bash -c 'one {}'\ncd /tmp/o; for f in *.out; do echo "@@@ $f"; cat $f; done\n`;
+  // The container's view of a folder made just now may be a moment behind.
+  for (let left = 8;; left--) {
+    const out = await contained(script, files);
+    if (out) return out;
+    if (!left) throw new Error(`ftlc did not run on all of ${files[0]} ...`);
+    await Bun.sleep(300);
+  }
+}
+
+async function contained(script: string, files: string[]): Promise<string[] | undefined> {
   const p = Bun.spawn(["podman", "run", "--rm", "-i", "--network", "none", "-v", `${top}:/w`, "-e", "FTLC_NOCACHE=1", "ftlc-llvm",
-    "bash", `/w/build/lax-c/${id}/run${round}.sh`], { stdin: new Blob([files.join("\n") + "\n"]), stderr: "inherit", stdout: "pipe" });
+    "bash", "-c", script], { stdin: new Blob([files.join("\n") + "\n"]), stderr: "inherit", stdout: "pipe" });
   const said = new Map<string, string>();
   for (const part of (await new Response(p.stdout).text()).split(/^@@@ /m)) said.set(part.slice(0, part.indexOf("\n")), part.slice(part.indexOf("\n") + 1));
-  return files.map((f) => {
-    const t = said.get(`${f}.out`);
-    if (!t || /no such file|cannot open/i.test(t)) throw new Error(`ftlc did not run on ${f}: ${t}`);
-    return t;
-  });
+  const all = files.map((f) => said.get(`${f}.out`));
+  return all.every((t) => t && !/no such file|cannot open/i.test(t)) ? (all as string[]) : undefined;
 }
 
 let round = 0;

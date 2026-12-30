@@ -522,6 +522,8 @@ static bool lib_header(const Func* f) {
 // Something the ownership rules have nothing to say about, so a block that says '__unsafe' does not allow it: only a whole function does.
 void Parser::strict_unruled(SrcLoc loc, StringView op) {
     if (!strict_rules || cxx() || soft_depth || in_runtime() || !fn_ || strict_unsafe(fn_) || diag_line_in_system_header(loc.line)) return;
+    if (op == "a variable-length array")
+        return strict_own().later.push_back({loc, "a variable-length array has no ownership rule: give the array a constant size, or use 'malloc'"});
     const bool believed = op == "__builtin_assume" || op == "__builtin_unreachable" || op == "unreachable";
     strict_own().later.push_back({loc, "'" + String(op) + (believed
         ? "' is believed, and nothing checks it: call 'abort()' where the program must not get to"
