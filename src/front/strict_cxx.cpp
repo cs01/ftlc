@@ -125,8 +125,9 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     if (strict_dump && !diag_line_in_system_header(f->loc.line)) strict_cxx_dump(f, body);
     CxxTypes types{*this, {}, {}};
     const CxxCallee& me = types.callee(f);
-    if (me.system || me.unsafe || in_runtime() || f->implicit || f->defaulted) return;
+    if (me.system || in_runtime() || f->implicit || f->defaulted) return;
     CxxRules rules{*this, f, types, {}};
+    if (me.unsafe) return rules.unsafe_signature();
     rules.signature(pos_ ? toks_[pos_ - 1].loc() : f->loc, falls_through(body));
     rules.stmt(body);
     rules.coroutine(body);

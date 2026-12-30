@@ -252,28 +252,6 @@ struct CxxRules {
         }
     }
 
-    // Where parameter i of the function is written: facts know it for annotated functions, the tokens for the others.
-    SrcLoc param_loc(const CxxFnFacts* facts, usize i) {
-        if (facts) return i < facts->param_locs.size() ? facts->param_locs[i] : fn->loc;
-        const auto& t = p.toks_;
-        usize k = p.user_start_; // library tokens before it can have the same line and column
-        while (k < t.size() && !(t[k].loc().line == fn->loc.line && t[k].loc().col == fn->loc.col)) ++k;
-        while (k < t.size() && t[k].kind != Tok::LParen && t[k].kind != Tok::Semi) ++k;
-        if (k >= t.size() || t[k].kind != Tok::LParen) return fn->loc;
-        SrcLoc at = fn->loc;
-        int depth = 0, angles = 0;
-        for (++k; k < t.size(); ++k) {
-            const Tok w = t[k].kind;
-            if (!depth && !angles && (w == Tok::Comma || w == Tok::RParen)) {
-                if (!i-- || w == Tok::RParen) return at;
-                continue;
-            }
-            depth += (w == Tok::LParen || w == Tok::LBrace || w == Tok::LBrack) - (w == Tok::RParen || w == Tok::RBrace || w == Tok::RBrack);
-            angles += w == Tok::Lt ? 1 : w == Tok::Gt ? -1 : w == Tok::Shr && angles ? -min(angles, 2) : 0;
-            if (w == Tok::Ident && !depth && !angles) at = t[k].loc();
-        }
-        return fn->loc;
-    }
     void callables(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, usize self, usize first, usize n) {
         const bool wraps = obj && obj->name == "std::function" && (c.ctor || c.op_assign);
         for (usize i = first; i < n; ++i) {
@@ -358,7 +336,7 @@ struct CxxRules {
         }
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* t = fn->ty->params[i];
-            const SrcLoc at = param_loc(facts, i - fn->hidden);
+            const SrcLoc at = ty.param_loc(fn, facts, i - fn->hidden);
             if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.shareable(t)))
                 report(at, "the coroutine could write through this later, while its caller has a reference to the same object: take it by value or by const reference");
             else if (task && ty.borrows(t) && !ty.sendable(t))
@@ -417,7 +395,75 @@ struct CxxRules {
         stmt(s->init), stmt(s->body), stmt(s->else_stmt());
         for (const Stmt* x : s->list()) stmt(x);
     }
+    // Whether the body hands parameter i on with std::forward or std::move.
+    bool passes_on(usize i) {
+        const Var* v = i < fn->params.size() ? fn->params[i] : nullptr;
+        bool found = false;
+        std::function<void(const Expr*)> in = [&](const Expr* x) {
+            if (!x || found) return;
+            if (x->kind == ExprKind::Call && x->fn && x->args().size() == 1 && cxx_one_of(ty.callee(x->fn).member, {"forward", "move"}) && strip(x->args()[0])->kind == ExprKind::Var
+                && strip(x->args()[0])->var == v)
+                found = true;
+            if (x->kind == ExprKind::Var && x->var == v && (x->xvalue || cxx_unit.xvalues.contains(CxxUnit::key(x->loc)))) found = true;
+            in(x->a), in(x->b);
+            for (const Expr* y : x->args()) in(y);
+        };
+        std::function<void(const Stmt*)> each = [&](const Stmt* s) {
+            if (!s) return;
+            in(s->expr), each(s->init), each(s->body), each(s->else_stmt());
+            for (const Stmt* x : s->list()) each(x);
+        };
+        each(fn->body);
+        return found || !v;
+    }
+    // What callers are checked against holds for an __unsafe function too.
+    void unsafe_signature() {
+        const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
+        const Type* r = ty.callee(fn).sret > 0 ? fn->ty->params[0]->base : fn->ty->base;
+        const CxxClass* in = fn->cls ? ty.cls(CxxTypes::bare(fn->cls)) : nullptr;
+        if ((in && in->unsafe) || !facts) return;
+        const CxxClass* k = ty.cls(r);
+        if (fn->is_ctor) {
+            if (in && in->view && !in->std && !in->closure) say(fn->loc, "this constructor says what the view borrows, so it has to be checked: remove __unsafe from it");
+            return;
+        }
+        if (!(r->kind == TypeKind::Ref || (r->kind == TypeKind::Ptr && r->base->kind != TypeKind::Func) || (k && k->view)) || facts->bound || !facts->binds.empty()
+            || interner().name(fn->method) == "operator=")
+            return;
+        bool scalars = !fn->cls || fn->is_static;
+        for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) scalars &= fn->ty->params[i]->is_arith();
+        if (scalars && r->kind != TypeKind::Struct && CxxTypes::is_const(r->base)) return;
+        say(fn->loc, "this returns a borrow and callers go by its declaration, which does not say of what: annotate the parameter it comes from (or this) [[clang::lifetimebound]]");
+    }
+    // As report, inside __unsafe too.
+    void say(SrcLoc at, const String& text) {
+        if (cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line) && reported.insert(at.line).second) error(at, "{}", text);
+    }
+    void declaration() {
+        const StringView n = interner().name(fn->method ? fn->method : fn->name);
+        const usize params = fn->ty->params.size() - fn->hidden;
+        const Type* r = ty.callee(fn).sret > 0 ? fn->ty->params[0]->base : fn->ty->base;
+        const Type* last = params ? fn->ty->params.back() : nullptr;
+        if (fn->ty->variadic) report(fn->loc, "nothing checks the type or number of a C variadic function's arguments: use a variadic template");
+        if (fn->cls && n == "operator=" && params == 1 && last->kind == TypeKind::Ref && CxxTypes::pointee(last) == CxxTypes::bare(fn->cls))
+            report(fn->loc, "the library assigns objects to themselves, which this may not handle: write = default and let each member assign itself");
+        if (fn->cls && fn->method == S_dtor && fn->noexcept_false) report(fn->loc, "a destructor that throws leaves a container holding a destroyed element: report the error another way");
+        if (fn->cls && n.starts_with("operator ") && !n.starts_with("operator new") && !n.starts_with("operator delete") && !n.starts_with("operator \"") && !n.starts_with("operator co_await")
+            && ty.borrows(r))
+            report(fn->loc, "the borrow checks do not see implicit conversions: write a named method that returns this view");
+        const CxxClass* k = ty.cls(CxxTypes::pointee(r));
+        if (k && cxx_one_of(k->name, {"std::back_insert_iterator", "std::front_insert_iterator", "std::insert_iterator", "std::ostream_iterator", "std::istream_iterator"}))
+            report(fn->loc, "this iterator keeps a reference to its container, which nothing follows out of the function: use it where it is made, or return the container");
+        const String own = cxx_bare_name(n);
+        bool alias = own == "iter_swap" || own == "iter_move";
+        if (own == "swap" && params + (fn->cls && !fn->is_static) == 2) {
+            const Type* x = fn->cls && !fn->is_static ? fn->cls : fn->ty->params[usize(fn->hidden)];
+            alias = CxxTypes::pointee(x) == CxxTypes::pointee(last) || last->kind != TypeKind::Ref || CxxTypes::is_const(last->base);
+        }
+        if (alias) report(fn->loc, "the library calls this with an object and itself, which it may not handle: use the standard one, which moves member by member");
+    }
     void signature(SrcLoc end, bool falls) {
+        declaration();
         const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
         const Type* r = fn->ty->base;
         const String n = String(interner().name(fn->name));
@@ -439,12 +485,16 @@ struct CxxRules {
             const Type* pt = fn->ty->params[i];
             // What it may be pointed at is written.
             if (facts && std::ranges::any_of(facts->stores, [&](auto& x) { return i - fn->hidden < facts->params.size() && x.second == facts->params[i - fn->hidden]; })) continue;
-            if (pt->kind != TypeKind::Ref || pt->copy_in || pt->rref || !ty.param_writes(fn, i)) continue;
+            if (pt->kind != TypeKind::Ref || pt->copy_in || !ty.param_writes(fn, i)) continue;
             const Type* t = CxxTypes::pointee(pt);
             const CxxClass* k = ty.cls(t);
-            if ((t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func) || (k && k->view && !k->closure && !k->name.starts_with("std::pmr")))
-                report(param_loc(facts, i - fn->hidden),
-                       "through this parameter the function could make the caller's view point at something shorter-lived: return the new view");
+            if (!((t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func) || ty.borrows(t)) || (k && (k->closure || k->unsafe || k->name.starts_with("std::pmr")))) continue;
+            // A span or string_view, or a container of them, checks its bounds however it is changed, and the body is checked for what it stores.
+            auto checked = [&](const Type* v) { const CxxClass* q = ty.cls(v); return q && (q->name == "std::span" || q->name == "std::basic_string_view"); };
+            if (!pt->rref && (checked(t) || (k && k->std && k->owner && checked(CxxTypes::element_of(t))))) continue;
+            if (pt->rref && fn->inst_of && !passes_on(i)) continue;
+            report(ty.param_loc(fn, facts, i - fn->hidden),
+                   "through this parameter the function could make the caller's view point at something shorter-lived: return the new view");
         }
     }
 };

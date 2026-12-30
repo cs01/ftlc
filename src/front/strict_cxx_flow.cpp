@@ -147,6 +147,12 @@ struct CxxTypes {
         const CxxClass* k = cls(pointee(t));
         return k && k->facts && k->facts->shareable;
     }
+    static const Type* element_of(const Type* t) {
+        if (t->is_struct() && t->sd)
+            for (auto& [n, a] : t->sd->bindings)
+                if (a.ty) return a.ty;
+        return t;
+    }
     // Whether changing a value of this type can free memory.
     bool owns(const Type* t, int depth = 0) {
         t = bare(t);
@@ -221,6 +227,28 @@ struct CxxTypes {
         return false;
     }
     // Whether f may write through its parameter i (counting hidden ones).
+    // Where parameter i of the function is written: facts know it for annotated functions, the tokens for the others.
+    SrcLoc param_loc(const Func* fn, const CxxFnFacts* facts, usize i) {
+        if (facts) return i < facts->param_locs.size() ? facts->param_locs[i] : fn->loc;
+        const auto& t = p.toks_;
+        usize k = p.user_start_; // library tokens before it can have the same line and column
+        while (k < t.size() && !(t[k].loc().line == fn->loc.line && t[k].loc().col == fn->loc.col)) ++k;
+        while (k < t.size() && t[k].kind != Tok::LParen && t[k].kind != Tok::Semi) ++k;
+        if (k >= t.size() || t[k].kind != Tok::LParen) return fn->loc;
+        SrcLoc at = fn->loc;
+        int depth = 0, angles = 0;
+        for (++k; k < t.size(); ++k) {
+            const Tok w = t[k].kind;
+            if (!depth && !angles && (w == Tok::Comma || w == Tok::RParen)) {
+                if (!i-- || w == Tok::RParen) return at;
+                continue;
+            }
+            depth += (w == Tok::LParen || w == Tok::LBrace || w == Tok::LBrack) - (w == Tok::RParen || w == Tok::RBrace || w == Tok::RBrack);
+            angles += w == Tok::Lt ? 1 : w == Tok::Gt ? -1 : w == Tok::Shr && angles ? -min(angles, 2) : 0;
+            if (w == Tok::Ident && !depth && !angles) at = t[k].loc();
+        }
+        return fn->loc;
+    }
     bool param_writes(const Func* f, usize i) {
         const Type* t = f->ty->params[i];
         if (t->kind != TypeKind::Ref && t->kind != TypeKind::Ptr) return writes(t);
@@ -775,6 +803,23 @@ struct CxxFlow {
                     // It holds one value, which this replaces.
                     if (fallible(obj) && k == first) st.held.erase(h.loan.place.root);
                     keep(h.loan.place.root, inner[k], e->args()[k]->loc);
+                }
+            }
+        // Through a pointer or a span a function may store what the other arguments point to, unless it says what it stores.
+        // Through a reference its own body is checked for that.
+        if (!c.std && !c.system && !(c.facts && !c.facts->stores.empty()))
+            for (usize i = first; i < n; ++i) {
+                const Type* pt = f->ty->params[i];
+                const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
+                const bool span = k && k->name == "std::span" && k->writes, ptr = pt->kind == TypeKind::Ptr && !CxxTypes::is_const(pt->base);
+                if (!(span || ptr) || !ty.borrows(span ? CxxTypes::element_of(CxxTypes::pointee(pt)) : pt->base)) continue;
+                for (usize j = first; j < n; ++j) {
+                    if (j == i) continue;
+                    const CxxClass* q = ty.cls(CxxTypes::pointee(f->ty->params[j]));
+                    CxxLoans in = inner[j];
+                    if (!q || !q->borrows)
+                        for (CxxHeld h : direct[j]) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(in, {h});
+                    for (const CxxHeld& h : span ? inner[i] : direct[i]) cxx_add(st.held[h.loan.place.root], in);
                 }
             }
         // [[clang::lifetime_capture_by(x)]]: kept in x after the call.
@@ -1339,6 +1384,9 @@ struct CxxFlow {
                     && !initialized_by_call(top, v))
                     set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
                 if (ref) hand_out(st.held[v], v->ty, s->loc);
+                if (ref && !v->ty->rref && !v->is_temp && !CxxTypes::is_const(v->ty->base) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)
+                    if (const CxxClass* k = ty.cls(CxxTypes::pointee(v->ty)); k && k->std && (k->view || k->name == "std::optional") && k->borrows)
+                        report(v->loc, "a write through this reference could make " + name(top->a->var) + " point at something shorter-lived: use the variable itself");
                 if (auto it = pass_of.find(v); it != pass_of.end())
                     if (auto l = st.held.find(v); l != st.held.end())
                         for (CxxHeld& h : l->second) {
@@ -1395,6 +1443,7 @@ struct CxxFlow {
                 CxxValue v = value(s->expr);
                 if (s->expr) hand_out(v.loans, fn->ty->base, s->loc);
                 returns(v.loans, s->loc);
+                left_behind();
                 if (ret) returns_empty(s->loc);
                 if (ret)
                     if (auto it = st.held.find(ret); it != st.held.end()) returns(it->second, s->loc);
@@ -1495,6 +1544,27 @@ struct CxxFlow {
             report(at, "this may return an empty pointer, and callers do not check the result: return std::make_unique(...) or a pointer checked "
                        "first, or declare the result _Nullable");
     }
+    // What the function leaves in the caller's objects has to outlive it.
+    void left_behind() {
+        const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
+        for (usize i = 0; i < fn->params.size(); ++i) {
+            const Var* v = fn->params[i];
+            if (!v || v == ret || v == frame || !copy_of_ref(v) || copy_param(v) || by_capture(v)) continue;
+            auto it = st.held.find(v);
+            if (it == st.held.end()) continue;
+            for (const CxxHeld& h : CxxLoans(it->second)) {
+                const Var* x = h.loan.place.root;
+                if (h.end == CxxEnd::Scope || h.end == CxxEnd::Temporary) use({h});
+                else if (h.end == CxxEnd::Live && is_local(x) && !h.loan.place.from_caller() && x != v)
+                    report(h.loan.at, "this stores a borrow of " + name(x) + " in an object of the caller, and " + name(x) + " is destroyed when the function returns: store the value itself");
+                else if (h.loan.place.from_caller() && x != v && i >= fn->hidden && v->ty->kind == TypeKind::Ref && !v->ty->rref)
+                    for (usize j = fn->hidden; j < fn->params.size(); ++j)
+                        if (fn->params[j] == x && !(facts && std::ranges::any_of(facts->stores, [&](auto& s) { return usize(s.first) == j - fn->hidden; })))
+                            report(ty.param_loc(fn, facts, j - fn->hidden), "the function stores a borrow of this parameter in " + name(v) + ", which callers cannot see: annotate it [[clang::lifetime_capture_by("
+                                + String(interner().name(v->name)) + ")]], or return the new value");
+            }
+        }
+    }
     void returns(const CxxLoans& l, SrcLoc at) {
         use(l);
         for (const CxxHeld& h : l) {
@@ -1521,6 +1591,7 @@ struct CxxFlow {
             st.held[v] = {{{{v, {CxxPlace::target}}, at, false, !view || ty.writes(copy_param(v) ? v->ty->base : v->ty)}}};
         }
         stmt(body);
+        if (!st.dead) left_behind();
     }
 };
 
