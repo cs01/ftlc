@@ -484,9 +484,14 @@ struct CxxHeld {
 };
 using CxxLoans = Vec<CxxHeld>;
 
+// Set when something was left out of what is followed: the function is refused then, as nothing else would say so.
+static bool cxx_gave_up = false;
 static void cxx_add(CxxLoans& to, const CxxLoans& from) {
     for (const CxxHeld& h : from)
-        if (!std::ranges::contains(to, h) && to.size() < 64) to.push_back(h);
+        if (!std::ranges::contains(to, h)) {
+            if (to.size() >= 64) return void(cxx_gave_up = true);
+            to.push_back(h);
+        }
 }
 
 // Two borrows that were different can be the same once both have ended. Left twice, each round of a loop adds one more.
@@ -1914,7 +1919,10 @@ struct CxxFlow {
             id = pass_of.try_emplace(d->var, u32(pass_of.size())).first->second;
         // Run again by an outer loop, it visits the same elements again.
         if (id != ~0u) rename(CxxPlace::earlier(id), CxxPlace::elem);
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0;; ++i) {
+            // Each round only adds to what is known, so this ends; the limit is for time.
+            if (i == 100) cxx_gave_up = true;
+            if (cxx_gave_up) break;
             if (id != ~0u) rename(CxxPlace::pass(id), CxxPlace::earlier(id));
             const CxxState before = st;
             if (!body_first) {
@@ -2409,7 +2417,9 @@ struct CxxFlow {
             st.held[v] = {{{{v, {CxxPlace::target}}, at, false, !view || ty.writes(copy_param(v) ? v->ty->base : v->ty)}}};
         }
         whole = body;
+        cxx_gave_up = false;
         stmt(body);
+        if (cxx_gave_up) error(fn->loc, "this function is too complicated to check what it borrows; split it up");
         reaches_end(closing);
         if (!st.dead) left_behind();
     }
