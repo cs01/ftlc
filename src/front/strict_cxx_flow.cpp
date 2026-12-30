@@ -819,6 +819,8 @@ struct CxxFlow {
                     CxxLoans in = inner[j];
                     if (!q || !q->borrows)
                         for (CxxHeld h : direct[j]) h.loan.place = h.loan.place.step(CxxPlace::elem), cxx_add(in, {h});
+                    if (!ty.param_writes(f, j) || !ty.writes(span ? CxxTypes::element_of(CxxTypes::pointee(pt)) : pt->base))
+                        for (CxxHeld& h : in) h.loan.writes = false;
                     for (const CxxHeld& h : span ? inner[i] : direct[i]) cxx_add(st.held[h.loan.place.root], in);
                 }
             }
@@ -1352,6 +1354,7 @@ struct CxxFlow {
             case StmtKind::Block: {
                 const bool scope = s->is_default;
                 if (scope) scopes.emplace_back();
+                stmt(s->init), stmt(s->body);
                 for (const Stmt* x : s->list()) stmt(x);
                 if (scope) {
                     Vec<const Var*> gone = std::move(scopes.back());
@@ -1372,7 +1375,10 @@ struct CxxFlow {
                 }
                 const bool ref = v->ty->kind == TypeKind::Ref;
                 const Var* t = ref ? bound_temp(s->expr) : nullptr;
-                if (t) kept.insert(t);
+                if (t) {
+                    kept.insert(t);
+                    if (!scopes.empty()) scopes.back().push_back(t);
+                }
                 CxxValue x = value(s->expr);
                 // The lambda may read what it captured whenever it runs.
                 if (const CxxClass* k = ty.cls(v->ty); k && k->closure)
@@ -1492,13 +1498,16 @@ struct CxxFlow {
                 stmt(s->body);
                 tries.pop_back();
                 CxxState out = std::move(st);
-                for (auto& [v, l] : thrown.held) {
-                    auto it = before.held.find(v);
+                // Going through a reference from before the try is still that reference's borrow.
+                UnorderedSet<u64> earlier;
+                for (auto& [v, l] : before.held)
+                    for (const CxxHeld& h : l) earlier.insert(CxxUnit::key(h.loan.at));
+                for (auto& [v, l] : thrown.held)
                     for (CxxHeld& h : l)
-                        if (h.end == CxxEnd::Live && !h.loan.place.from_caller() && !(it != before.held.end() && std::ranges::contains(it->second, h)))
-                            h.end = CxxEnd::Handler;
-                }
-                for (const Stmt* h : s->list()) {
+                        if (h.end == CxxEnd::Live && !h.loan.place.from_caller() && !earlier.contains(CxxUnit::key(h.loan.at))) h.end = CxxEnd::Handler;
+                Vec<const Stmt*> handlers(s->list().begin(), s->list().end());
+                if (s->init) handlers.push_back(s->init);
+                for (const Stmt* h : handlers) {
                     st = thrown;
                     stmt(h);
                     out.join(st, s->loc);
