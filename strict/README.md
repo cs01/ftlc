@@ -7,7 +7,13 @@ This is an unofficial fork, not a Rysana release. The work is on the `strict` br
 
 **It is a prototype. Code it accepts can still be unsafe.** It accepts some code that Safe C and Safe C++ refuse.
 
-## What it refuses
+## Examples
+
+### C
+
+#### Reading past the end of an array
+
+Refused:
 
 ```c
 int sum(const int *__counted_by(n) p, int n) {
@@ -21,9 +27,54 @@ int sum(const int *__counted_by(n) p, int n) {
 error: cannot prove that 'p[i]' is in bounds; test the index against 0 and the length first
 ```
 
-With `i < n` it compiles.
+Accepted, with `i < n` in place of `i <= n`:
+
+```c
+int sum(const int *__counted_by(n) p, int n) {
+    int s = 0;
+    for (int i = 0; i < n; i++) s += p[i];
+    return s;
+}
+```
+
+#### Freeing twice
+
+Refused:
+
+```c
+#include <stdlib.h>
+
+void twice(void) {
+    int *_Owned _Nullable p = malloc(sizeof *p);
+    free(p);
+    free(p);
+}
+```
+
+```
+error: 'p' is freed after it was freed on line 5; use it before that, or get it again after
+```
+
+Accepted:
+
+```c
+#include <stdlib.h>
+
+void once(void) {
+    int *_Owned _Nullable p = malloc(sizeof *p);
+    free(p);
+}
+```
+
+### C++
+
+#### A reference into a vector that then grows
+
+Refused:
 
 ```cpp
+#include <vector>
+
 int grow(std::vector<int> &v) {
     int &first = v[0];
     v.push_back(1);
@@ -35,8 +86,102 @@ int grow(std::vector<int> &v) {
 error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value
 ```
 
-It also has rules for null pointers, uninitialized variables, ownership (leaks, double free, use after free), tagged
-unions, locks and unsafe casts.
+Accepted, with the reference taken after the vector grows:
+
+```cpp
+#include <vector>
+
+int grow(std::vector<int> &v) {
+    v.push_back(1);
+    int &first = v[0];
+    return first;
+}
+```
+
+#### Returning a view of a local string
+
+Refused:
+
+```cpp
+#include <string>
+#include <string_view>
+
+std::string_view name() {
+    std::string s = "Ada Lovelace";
+    return s;
+}
+```
+
+```
+error: 's' is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value
+```
+
+Accepted, returning the string itself:
+
+```cpp
+#include <string>
+
+std::string name() {
+    std::string s = "Ada Lovelace";
+    return s;
+}
+```
+
+#### Indexing a raw pointer
+
+Refused:
+
+```cpp
+int third(const int *p) {
+    return p[2];
+}
+```
+
+```
+error: nothing checks that this index is inside the array: use std::array, std::vector or std::span
+```
+
+Accepted, with a span, whose index is checked when the program runs:
+
+```cpp
+#include <span>
+
+int third(std::span<const int> p) {
+    return p[2];
+}
+```
+
+#### Using a string after moving it
+
+Refused:
+
+```cpp
+#include <string>
+#include <utility>
+
+std::string twice(std::string s) {
+    std::string t = std::move(s);
+    return t + s;
+}
+```
+
+```
+error: 's' was moved from and is used again: assign it a new value first, or use the object it moved to
+```
+
+Accepted, with a copy:
+
+```cpp
+#include <string>
+#include <utility>
+
+std::string twice(std::string s) {
+    std::string t = s;
+    return t + s;
+}
+```
+
+There are also rules for null pointers, uninitialized variables, leaks, tagged unions, locks and unsafe casts.
 
 ## How far along it is
 
