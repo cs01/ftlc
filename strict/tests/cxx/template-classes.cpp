@@ -21,7 +21,7 @@ template <class T> struct Outer { struct In { T *q = nullptr; int n = 0; }; In i
 int outer(const Outer<int> &o) { return o.i.n; }
 template <class T> struct Spec { T t{}; }; // accepted
 template <class T> struct Spec<T *> { T *t = nullptr; int n = 0; }; // refused
-int spec(const Spec<int *> &s) { return s.n; }
+int spec(const Spec<int *> &s) { return s.n; } // refused
 template <class T> class Holder { // refused
   T *p = nullptr; // refused
 public:

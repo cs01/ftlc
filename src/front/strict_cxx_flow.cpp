@@ -166,12 +166,9 @@ struct CxxTypes {
         if (holds_pmr(t)) return false;
         t = pointee(t);
         const CxxClass* k = cls(t);
-        if (k && !k->std && k->borrows && !k->closure && !k->view && !k->owner && !k->unsafe && !(k->facts && !k->facts->lifetimes.empty()) && !cxx_unit.coroutine_types.contains(k->name)) {
-            bool given = false;
-            each_bound(t->sd, [&](const Type* a) { given |= borrows(a); });
-            for (const Field& f : t->sd->fields) given &= !borrows(f.ty); // the rules for what a class holds apply
-            if (given) return false;
-        }
+        // A class written here that holds a borrow and does not say so.
+        if (k && !k->std && k->borrows && !k->closure && !k->owner && !k->unsafe && t->sd->def_pos >= p.user_start_ && !diag_line_in_system_header(p.toks_[t->sd->def_pos].line) && !view_class(t->sd)
+            && !(k->facts && !k->facts->field_lifetime.empty()) && !cxx_unit.coroutine_types.contains(k->name)) return false;
         if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 64 || (k->lib && k->lib->kind == 'n') || k->is(CxxIs::NoViews)) return true;
         if (t->sd->fields.empty() && t->sd->bases.empty()) return true;
         // An object that holds a borrow, on the heap: the rules for its class apply.
@@ -355,6 +352,24 @@ struct CxxTypes {
             return any;
         }
         return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty); });
+    }
+    // Whether an object reached through a const value of this type can still be changed, other than a number or an enum:
+    // a const std::shared_ptr<T> hands out a T&.
+    bool open_through_const(const Type* t) {
+        t = bare(t);
+        while (t->kind == TypeKind::Array) t = bare(t->base);
+        if (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) return !is_const(t->base) && !t->const_pointee && t->base->kind != TypeKind::Func;
+        const CxxClass* k = cls(t);
+        // What a std::function calls was looked at when it was put in.
+        if (!k || k->is(CxxIs::Function)) return false;
+        return look_into(t, false, [&] {
+            if (k->unsafe) return true;
+            bool open = false;
+            const bool hands_out = k->view || k->is(CxxIs::Smart, CxxIs::Weak);
+            if (k->std) each_bound(t->sd, [&](const Type* a) { open |= (hands_out && !is_const(a) && bare(a)->is_struct()) || open_through_const(a); });
+            else open = std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.is_mutable || open_through_const(f.ty); }) || std::ranges::any_of(t->sd->bases, [&](const BaseSpec& b) { return b.ty && open_through_const(b.ty); });
+            return open;
+        });
     }
     // A view through which memory can be freed.
     bool freeing_view(const Type* t) {
@@ -1638,11 +1653,7 @@ struct CxxFlow {
                 giving.push_back({x && x->ty->kind == TypeKind::Ptr ? h.loan.place.step(CxxPlace::target) : h.loan.place, at});
             }
             else if (is_local(h.loan.place.root) && h.loan.place.path.empty() && !h.loan.place.root->is_temp && !(copy_of_ref(h.loan.place.root) && !copy_param(h.loan.place.root)))
-            {
                 giving.push_back({h.loan.place, at});
-                // What a call of it returned may be in the copies that move.
-                if (const CxxClass* k = ty.cls(h.loan.place.root->ty); k && k->closure) change(h.loan.place, at);
-            }
     }
     // The end() a range-for calls right after begin(), when all it does is ask a container of the library for its own.
     bool loop_end(const CxxSite& x) {
@@ -1666,7 +1677,11 @@ struct CxxFlow {
         return CxxTypes::moved_here(e);
     }
     void given(usize from) {
-        for (usize i = from; i < giving.size(); ++i) st.moved.try_emplace(giving[i].first, giving[i].second);
+        for (usize i = from; i < giving.size(); ++i) {
+            st.moved.try_emplace(giving[i].first, giving[i].second);
+            // What its methods returned may be in the object, which is now another one.
+            change(giving[i].first, giving[i].second);
+        }
         giving.resize(min(from, giving.size()));
     }
     bool iterator(const Type* t) { return ty.is(t, CxxIs::Iterator) && !ty.is(t, CxxIs::Listing); }

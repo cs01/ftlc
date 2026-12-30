@@ -11,7 +11,7 @@ namespace Ftl {
 // r reads, k keeps elements, i invalidates, a allowed, b banned.
 static constexpr StringView cxx_lib_table = R"(
 function o b:target
-move_only_function ?
+move_only_function o
 any o a:has_value,reset b:emplace
 exception_ptr o
 shared_ptr o r:operator*,operator->,operator[] i:operator=,reset a:get,use_count

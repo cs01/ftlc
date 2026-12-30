@@ -254,6 +254,8 @@ struct CxxRules {
     }
     // Whether calling it can change its own state.
     static bool mutates(const Func* op) { return op->cls && op->cls->sd->is_closure ? op->mutable_lambda : !op->const_method && !op->is_static; }
+    // The same when whoever calls it has it as const, as a std::function does.
+    bool mutates_shared(const Func* op, const Type* target) { return mutates(op) || ty.open_through_const(target); }
     bool iterator(const Type* t) { return ty.is(CxxTypes::pointee(t), CxxIs::Iterator); }
     static bool unique(const CxxClass* k) { return k && k->is(CxxIs::Smart) && !k->is(CxxIs::Shared); }
     static const Func* call_operator(const StructDef* sd) { return CxxTypes::call_operator(sd); }
@@ -401,9 +403,9 @@ struct CxxRules {
         if (const Type* r = c.sret > 0 ? CxxTypes::pointee(f->ty->params[0]) : f->ty->base; c.op == CxxOp::Call && c.ranges && r->kind == TypeKind::Ptr && c.does(CxxAct::Finds))
             report(e->loc, 148, "this result is a raw pointer, and nothing checks it against the end: use a container whose iterators check their bounds, or an index");
         if (obj && obj->is(CxxIs::Function) && c.ctor)
-            for (auto& [x, b] : f->cls->sd->bindings)
-                if (b.ty && b.ty->kind == TypeKind::Func && ty.borrows(b.ty->base))
-                    report(e->loc, 28, "nothing follows what the result of a std::function points to: return a value");
+            CxxTypes::each_bound(f->cls->sd, [&](const Type* result) {
+                if (ty.borrows(result)) report(e->loc, 28, "nothing follows what the result of a std::function points to: return a value");
+            });
     }
 
     // A view or pointer captured by reference: what the lambda's body points it at is not seen where it is called.
@@ -484,7 +486,7 @@ struct CxxRules {
         const Func* op = call_operator(CxxTypes::bare(to->ty)->sd);
         if (!k || !op || k->is(CxxIs::Function)) return;
         if (k->borrows) report(e->loc, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
-        else if (mutates(op)) report(e->loc, 137, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
+        else if (mutates_shared(op, to->ty)) report(e->loc, 137, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
     }
     // A string literal, or no pointer at all.
     static bool literal(const Expr* a) {
@@ -619,7 +621,7 @@ struct CxxRules {
             const SrcLoc at = e->args()[i]->loc;
             if (wraps && k && !k->is(CxxIs::Function)) {
                 if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
-                else if (op && mutates(op))
+                else if (op && mutates_shared(op, pt))
                     report(at, 137, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
                 continue;
             }
