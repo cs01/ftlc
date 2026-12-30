@@ -53,6 +53,11 @@ class Node {
         const Ftl::Expr* e = expr();
         return e && (e->kind == ExprKind::Call || e->kind == ExprKind::FuncRef) ? e->fn : nullptr;
     }
+    StringView name() const { // of the variable or the function; empty for anything else
+        const Ftl::Var* v = var();
+        const Ftl::Func* f = v ? nullptr : callee();
+        return v ? interner().name(v->name) : f ? interner().name(f->name) : StringView();
+    }
     const Ftl::Type* type() const {
         if (const Ftl::Expr* e = expr()) return e->ty;
         const Ftl::Var* v = var();
