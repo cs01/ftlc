@@ -326,6 +326,7 @@ Expr* Parser::assign_expr(Expr* l, Expr* r, SrcLoc loc) {
     if (implicit_check && soft_depth > 0) check_implicit_assign(l, r, loc);
     if (l->ty->is_struct() && cxx())
         if (Expr* t = assign_through_refs(l, r)) return t;
+    if (strict_rules) [[unlikely]] strict_kept_address(l, r, loc);
     Expr* e = assign(l, r, l->ty->is_struct());
     if (implicit_check && soft_depth == 0 && !(fn_ && fn_->inst_of)) check_implicit_assign(l, r, loc);
     return at_operator(e, ExprKind::Assign, loc);

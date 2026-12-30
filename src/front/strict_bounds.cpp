@@ -174,6 +174,7 @@ struct Ptr {
     bool literal = false;  // a string literal
     bool no_length = false;
     bool counted = false;
+    bool ended = false;    // a '__null_terminated' array
     bool unchecked = false;
     Mem mem = Mem::Any;
 };
@@ -242,51 +243,12 @@ template <usize N>
 bool among(StringView n, const StringView (&names)[N]) { return contains(names, n); }
 
 bool writes_nothing(StringView n) {
-    static constexpr StringView names[] = {
-        "strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "memchr", "strchr", "strrchr",
-        "strstr", "strspn", "strcspn", "strpbrk", "malloc", "calloc", "aligned_alloc", "free", "abs", "labs", "llabs",
-        "fopen", "rename", "remove", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower",
-        "isprint", "ispunct", "isspace", "isupper", "isxdigit", "tolower", "toupper", "__error", "__errno_location",
-        "__ftl_alloc", "__ftl_free"};
     // What printf and its kin are lowered to writes only to the buffer __ftl_sink_open is given.
-    return among(n, names) || n.starts_with("__builtin_") || n.starts_with("__ftl_put_") || n.starts_with("__ftl_sink_");
-}
-bool writes_arguments(StringView n) {
-    static constexpr StringView names[] = {"fwrite", "fread", "fclose", "fflush", "fputs", "fputc", "putc", "getc", "fgetc",
-        "memcpy", "memmove", "memset", "snprintf", "strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof",
-        "printf", "fprintf", "puts", "putchar"};
-    return among(n, names);
-}
-bool takes_character(StringView n) {
-    static constexpr StringView names[] = {"isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower",
-        "isprint", "ispunct", "isspace", "isupper", "isxdigit", "tolower", "toupper"};
-    return among(n, names);
-}
-bool compares_strings(StringView n) {
-    static constexpr StringView names[] = {"strcmp", "strncmp", "strcasecmp", "strncasecmp", "strlen", "strnlen", "strchr",
-        "strrchr", "strstr", "strspn", "strcspn", "strpbrk", "strtol", "strtoul", "strtoll", "strtoull", "strtod",
-        "strtof", "atoi", "atol", "atof", "fopen", "remove", "rename", "puts", "fputs", "printf", "fprintf"};
-    return among(n, names);
+    return Libc::has(n, Libc::WritesNothing) || n.starts_with("__builtin_") || n.starts_with("__ftl_put_") || n.starts_with("__ftl_sink_");
 }
 bool stops_here(const Func* f) {
-    if (f->attrs & FnAttr::NoReturn) return true;
-    static constexpr StringView names[] = {"__builtin_trap", "__builtin_unreachable", "exit", "abort", "_Exit", "_exit"};
-    return among(interner().name(f->name), names);
+    return (f->attrs & FnAttr::NoReturn) || Libc::has(interner().name(f->name), Libc::Ends);
 }
-
-// Buffer sizes of C library functions whose headers don't say them: the
-// parameter, the one holding its size, and one that multiplies it.
-struct LibSize {
-    StringView name;
-    i8 ptr, size, times;
-};
-constexpr LibSize lib_sizes[] = {
-    {"memcpy", 0, 2, -1},   {"memcpy", 1, 2, -1},  {"memmove", 0, 2, -1}, {"memmove", 1, 2, -1}, {"memset", 0, 2, -1},
-    {"memcmp", 0, 2, -1},   {"memcmp", 1, 2, -1},  {"memchr", 0, 2, -1},  {"fread", 0, 1, 2},    {"fwrite", 0, 1, 2},
-    {"read", 1, 2, -1},     {"write", 1, 2, -1},   {"pread", 1, 2, -1},   {"pwrite", 1, 2, -1},  {"recv", 1, 2, -1},
-    {"send", 1, 2, -1},     {"recvfrom", 1, 2, -1}, {"sendto", 1, 2, -1}, {"snprintf", 0, 1, -1}, {"vsnprintf", 0, 1, -1},
-    {"fgets", 0, 1, -1},    {"strnlen", 0, 1, -1}, {"strftime", 0, 1, -1}, {"getcwd", 0, 1, -1},
-};
 
 }
 
@@ -1335,9 +1297,12 @@ struct Parser::StrictBounds {
             quiet = was;
             return;
         }
-        if (v.kind == Ptr::Unsafe)
-            return flat(e->loc, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
+        if (v.kind == Ptr::Unsafe) {
+            const int before = diag_errors();
+            unproven(e->loc, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
                                 "do it in '__unsafe' code, or give the pointer a length", text(e));
+            return p.strict_told_early(before);
+        }
         if (v.kind != Ptr::Wide || !proven || t->kind == TypeKind::Func) return;
         if (!v.known) return unproven(e->loc, "cannot prove that '{}' is in bounds: the length of what it points into is not known here", text(e));
         const bool low = proves(times(v.off, -1)), high = below(plus(v.off, i64(t->size)), v.cnt);
@@ -1419,6 +1384,8 @@ struct Parser::StrictBounds {
         if (t->kind == TypeKind::Func) v.p.kind = Ptr::None;
         if (t->kind != TypeKind::Array) return v;
         v.p.obj = 0;
+        if (l.type)
+            for (const StrictNote* q : l.type->array.notes) v.p.ended |= q->kind == Ann::NullTerminated;
         // The elements carry the annotations of the array's own type.
         v.p.level = l.level - 1;
         if (t->count >= 0) return v;
@@ -1475,11 +1442,15 @@ struct Parser::StrictBounds {
     void move(Val& v, const Expr* ptr, const Lin& d, i64 u, SrcLoc loc, bool index) {
         if (is_const(d, 0)) return;
         switch (v.p.kind) {
-            case Ptr::Single:
+            case Ptr::Single: {
+                // Moving it is an error in __unsafe too, except for a 'va_list', which 'va_arg' moves.
+                const int was = exchange(quiet, p.strict_.va_moves.contains(ptr) ? quiet : 0);
                 flat(loc, "'{}' points to one element, so it can't be {}; declare its length with '__counted_by(n)'", text(ptr),
                      index ? "indexed past 0" : "moved");
+                quiet = was;
                 v.p = {};
                 return;
+            }
             case Ptr::Terminated:
                 if (index)
                     flat(loc, "'{}' is a string, whose length is not known, so it can only be read one step at a time; "
@@ -1505,6 +1476,11 @@ struct Parser::StrictBounds {
     }
 
     Val eval(const Expr* e) {
+        Val v = value_of(e);
+        if (e && !p.strict_.star_texts.empty() && p.strict_.star_texts.contains(e) && v.p.kind == Ptr::Wide && !v.p.literal) flat(e->loc, "{}", String(strict_star_text));
+        return v;
+    }
+    Val value_of(const Expr* e) {
         Val v;
         if (!e) return v;
         ++visits[e];
@@ -2038,6 +2014,14 @@ struct Parser::StrictBounds {
         String callee; // for a call
     };
     // v goes to a place declared as s.
+    static bool other_end(const Ptr& x) {
+        return x.type && x.level >= 0 && usize(x.level) < x.type->levels.size() && x.type->levels[usize(x.level)].has(Ann::TerminatedBy);
+    }
+    static bool volatile_in(const Expr* e) {
+        if (!e) return false;
+        if (e->kind == ExprKind::Var && (e->var->ty->vol || (e->var->ty->cv & Type::cv_volatile) || (e->var->cv & Var::obj_vol))) return true;
+        return volatile_in(e->a) || volatile_in(e->b) || volatile_in(e->third());
+    }
     void give(Val& v, const Said& s, const Type* t, const Expr* src, SrcLoc loc, Use use, const Site& site) {
         Ptr& x = v.p;
         if (x.kind == Ptr::Null || x.kind == Ptr::None || s.kind == Ptr::None || x.unchecked) return;
@@ -2065,6 +2049,8 @@ struct Parser::StrictBounds {
                 if (x.kind == Ptr::Terminated && use != Cast)
                     return flat(loc, "'{}' is a string, and finding its length means reading to the terminator; "
                                      "say so with '__null_terminated_to_indexable'", text(src));
+                if (s.count && volatile_in(s.count))
+                    return flat(loc, "the count of this pointer is 'volatile', so it can change between the bounds check and the use; remove 'volatile'");
                 if (s.count) holds(x, site.bytes, src, loc, site);
                 return;
             case Ptr::Unsafe:
@@ -2661,11 +2647,40 @@ struct Parser::StrictBounds {
     };
     Vec<Later> deferred;
 
+    bool reads_member(const Expr* e, u32 sym) const {
+        return e && ((e->kind == ExprKind::Member && name_of(e).sym == sym) || reads_member(e->a, sym) || reads_member(e->b, sym) || reads_member(e->third(), sym));
+    }
+    // Whether the variable the struct is reached from is set between two parts.
+    bool rebased(const Vec<const Expr*>& parts, const Expr* base, u32 from, u32 to) const {
+        const Var* v = base ? starts_from(base, true) : nullptr;
+        for (u32 k = from + 1; v && k < to; ++k)
+            if (parts[k]->a->kind == ExprKind::Var && parts[k]->a->var == v) return true;
+        return false;
+    }
+    // A pointer and its count are set by two statements with none between them.
+    void between(const Vec<const Expr*>& parts, const Vec<Named>& names) {
+        const auto part = [&](u32 i) { return group(names[i]).size() > 1; };
+        for (u32 i = 0; i < parts.size(); ++i) {
+            const Group g = group(names[i]);
+            if (g.size() < 2) continue;
+            for (u32 j = i + 1; j < parts.size(); ++j) {
+                if (j == i + 1 || names[j].sd != names[i].sd || names[j].sym == names[i].sym) continue;
+                if (names[j].sd ? !contains(g.syms, names[j].sym) : names[j].var == names[i].var || !contains(g.vars, names[j].var)) continue;
+                for (u32 k = i + 1; k < j; ++k)
+                    if (!part(k) && !p.strict_in_unsafe(parts[k]) && separating.insert(parts[k]).second)
+                        deferred.push_back({parts[k]->loc, "this stands between a pointer and its count, which are set together: move it before or "
+                                                           "after them, or use '_Set'"});
+            }
+        }
+    }
+    UnorderedSet<const Expr*> separating;
+
     void add_run(Vec<const Expr*> parts) {
         if (parts.empty()) return;
         const u32 r = u32(runs.size());
         Vec<Named> names;
         for (const Expr* e : parts) names.push_back(name_of(e->a));
+        between(parts, names);
         for (u32 i = 0; i < parts.size(); ++i) {
             const Group g = group(names[i]);
             const bool hidden = p.strict_in_unsafe(parts[i]);
@@ -2674,6 +2689,8 @@ struct Parser::StrictBounds {
                 // The count of a trailing array describes memory that already exists.
                 const Expr* owner = names[i].base && names[i].base->kind == ExprKind::Deref ? names[i].base->a : nullptr;
                 const bool fresh_base = owner && i > 0 && parts[i - 1]->kind == ExprKind::Assign && same(parts[i - 1]->a, owner);
+                // At run time Safe C checks that the length only shrinks.
+                if (owner && !fresh_base && !proven && parts[i]->kind == ExprKind::Assign && !reads_member(parts[i]->b, names[i].sym)) continue;
                 if (owner && !fresh_base)
                     deferred.push_back({parts[i]->loc, what + " is the length of the array at the end of its struct, so it can only be set right "
                                                               "after the pointer to the struct is"});
@@ -2695,6 +2712,7 @@ struct Parser::StrictBounds {
             for (u32 k = 0; k < parts.size(); ++k) {
                 if (!same_object(names[k], names[i])) continue;
                 if (names[k].sd ? !contains(g.syms, names[k].sym) : !contains(g.vars, names[k].var)) continue;
+                if (rebased(parts, names[i].base, min(i, k), max(i, k))) continue;
                 if (names[k].sd) twice |= contains(syms, names[k].sym), syms.push_back(names[k].sym);
                 else twice |= contains(vars, names[k].var), vars.push_back(names[k].var);
                 last = max(last, k);
@@ -2836,13 +2854,13 @@ struct Parser::StrictBounds {
             Site site;
             site.callee = callee;
             if (s.count) site.bytes = times(length(s.count, in), s.unit);
-            if (c.system && !(pt && !pt->levels.empty() && read(pt->levels[0], t).kind != Ptr::None))
-                for (const LibSize& z : lib_sizes)
-                    if (z.name == c.name && usize(z.ptr) == i && usize(z.size) < numbers.size()) {
+            if (const Libc::Fn* lib = c.system ? Libc::find(c.name) : nullptr; lib && !(pt && !pt->levels.empty() && read(pt->levels[0], t).kind != Ptr::None))
+                for (const Libc::Size& z : lib->sizes)
+                    if (z.ptr >= 0 && usize(z.ptr) == i && usize(z.size) < numbers.size()) {
                         s.kind = Ptr::Wide, s.count = a;
                         site.bytes = z.times >= 0 && usize(z.times) < numbers.size() ? times_known(numbers[usize(z.size)], numbers[usize(z.times)]) : numbers[usize(z.size)];
                     }
-            if (s.kind == Ptr::Unsafe && (c.name == "free" || (vals[where[i]].p.kind == Ptr::Terminated && compares_strings(c.name)))) continue;
+            if (s.kind == Ptr::Unsafe && (c.name == "free" || (vals[where[i]].p.kind == Ptr::Terminated && Libc::has(c.name, Libc::TakesStrings)))) continue;
             if (s.kind == Ptr::Unsafe && vals[where[i]].p.kind == Ptr::Terminated && !vals[where[i]].p.literal) {
                 flat(loc, "'{}' is a string, and '{}' would read it with no limit; use a function that takes a string", text(a), callee);
                 continue;
@@ -2855,10 +2873,17 @@ struct Parser::StrictBounds {
                 quiet = was;
                 continue;
             }
+            if (c.system && (c.name == "strncmp" || c.name == "strncasecmp") && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) {
+                flat(loc, "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", callee, text(a));
+                continue;
+            }
+            // It stops at the terminator or at its limit, whichever comes first.
+            if (c.system && c.name == "strnlen" && !other_end(vals[where[i]].p)
+                && (vals[where[i]].p.kind == Ptr::Terminated || vals[where[i]].p.ended)) continue;
             if (s.kind == Ptr::Terminated && vals[where[i]].p.kind == Ptr::Wide && !vals[where[i]].p.literal) as_string(e, c, where, i, vals[where[i]].p, loc);
             give(vals[where[i]], s, t, a, loc, Argument, site);
         }
-        if (takes_character(c.name) && !numbers.empty() && proven
+        if (Libc::has(c.name, Libc::TakesCharacter) && !numbers.empty() && proven
             && !(proves(plus(lin(-1), numbers[0], -1)) && proves(plus(numbers[0], -255))))
             unproven(args[where[0]]->loc.line ? args[where[0]]->loc : e->loc,
                      "cannot prove that the argument of '{}' is EOF or the value of an unsigned char (-1 to 255); "
@@ -2881,7 +2906,7 @@ struct Parser::StrictBounds {
 
         // What it leaves behind.
         if (c.system && writes_nothing(c.name)) {
-        } else if (c.system && writes_arguments(c.name)) {
+        } else if (c.system && Libc::has(c.name, Libc::WritesArguments)) {
             for (usize i = 0; i < where.size(); ++i) {
                 const Type* t = args[where[i]]->ty;
                 if (!t->is_ptr() || to_const(t) || opaque_file(t)) continue;
@@ -2937,24 +2962,12 @@ struct Parser::StrictBounds {
     // ---- A buffer passed as a string: its terminator is looked for before the call,
     // so nothing may keep the pointer, or change the buffer, after that.
 
-    static bool keeps_string(StringView n) {
-        static constexpr StringView names[] = {"strtok", "strtok_r", "strsep", "setenv", "putenv", "setbuf", "setvbuf"};
-        return among(n, names);
-    }
-    static bool reads_string(StringView n) {
-        static constexpr StringView names[] = {"strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "strcoll", "strchr",
-            "strrchr", "strstr", "strspn", "strcspn", "strpbrk", "strdup", "strndup", "strcpy", "strcat", "strlcpy", "strlcat", "puts",
-            "fputs", "printf", "fprintf", "snprintf", "sprintf", "dprintf", "vprintf", "vfprintf", "vsnprintf", "sscanf", "atoi", "atol",
-            "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull", "strtod", "strtof", "strtold", "getenv", "fopen", "freopen",
-            "remove", "rename", "access", "open", "stat", "lstat", "mkdir", "rmdir", "unlink", "chdir", "system", "perror"};
-        return among(n, names);
-    }
     // i counts from the first parameter in the source.
     bool only_for_call(const Func* fn, u32 i, Vec<Pair<const Func*, u32>>& seen) const {
         if (const StrictType* t = p.strict_param(fn, i); t && any_of(t->levels, [](const StrictLevel& l) { return l.has(Ann::Noescape); })) return true;
         const StringView n = interner().name(fn->name);
-        if (keeps_string(n)) return false;
-        if (reads_string(n) || fn->runtime || p.strict_declared_outside(fn->loc.line)) return true;
+        if (Libc::has(n, Libc::KeepsString)) return false;
+        if (Libc::has(n, Libc::ReadsString) || fn->runtime || p.strict_declared_outside(fn->loc.line)) return true;
         auto it = p.strict_.string_uses.find(fn);
         if (it == p.strict_.string_uses.end() || i >= it->second.size() || it->second[i].kept) return false;
         // Functions that only pass it around in a circle never store it.
@@ -3017,10 +3030,9 @@ struct Parser::StrictBounds {
                     const auto& args = e->args();
                     for (u32 i = 0; i < args.size(); ++i) {
                         if (!is_it(args[i])) { walk(args[i]); continue; }
-                        static constexpr StringView prints[] = {"printf", "fprintf", "snprintf", "sprintf", "dprintf", "sscanf"};
                         if (!e->fn || e->fn->dispatcher) out.kept = true;
                         else if (i < e->fn->ty->params.size()) out.passed.push_back({e->fn, i - e->fn->hidden});
-                        else out.kept |= !among(interner().name(e->fn->name), prints);
+                        else out.kept |= !Libc::has(interner().name(e->fn->name), Libc::Prints);
                     }
                     return;
                 }
@@ -3099,8 +3111,7 @@ struct Parser::StrictBounds {
         const bool lasting = ret && !ret->levels.empty()
             && (ret->levels[0].has(Ann::Owned) || ret->levels[0].has(Ann::Static) || ret->levels[0].has(Ann::Unchecked));
         if (c.system) {
-            static constexpr StringView fresh_result[] = {"strdup", "strndup", "getenv", "strcpy", "strcat"};
-            if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !among(c.name, fresh_result))
+            if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
                 flat(loc, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead",
                      c.name, text(src));
         } else if (!lasting && (e->ty->is_struct() || (e->ty->is_ptr() && said(ret, 0, e->ty).kind == Ptr::Terminated))) {
@@ -3157,8 +3168,7 @@ struct Parser::StrictBounds {
         if (d && !d->type.levels.empty() && read(d->type.levels[0], a->a->ty).kind != Ptr::None) return false;
         if (auto it = var_kinds.find(var); it != var_kinds.end() && it->second == Ptr::Terminated) return false;
         const Said s = said(pt, 1, t->base);
-        // One element is all a run-time check would leave of it.
-        return s.kind == Ptr::Terminated || s.kind == Ptr::Unsafe || (s.kind == Ptr::Single && proven);
+        return s.kind == Ptr::Terminated || s.kind == Ptr::Unsafe || s.kind == Ptr::Single;
     }
 
     Val result(const Expr* e, const Callee& c, const Vec<Val>& vals, const Vec<u32>& where, const Vec<Lin>& numbers, const Scope& in) {
@@ -3172,9 +3182,8 @@ struct Parser::StrictBounds {
             v.n = any_value(e);
             if (!c.system) return v;
             if (c.name == "__ftl_sink_close" && sink.second && sink.first == vals[0].p.local) st.zeros.push_back({sink.second, 0, v.n.t[0].v});
-            static constexpr StringView chars[] = {"getc", "fgetc", "getchar"}, counts[] = {"read", "pread", "recv", "recvfrom"};
-            if (among(c.name, chars)) learn(plus(v.n, -255)), learn(plus(lin(-1), v.n, -1));
-            if (among(c.name, counts) && numbers.size() > 2) learn(minus(v.n, numbers[2])), learn(plus(lin(-1), v.n, -1));
+            if (Libc::has(c.name, Libc::ReturnsCharacter)) learn(plus(v.n, -255)), learn(plus(lin(-1), v.n, -1));
+            if (Libc::has(c.name, Libc::ReturnsCount) && numbers.size() > 2) learn(minus(v.n, numbers[2])), learn(plus(lin(-1), v.n, -1));
             if ((c.name == "fread" || c.name == "fwrite") && numbers.size() > 2) learn(minus(v.n, numbers[2]));
             if (c.name == "strnlen" && numbers.size() > 1) learn(minus(v.n, numbers[1]));
             // snprintf ends what it writes unless it fails.
@@ -3188,8 +3197,9 @@ struct Parser::StrictBounds {
         const StrictType* rt = c.type ? &c.type->ret : nullptr;
         Said s = said(rt, 0, t);
         // The C library's own headers don't say it, the standard does: these return a string or null.
-        static constexpr StringView strings[] = {"getenv", "strdup", "strndup", "strerror", "strsignal", "setlocale", "ctime", "asctime", "gai_strerror"};
-        if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && among(c.name, strings)) s.kind = Ptr::Terminated;
+        if (c.system && s.kind == Ptr::Single && t->base->kind == TypeKind::Char && Libc::has(c.name, Libc::ReturnsString)) s.kind = Ptr::Terminated;
+        // From inside the string they were given to the same terminator.
+        if (c.system && s.kind == Ptr::Single && !where.empty() && Libc::has(c.name, Libc::ReturnsInside) && vals[where[0]].p.kind == Ptr::Terminated) s.kind = Ptr::Terminated;
         v.p = declared(s, t, in, 0);
         v.p.type = rt, v.p.level = 0;
         if (c.pointer) return v;
@@ -3199,7 +3209,13 @@ struct Parser::StrictBounds {
         if ((c.name == "realloc" || c.name == "aligned_alloc") && numbers.size() > 1) size = numbers[1];
         if (c.name == "__ftl_alloc") size = vla_size(e, numbers);
         const bool allocates = c.name == "malloc" || c.name == "calloc" || c.name == "realloc" || c.name == "aligned_alloc" || c.name == "__ftl_alloc";
-        if (!allocates || !c.system) return v;
+        bool promised = false;
+        if (const auto [a, b] = c.fn ? p.strict_alloc_size(c.fn) : Pair<int, int>{}; a > 0 && s.kind == Ptr::Single) {
+            promised = true;
+            const auto arg = [&](int k) { return usize(k) <= numbers.size() ? numbers[usize(k) - 1] : unknown(); };
+            size = b ? times_known(arg(a), arg(b)) : arg(a);
+        }
+        if (!(allocates && c.system) && !promised) return v;
         v.p.kind = Ptr::Wide, v.p.counted = true, v.p.off = lin(0), v.p.cnt = size, v.p.known = size.ok;
         v.p.mem = c.name == "realloc" ? Mem::Any : Mem::Alloc;
         v.p.from = expr_ids.try_emplace(e, u32(expr_ids.size())).first->second + 1;
@@ -3453,6 +3469,9 @@ struct Parser::StrictBounds {
         const bool says = d && !d->type.levels.empty() && read(d->type.levels[0], v->ty).kind != Ptr::None;
         if (!says && x.p.kind == Ptr::Terminated && v->ty->base->size == 1) var_kinds[v] = Ptr::Terminated;
         if (!says && x.p.kind == Ptr::Unsafe) var_kinds[v] = Ptr::Unsafe;
+        if (!says && x.p.ended)
+            flat(e->b->loc.line ? e->b->loc : e->loc, "'{}' is a string, and finding its length means reading to the terminator; "
+                 "say so with '__null_terminated_to_indexable'", text(e->b));
         if (!says && x.p.kind == Ptr::Single && !assigned.contains(v) && sized(v->ty) && !x.p.counted) one_element.insert(v);
         const Said s = said_place(at);
         Site site;
@@ -3574,11 +3593,11 @@ bool Parser::strict_declared_outside(u32 line) const {
 }
 
 void Parser::strict_bounds_function(Func* f, Stmt* body) {
-    if (f->body_errors) return;
+    if (diag_line_in_system_header(f->loc.line)) return;
     StrictBounds b{*this, f};
     b.quiet = strict_unsafe(f);
     b.proven = !strict_flag(f, Ann::BoundsUnproven) && !strict_flag(f, Ann::NoBoundsChecks)
-        && (!strict_bounds_runtime || strict_flag(f, Ann::BoundsProven));
+        && (!strict_bounds_runtime || strict_flag(f, Ann::BoundsProven)) && !f->body_errors; // what a refused line set is not known
     b.function(body);
 }
 

@@ -562,9 +562,12 @@ void Parser::strict_resolve(StrictNote& n) {
         if (ok) n.exprs.push_back(x);
         i = e + 1;
     }
-    if (!ok && !soft_depth)
+    if (!ok && !soft_depth) {
+        const int before = diag_errors();
         error(n.loc, "cannot read the argument of '{}({})': it must name what is declared next to it or before it",
               ann_info(n.kind).text, n.text);
+        if (n.kind == Ann::InPoolOf) strict_told_early(before);
+    }
 }
 
 template <class F>
@@ -764,6 +767,20 @@ void Parser::strict_field(StructDef* sd, u32 name, Type* t) {
     strict_show("field", String(interner().name(sd->name)) + "." + String(interner().name(name)), d->loc, d);
 }
 
+// Code that sets a pointer and its count looks for the count next to the pointer.
+void Parser::strict_count_beside(const StructDef* sd, const StrictDecl& d) {
+    const auto far = [&](auto&& self, const Expr* e) -> bool {
+        if (!e) return false;
+        if (e->kind == ExprKind::Var)
+            if (const StructDef* in = strict_field_of(e->var).first; in && in != sd) return true;
+        return self(self, e->a) || self(self, e->b) || self(self, e->third());
+    };
+    if (d.type.levels.empty()) return;
+    for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull})
+        if (const StrictNote* n = d.type.levels[0].get(a); n && !n->exprs.empty() && far(far, n->exprs[0]))
+            return error(n->loc, "the count of '{}' is in an unnamed struct or union; declare both in the same one", interner().name(d.name));
+}
+
 // The fields of an unnamed member are fields of the struct around it, so what
 // they refer to may be declared further down in that one.
 void Parser::strict_struct_end(Type* st, bool anon) {
@@ -778,6 +795,8 @@ void Parser::strict_struct_end(Type* st, bool anon) {
     } else {
         strict_in_scope(f.names, [&] {
             for (StrictDecl* d : f.decls) strict_resolve(*d);
+            if (strict_rules && st->sd)
+                for (const auto& [name, d] : strict_.fields[st->sd]) strict_count_beside(st->sd, *d);
             for (auto& [sd, n] : f.tags) strict_resolve(*n);
             strict_tags(f);
         });

@@ -9,137 +9,6 @@
 namespace Ftl {
 namespace {
 
-struct LibBan {
-    StringView names, why, instead; // names: each between two spaces
-};
-constexpr LibBan lib_banned[] = {
-    {" gets strcpy stpcpy strcat sprintf vsprintf ",
-     "writes text of any length into the buffer it is given",
-     "use 'fgets' to read a line, or 'snprintf(buffer, sizeof buffer, ...)' to make text"},
-    {" realpath getwd asctime_r ctime_r ",
-     "writes text of any length into the buffer it is given",
-     "use 'realpath(path, NULL)' and free the result, 'getcwd', or 'strftime'"},
-    {" strtok strtok_r strsep ",
-     "writes into the string and remembers it between calls",
-     "use 'strcspn' for where each word ends"},
-    {" tmpnam tempnam mktemp ",
-     "names a file that another program may create first",
-     "use 'mkstemp'"},
-    {" accept accept4 recvfrom ",
-     "writes an address as long as '*len' says, past the end of a 'struct sockaddr'",
-     "pass NULL for the address and its length"},
-    {" asctime ctime localtime gmtime ",
-     "returns memory the whole program shares",
-     "use 'localtime_r' or 'gmtime_r', and 'strftime'"},
-    {" gethostbyname gethostbyaddr inet_ntoa getlogin ttyname ptsname localeconv ",
-     "returns memory the next call changes",
-     "use the function whose name ends in '_r', or copy what you need in a small '__unsafe' function"},
-    {" setlocale setlogmask ",
-     "changes a setting every thread is using",
-     "set it before threads start, in a small '__unsafe' function"},
-    {" mbtowc mblen wctomb ",
-     "keeps a conversion state the whole program shares",
-     "use 'mbrtowc', 'mbrlen' or 'wcrtomb' with a state of your own"},
-    {" rand srand random srandom sranddev srandomdev drand48 lrand48 mrand48 srand48 ",
-     "uses one generator the whole program shares",
-     "use 'rand_r', 'erand48', 'nrand48' or 'jrand48' with a state of your own"},
-    {" lgamma lgammaf lgammal ",
-     "writes 'signgam', which the whole program shares",
-     "use 'lgamma_r'"},
-    {" hcreate hsearch hdestroy ",
-     "uses the one hash table the whole program shares",
-     "use a table of your own"},
-    {" setusershell endusershell setttyent endttyent ttyslot setfsent endfsent setpwent endpwent setgrent endgrent sethostent "
-     "endhostent setnetent endnetent setprotoent endprotoent setservent endservent setutxent endutxent setnetgrent endnetgrent "
-     "res_init ",
-     "changes a list or file the whole program shares",
-     "call it from one thread, in a small '__unsafe' function"},
-    {" putenv setenv unsetenv ",
-     "changes the environment, which may free what 'getenv' returned",
-     "call it before any 'getenv', in a small '__unsafe' function"},
-    {" strxfrm ",
-     "returns a length that may be more than it wrote",
-     "use 'strcoll'"},
-    {" setbuf setvbuf setbuffer ",
-     "keeps the buffer it is given",
-     "keep the buffer the stream has"},
-    {" swab memccpy ",
-     "reads and writes a length nothing checks",
-     "use a loop"},
-    {" valloc ",
-     "returns memory that is not zeroed",
-     "use 'calloc'"},
-    {" vfork ",
-     "shares the parent's memory",
-     "use 'posix_spawn' in a small '__unsafe' function"},
-    {" brk sbrk ",
-     "takes memory away from under 'malloc'",
-     "use 'malloc'"},
-    {" freopen ",
-     "closes its stream even when it fails",
-     "use 'fclose' and 'fopen'"},
-    {" setjmp longjmp ",
-     "goes back past frees and checks",
-     "return a result that says what failed"},
-    {" atoi atol atoll ",
-     "is undefined for a number too big",
-     "use 'strtol'"},
-    {" strerror ",
-     "may write its text into one buffer every thread shares",
-     "use 'strerror_r', or 'perror'"},
-};
-
-// Library functions that neither take nor return a pointer and that any thread may call at any time. Sorted.
-constexpr StringView lib_known[] = {
-    "_Exit", "___mb_cur_max", "__bswap_16", "__bswap_32", "__bswap_64", "__builtin_assume", "__builtin_bswap32", "__builtin_bswap64",
-    "__builtin_expect", "__builtin_fabs", "__builtin_fabsf", "__builtin_fabsl", "__builtin_inf", "__builtin_inff", "__builtin_infl",
-    "__ceilf16", "__copysignf16", "__cospi", "__cospif", "__exp10", "__exp10f", "__fabsf16", "__floorf16", "__fmaf16", "__fmaxf16",
-    "__fminf16", "__fpclassifyd", "__fpclassifyf", "__fpclassifyl", "__hypotf16", "__inline_isfinited", "__inline_isfinitef",
-    "__inline_isfinitel", "__inline_isinfd", "__inline_isinff", "__inline_isinfl", "__inline_isnand", "__inline_isnanf",
-    "__inline_isnanl", "__inline_isnormald", "__inline_isnormalf", "__inline_isnormall", "__inline_signbitd", "__inline_signbitf",
-    "__inline_signbitl", "__nextafterf16", "__rintf16", "__roundf16", "__sigbits", "__sincos_stret", "__sincosf_stret",
-    "__sincospi_stret", "__sincospif_stret", "__sinpi", "__sinpif", "__sqrtf16", "__tanpi", "__tanpif", "__truncf16",
-    "__uint16_identity", "__uint32_identity", "__uint64_identity", "_exit", "_int_to_time", "_long_to_time", "_time32_to_time",
-    "_time64_to_time", "_time_to_int", "_time_to_long", "_time_to_time32", "_time_to_time64", "abort", "abs", "acos", "acosf", "acosh",
-    "acoshf", "acoshl", "acosl", "alarm", "arc4random", "arc4random_stir", "arc4random_uniform", "asin", "asinf", "asinh", "asinhf",
-    "asinhl", "asinl", "atan", "atan2", "atan2f", "atan2l", "atanf", "atanh", "atanhf", "atanhl", "atanl", "atomic_signal_fence",
-    "atomic_thread_fence", "btowc", "cbrt", "cbrtf", "cbrtl", "ceil", "ceilf", "ceill", "clock", "clock_gettime_nsec_np", "close",
-    "closelog", "copysign", "copysignf", "copysignl", "cos", "cosf", "cosh", "coshf", "coshl", "cosl", "daemon", "difftime",
-    "digittoint", "disconnectx", "div", "dup", "dup2", "dup3", "epoll_create", "epoll_create1", "erf", "erfc", "erfcf", "erfcl", "erff",
-    "erfl", "eventfd", "exit", "exp", "exp2", "exp2f", "exp2l", "expf", "expl", "expm1", "expm1f", "expm1l", "fabs", "fabsf", "fabsl",
-    "fallocate", "fchdir", "fchflags", "fchmod", "fchown", "fdatasync", "fdim", "fdimf", "fdiml", "feclearexcept", "fegetround",
-    "feraiseexcept", "fesetround", "fetestexcept", "ffs", "ffsl", "ffsll", "flock", "floor", "floorf", "floorl", "fls", "flsl", "flsll",
-    "fma", "fmaf", "fmal", "fmax", "fmaxf", "fmaxl", "fmin", "fminf", "fminl", "fmod", "fmodf", "fmodl", "fork", "fpathconf", "fsync",
-    "fsync_volume_np", "ftruncate", "funmount", "getchar", "getdtablesize", "getegid", "geteuid", "getgid", "gethostid",
-    "getiopolicy_np", "getpagesize", "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getsid", "gettid", "getuid", "getumask",
-    "getwchar", "gnu_dev_major", "gnu_dev_makedev", "gnu_dev_minor", "grantpt", "htonl", "htons", "hypot", "hypotf", "hypotl", "ilogb",
-    "ilogbf", "ilogbl", "imaxabs", "imaxdiv", "inet6_option_space", "inet6_rth_space", "inet6_rthdr_space", "inet_lnaof",
-    "inet_makeaddr", "inet_netof", "inotify_init", "inotify_init1", "inotify_rm_watch", "isalnum", "isalpha", "isascii", "isatty",
-    "isblank", "iscntrl", "isdigit", "isgraph", "ishexnumber", "isideogram", "islower", "isnumber", "isphonogram", "isprint", "ispunct",
-    "isrune", "issetugid", "isspace", "isspecial", "isupper", "iswalnum", "iswalpha", "iswascii", "iswblank", "iswcntrl", "iswdigit",
-    "iswgraph", "iswhexnumber", "iswideogram", "iswlower", "iswnumber", "iswphonogram", "iswprint", "iswpunct", "iswrune", "iswspace",
-    "iswspecial", "iswupper", "iswxdigit", "isxdigit", "j0", "j1", "jn", "kdebug_signpost", "kdebug_signpost_end",
-    "kdebug_signpost_start", "kill", "killpg", "kqueue", "labs", "ldexp", "ldexpf", "ldexpl", "ldiv", "listen", "llabs", "lldiv",
-    "llrint", "llrintf", "llrintl", "llround", "llroundf", "llroundl", "lockf", "log", "log10", "log10f", "log10l", "log1p", "log1pf",
-    "log1pl", "log2", "log2f", "log2l", "logb", "logbf", "logbl", "logf", "login_tty", "logl", "longjmperror", "lrint", "lrintf",
-    "lrintl", "lround", "lroundf", "lroundl", "lseek", "mach_absolute_time", "mach_approximate_time",
-    "mach_continuous_approximate_time", "mach_continuous_time", "mach_wait_until", "malloc_good_size", "mlockall", "msgget", "mstats",
-    "munlockall", "nearbyint", "nearbyintf", "nearbyintl", "nextafter", "nextafterf", "nextafterl", "nexttoward", "nexttowardf",
-    "nexttowardl", "nice", "ntohl", "ntohs", "pause", "pidfd_open", "posix2time", "posix_fadvise", "posix_fallocate", "posix_openpt",
-    "pow", "powf", "powl", "pthread_getconcurrency", "pthread_is_threaded_np", "pthread_jit_write_protect_supported_np",
-    "pthread_main_np", "pthread_set_qos_class_self_np", "pthread_setconcurrency", "pthread_setugid_np", "pthread_testcancel",
-    "pthread_yield_np", "putchar", "putwchar", "qos_class_main", "qos_class_self", "quick_exit", "raise", "readahead", "reboot",
-    "remainder", "remainderf", "remainderl", "rint", "rintf", "rintl", "round", "roundf", "roundl", "scalb", "scalbln", "scalblnf",
-    "scalblnl", "scalbn", "scalbnf", "scalbnl", "sched_get_priority_max", "sched_get_priority_min", "sched_yield", "semget", "setegid",
-    "seteuid", "setgid", "sethostid", "setiopolicy_np", "setpgid", "setpgrp", "setpriority", "setregid", "setresgid", "setresuid",
-    "setreuid", "setrgid", "setruid", "setsid", "setuid", "shmget", "shutdown", "sigblock", "sighold", "sigignore", "siginterrupt",
-    "sigpause", "sigrelse", "sigsetmask", "sin", "sinf", "sinh", "sinhf", "sinhl", "sinl", "sleep", "sockatmark", "socket", "sqrt",
-    "sqrtf", "sqrtl", "sync", "sync_file_range", "syncfs", "sysconf", "tan", "tanf", "tanh", "tanhf", "tanhl", "tanl", "tcdrain",
-    "tcflow", "tcflush", "tcgetpgrp", "tcgetsid", "tcsendbreak", "tcsetpgrp", "tgamma", "tgammaf", "tgammal", "tgkill", "time2posix",
-    "timerfd_create", "toascii", "tolower", "toupper", "towlower", "towupper", "trunc", "truncf", "truncl", "tzset", "tzsetwall",
-    "ualarm", "umask", "unlockpt", "usleep", "wctob", "wcwidth", "xdr_void", "y0", "y1", "yn",
-};
-
 bool lib_text(const Type* t) { return t && t->is_ptr() && t->base->is_integer() && t->base->size == 1; }
 
 // The memory an address or a pointer reads from: past conversions and offsets.
@@ -584,6 +453,14 @@ struct LibCheck {
 
 }
 
+// Declared by the C library, not by some other library's header.
+static bool lib_header(const Func* f) {
+    if (f->runtime) return true;
+    const char* file = nullptr;
+    u32 line = 0;
+    return diag_line_file(f->loc.line, &file, &line) && file && StringView(file).contains("/usr/include/");
+}
+
 // A call by name of a function of the C library, before the tree loses which one it was.
 void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     const StringView n = interner().name(f->name);
@@ -594,20 +471,31 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
         if (strict_refuses(l)) error(l, "{}", text);
     };
     const String name(n);
-    const String key = " " + name + " ";
     auto null_at = [&](usize i) { return i < args.size() && null_ptr_const(args[i]); };
-    for (const LibBan& b : lib_banned) {
-        if (b.names.find(StringView(key)) == StringView::npos) continue;
+    const Libc::Fn* known = Libc::find(n);
+    if (known && known->ban != Libc::Ban::None) {
         if ((n == "realpath" || n == "setlocale" || n == "accept" || n == "accept4") && null_at(1)) return;
         if (n == "recvfrom" && null_at(4)) return;
-        return refuse(loc, "'" + name + "' " + String(b.why) + ": " + String(b.instead));
+        return refuse(loc, "'" + name + "' " + String(Libc::reasons[usize(known->ban)].why) + ": " + String(Libc::reasons[usize(known->ban)].instead));
     }
     auto is_ptr = [](const Type* t) { return t->is_ptr() || t->kind == TypeKind::Ref; };
     if (!f->runtime && !f->hidden && !f->ty->variadic && !is_ptr(f->ty->base) && none_of(f->ty->params, is_ptr) && !(f->attrs & FnAttr::Const)
-        && !OwnRules::compiler_knows(n) && !std::ranges::binary_search(lib_known, n)
+        && !OwnRules::compiler_knows(n) && !Libc::has(n, Libc::AnyThread)
         && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
         return refuse(loc, "'" + name + "' may use memory the whole program shares, and nothing says that any thread may call it: declare it in "
                            "a types file, or call it from a small '__unsafe' function");
+    if (n == "fcntl" && args.size() > 2 && args[2]->ty->is_ptr())
+        return refuse(loc, "nothing says how much memory 'fcntl' accesses with this command: call it from a small '__unsafe' function that checks it");
+    // Its header says nothing about a buffer it is given, and no rule here does.
+    if (OwnRules::library(n) == OwnLib::None && !OwnRules::compiler_knows(n) && !n.starts_with("__") && lib_header(f)
+        && !r.any_decl(f, [](const OwnFnDecl& d) { return d.types_file; }))
+        for (usize i = 0; i < args.size() && i < f->ty->params.size(); ++i) {
+            const Type* t = f->ty->params[i];
+            const bool writes = t->is_ptr() && !t->const_pointee && !(t->pcv & Type::cv_const) && !(t->base->cv & Type::cv_const);
+            if (!writes || null_ptr_const(args[i]) || !(t->base->kind == TypeKind::Void || lib_text(t))) continue;
+            return refuse(loc, "nothing says how much memory '" + name + "' writes, so this call can't be checked: declare it with its sizes in a "
+                               "types file, or call it from a small '__unsafe' function that checks them");
+        }
     if (n.starts_with("strto") && args.size() > 1 && f->ty->params[1]->is_ptr() && f->ty->params[1]->base->is_ptr() && !null_at(1)) {
         // What the text was before it became a 'const char *'.
         auto fixed = [&](auto& self, const Expr* e) -> bool {
@@ -671,9 +559,7 @@ void Parser::strict_library_definition(const Func* f, SrcLoc loc) {
     // In C++ an overload with the same name is another function.
     if (f->is_static || decl_internal_ || (cxx() && !f->extern_c)) return;
     const bool by_name = (OwnRules::library(n) != OwnLib::None && !(OwnRules::library(n) == OwnLib::Stops && !n.starts_with("__assert")))
-        || one_of(n, {"aligned_alloc", "abs", "labs", "llabs", "getchar", "getc_unlocked", "getchar_unlocked", "isalnum", "isalpha",
-                      "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit",
-                      "tolower", "toupper"});
+        || Libc::has(n, Libc::NotYours);
     const bool by_prefix = std::ranges::any_of(std::initializer_list<StringView>{"_Z", "__cxa_", "__gxx_", "_Unwind_", "__assert", "__stack_chk",
                                                                             "__chk_fail", "pthread_"}, [&](StringView x) { return n.starts_with(x); });
     if (by_name || by_prefix)

@@ -5,6 +5,7 @@
 // declared in parser_impl.h; strict_ann.cpp fills them in.
 
 #pragma once
+#include "front/strict_libc.h"
 #include "front/ast.h"
 #include "front/lexer.h"
 
@@ -155,6 +156,7 @@ struct StrictTables {
     UnorderedMap<const Expr*, const StrictDecl*> casts;
     UnorderedMap<const Expr*, const StrictNote*> forges;
     UnorderedMap<usize, const StrictDecl*> type_names; // by first token
+    UnorderedMap<const Expr*, u32> union_names; // which member of a '_Tagged_by' union was named
     UnorderedMap<const Var*, i32> param_index;
     UnorderedMap<const Var*, Pair<const StructDef*, u32>> field_of;
 
@@ -189,6 +191,8 @@ struct StrictTables {
     UnorderedSet<const Func*> plain_funcs; // declared so far with no annotation
     // What a body does with a string parameter: whether anything may keep it once
     // the call is over, and the parameters it is passed on to.
+    UnorderedSet<const Expr*> star_texts, va_moves; // printed by '%.*s', so read for as long as a number says
+    UnorderedSet<const Expr*> asm_reads;  // '+' operands
     struct StringUse {
         bool kept = false;
         Vec<Pair<const Func*, u32>> passed;

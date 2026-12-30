@@ -18,12 +18,6 @@ struct OwnT {
 };
 enum class OwnKind : u8 { None, Owned, Static, Unchecked, Empties, InPool, InPoolOf, ResetsPool };
 
-// What a C library function does with the pointers it is given.
-enum class OwnLib : u8 {
-    None, Reads, Stops, Frees, Reallocs, Callback, InsideFirst, InsideSecond, EndOut, OwnerOut, Owner, ZeroedOwner,
-    UntilNextCall, Static,
-};
-
 // One declaration of a function: each may add attributes or annotations.
 struct OwnFnDecl {
     const Func* f = nullptr;
@@ -38,6 +32,11 @@ struct OwnFnDecl {
     bool variadic = false;
     bool ret_unsafe = false;
     bool same_type = false; // written with typeof the function itself
+    struct Name {
+        u32 sym = 0;
+        SrcLoc loc{};
+    };
+    Vec<Name> names; // of its parameters, 0 for one that is not named
     Vec<String> closers;
     String takes; // ownership_takes: the family, and the parameter
     Vec<Pair<String, u32>> deallocs; // 'malloc(f, i)': f frees its parameter i
@@ -94,6 +93,7 @@ struct OwnBlock {
     Vec<u32> phis, ops;
 };
 struct OwnBody {
+    SrcLoc end{};
     const Func* f = nullptr;
     SrcLoc loc{};
     Vec<OwnIns> ins;
@@ -110,6 +110,7 @@ struct OwnBody {
 // Facts about types and declarations, for the whole file.
 struct OwnRules {
     Parser& p;
+    int later_errors = 0; // told already, but Safe C finds them only once the ownership check runs
     Vec<OwnFnDecl> decls;
     UnorderedMap<const Func*, Vec<u32>> of;
     struct Object {
@@ -298,6 +299,7 @@ struct OwnRules {
     void declare(Func* f, usize from, const StrictDecl* d);
     void collect();
     void check_globals();
+    void check_shared(const Object& g);
     struct Member {
         const StructDef* sd;
         u32 name;
@@ -307,6 +309,7 @@ struct OwnRules {
     bool check_pool_field(const StructDef* sd, usize i, SrcLoc loc);
     void check_field(const Member& m);
     void check_fields();
+    void check_declared(const OwnFnDecl& d);
     void check_function(const OwnFnDecl& d, const OwnFnDecl* before);
 };
 

@@ -121,7 +121,7 @@ struct OwnFlow {
     i32 first_borrow = -1;
     OrderedMap<u64, OwnV> view_fields;
     UnorderedSet<OwnV> joined;
-    bool locks_off = false;
+    bool locks_off = false, locks_only = false;
     Vec<const Var*> exit_held, kept_held;
     OwnState* s = nullptr;
     u32 cur = 0;
@@ -155,6 +155,12 @@ struct OwnFlow {
         if (failed) return;
         failed = true, message = std::move(m), fail_at = cur ? ins(cur).loc : b.loc;
         if (!fail_at.line) fail_at = b.loc;
+    }
+    // Safe C tells this at the return when it checks ownership, else at the end of the body.
+    void fail_at_end(String m) {
+        if (failed) return;
+        fail(std::move(m));
+        if (locks_only && b.end.line) fail_at = b.end;
     }
     bool in_unsafe() const { return unsafe_fn || (cur && ins(cur).unsafe); }
     bool in_unsafe_block() const { return !unsafe_fn && in_unsafe(); }
@@ -1214,6 +1220,13 @@ struct OwnFlow {
         });
         return ok;
     }
+    static String held_on_some(const Var* l) {
+        return lock_name(l) + " is held on some paths into here and not on others; lock and unlock it on every path";
+    }
+    void guarded_global(const Var* g) {
+        const OwnRules::Object* o = object(g);
+        if (const StrictDecl* d = p.strict_ann(g); d && !(o && o->is_static_local)) guarded(d->own, String(OwnRules::name(g)));
+    }
     void lock_call(const Func* g, const Vec<u32>& args) {
         if (locks_off) return;
         LockAttrs a;
@@ -1253,6 +1266,10 @@ struct OwnFlow {
     bool constant_ok(const OwnIns& c, const Type* t) const;
     bool into_local(OwnV v) const;
     void run();
+    void locks();
+    bool locks_at_start();
+    void locks_at_end();
+    void guarded_uses(const OwnIns& i);
 };
 
 }
