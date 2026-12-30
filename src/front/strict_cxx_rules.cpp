@@ -279,7 +279,7 @@ struct CxxRules {
             const Type* t = f->ty->params[i];
             if (t->kind == TypeKind::Ref) t = CxxTypes::pointee(t);
             if (t->kind == TypeKind::Ptr) return false;
-            takes |= vouched(t);
+            takes |= vouched(t) && !ty.cls(t)->std;
         }
         return takes && CxxTypes::bare(f->ty->base)->kind != TypeKind::Ptr;
     }
@@ -304,12 +304,16 @@ struct CxxRules {
         const CxxClass* obj = !c.method ? nullptr : c.on ? &ty.cls(c.on) : ty.cls(CxxTypes::bare(f->cls));
 
         // The front end makes calls of memset and memcpy itself, to clear and copy objects.
-        const auto written = [&] { return std::ranges::any_of(cxx_unit.names, [&](auto& x) { return x.second == f->name; }); };
-        if (!f->cls && c.cls.empty() && ty.built_in_call(f) && written() && !cxx_lib_function_listed(c.member) && !c.does(CxxAct::Raw) && !c.unsafe && c.op == CxxOp::None)
+        const auto written = [&, n = interner().intern(c.member)] { return std::ranges::any_of(cxx_unit.names, [&](auto& x) { return x.second == n; }); };
+        const bool described = c.facts && (c.facts->trusted || c.effect != CxxEffect::Unknown), built_in = ty.built_in_call(f);
+        if (!f->cls && c.cls.empty() && c.system && !described && (built_in ? written() : f->extern_c || f->c_linkage) && !cxx_reserved(c.member) && !cxx_lib_function_listed(c.member) && !c.does(CxxAct::Raw) && !c.unsafe && c.op == CxxOp::None)
             return report(e->loc, 28, "'" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
+        // begin() of a loop over the object is not written, and its bounds are the loop's.
+        if (const Type* r = CxxTypes::bare(f->ty->base); c.system && !c.std && !built_in && !f->runtime && !c.unsafe && !c.cls.empty() && c.op != CxxOp::Arrow && r->kind == TypeKind::Ptr && r->base->kind != TypeKind::Func && p.toks_[cxx_token(p.toks_, p.user_start_, e->loc)].kind != Tok::KwFor)
+            return report(e->loc, obj && obj->owner ? 123 : 125, "nothing says how much there is behind the raw pointer that '" + c.member + "' gives back: use a function that returns a reference, a std::span or a std::string_view");
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.does(CxxAct::Closes)) return report(e->loc, 63, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
-            if (ty.built_in_call(f) && written())
+            if (built_in && written())
                 for (usize i = 0; i < n; ++i) {
                     const Type* pt = f->ty->params[i];
                     if (pt->kind != TypeKind::Ptr || pt->base->kind != TypeKind::Char) continue;

@@ -177,7 +177,11 @@ struct CxxTokens {
             if (t[k].kind == Tok::Semi || t[k].kind == Tok::LBrace || t[k].kind == Tok::LBrack) return -1;
             if (t[k].kind != Tok::LParen) continue;
             usize n = k - 1;
-            if (t[n].kind == Tok::Gt) return -1;
+            // 'template <> void f<int>(int *p)'
+            if (t[n].kind == Tok::Gt) {
+                for (int d = 0; n > from && (d -= angle_nesting(t[n].kind)) > 0;) --n;
+                --n;
+            }
             if (n > from && t[n].kind == Tok::RParen && n > 2 && t[n - 2].kind == Tok::Ident && t[n - 2].sym == S_operator) n -= 2;
             else
                 for (usize b = 1; b < 3 && n > from; ++b)
@@ -594,47 +598,163 @@ static bool cxx_sign(Tok k) {
     return k == Tok::Plus || k == Tok::Minus || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::PlusPlus || k == Tok::MinusMinus;
 }
 
-// The part of an API notes file that says what classes and functions are. It
-// is YAML: one key to a line, nested by indentation.
-static void cxx_read_notes(const String& path) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return;
-    String text;
-    char buf[4096];
-    for (usize n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
-    std::fclose(f);
-    struct Level { usize indent; String key, name; };
-    Vec<Level> in;
-    for (usize at = 0; at < text.size();) {
-        usize end = min(text.find('\n', at), text.size()), i = at;
-        while (i < end && (text[i] == ' ' || text[i] == '-')) ++i;
-        String line = text.substr(i, end - i);
-        const usize indent = i - at, colon = line.find(':');
-        at = end + 1;
-        if (line.empty() || line[0] == '#' || colon == String::npos) continue;
-        String key = line.substr(0, colon), value = colon + 2 < line.size() ? line.substr(colon + 2) : String();
-        while (!in.empty() && in.back().indent + (key == "Name") > indent) in.pop_back();
-        if (value.empty()) {
-            if (!in.empty() && in.back().indent == indent) in.back().key = key;
-            else in.push_back({indent, key, {}});
-            continue;
-        }
-        if (key == "Name") {
-            if (indent) in.push_back({indent, {}, value});
-            continue;
-        }
-        String full;
-        bool cls = false;
-        for (usize k = 0; k < in.size(); ++k)
-            if (!in[k].name.empty()) full += (full.empty() ? "" : "::") + in[k].name, cls = k && in[k - 1].key == "Tags";
-        if (full.starts_with("std::") || full.empty()) continue;
-        if (cls) cxx_unit.classes[full].noted = true;
-        if (key == "SafeCXXEffect") cxx_unit.noted[full].effect = value == "invalidates" ? CxxEffect::Invalidates : value == "reads" ? CxxEffect::Reads : CxxEffect::Unknown;
-        else if (cls && key == "SafeCXXKind") cxx_unit.classes[full].owner |= value == "owner", cxx_unit.classes[full].view |= value == "view";
-        else if (key == "TrustedInterface" && value == "true") (cls ? cxx_unit.classes[full].trusted : cxx_unit.noted[full].trusted) = true;
-        else if (cls && key == "ThreadAccess") cxx_unit.classes[full].shareable |= value == "shareable";
+// What an API notes file says of a library's classes and functions, in the part of YAML that such files use: a key to a
+// line, nested by indentation, lists whose items start with '-', and '{Name: f, SafeCXXEffect: reads}'. A key or value that
+// has no meaning here is an error: whoever wrote it relies on it.
+struct CxxNotes {
+    const String& path;
+    SrcLoc at; // in the header the notes are for: the file itself has no place in the unit
+    struct Node {
+        String key, value; // the key of an item of a list is '-'
+        usize line;
+        Vec<Node> in;
+    };
+
+    void read() {
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return;
+        String text;
+        char buf[4096];
+        for (usize n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+        std::fclose(f);
+        const Node top = parse(text);
+        for (const Node& n : top.in)
+            if (n.key != "Name") section(n, {});
+        if (!wrong.empty()) cxx_error(at, 0, wrong);
     }
-}
+    String wrong; // all in one error, as one place gets only one
+    void refuse(const Node& n, const String& what) { wrong += (wrong.empty() ? "" : "; ") + path + ":" + std::to_string(n.line) + ": " + what; }
+
+    // ---- The text
+
+    static StringView trim(StringView s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\r')) s.remove_prefix(1);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\r')) s.remove_suffix(1);
+        return s;
+    }
+    static String unquoted(StringView s) {
+        s = trim(s);
+        return String(s.size() > 1 && (s[0] == '\'' || s[0] == '"') && s.back() == s[0] ? s.substr(1, s.size() - 2) : s);
+    }
+    // Adds 'key: value' to n, and gives back what it added.
+    Node* pair(Node& n, StringView s, usize line) {
+        const usize colon = s.find(": ") != StringView::npos ? s.find(": ") : s.ends_with(':') ? s.size() - 1 : StringView::npos;
+        if (colon == StringView::npos) return refuse({{}, {}, line, {}}, "'" + String(s) + "' is not 'key: value'"), nullptr;
+        n.in.push_back({unquoted(s.substr(0, colon)), unquoted(s.substr(colon + 1)), line, {}});
+        return &n.in.back();
+    }
+    Node parse(StringView text) {
+        Node top{};
+        struct Open { usize indent; Node* node; };
+        Vec<Open> open{{0, &top}};
+        usize line = 0;
+        while (!text.empty()) {
+            const usize end = min(text.find('\n'), text.size());
+            StringView s = text.substr(0, end);
+            text.remove_prefix(min(end + 1, text.size()));
+            ++line;
+            for (usize k = 0; k < s.size(); ++k)
+                if (s[k] == '#' && (!k || s[k - 1] == ' ')) s = s.substr(0, k);
+            usize at_col = 0;
+            while (at_col < s.size() && s[at_col] == ' ') ++at_col;
+            s = trim(s);
+            if (s.empty() || s == "---" || s == "...") continue;
+            bool item = true;
+            while (item) {
+                item = s.starts_with("- ");
+                // A list may stand as far in as the key it belongs to.
+                while (open.size() > 1 && (open.back().indent > at_col || (open.back().indent == at_col && !(item && open.back().node->key != "-")))) open.pop_back();
+                Node& in = *open.back().node;
+                if (item) {
+                    in.in.push_back({"-", {}, line, {}});
+                    open.push_back({at_col, &in.in.back()});
+                    const usize skip = s.find_first_not_of(' ', 1);
+                    at_col += skip, s.remove_prefix(skip);
+                } else if (s.starts_with("{") && s.ends_with("}")) {
+                    s = s.substr(1, s.size() - 2);
+                    while (!s.empty()) {
+                        const usize comma = min(s.find(','), s.size());
+                        pair(in, trim(s.substr(0, comma)), line);
+                        s.remove_prefix(min(comma + 1, s.size()));
+                    }
+                } else if (Node* n = pair(in, s, line)) open.push_back({at_col, n});
+            }
+        }
+        return top;
+    }
+
+    // ---- What it says
+
+    void section(const Node& s, const String& scope) {
+        const StringView k = s.key;
+        if (k == "Namespaces" || k == "Tags" || k == "Methods" || k == "Functions")
+            for (const Node& x : s.in) named(x, k, scope);
+        else refuse(s, "'" + s.key + "' has no meaning for --strict here: say what it says in the header, or leave it out");
+    }
+    static const String* value(const Node& item, StringView key) {
+        for (const Node& x : item.in)
+            if (x.key == key) return &x.value;
+        return nullptr;
+    }
+    void named(const Node& item, StringView kind, const String& scope) {
+        const String* name = value(item, "Name");
+        if (!name || name->empty()) return refuse(item, "this entry has no 'Name'");
+        const String full = scope.empty() ? *name : scope + "::" + *name;
+        // The table in strict_cxx_lib.cpp says what the standard library does.
+        if (full == "std") return;
+        if (kind == "Tags") cxx_unit.classes[full].noted = true;
+        for (const Node& x : item.in) {
+            if (x.key == "Name") continue;
+            if (kind == "Tags" ? of_class(x, cxx_unit.classes[full]) : kind != "Namespaces" && of_function(x, cxx_unit.noted[full])) continue;
+            if (x.key == "Parameters" && kind != "Namespaces" && kind != "Tags")
+                for (const Node& p : x.in) parameter(p, cxx_unit.noted[full]);
+            else section(x, full);
+        }
+    }
+    bool of_class(const Node& x, CxxClassFacts& k) {
+        if (x.key == "SafeCXXKind") one_of(x, {{"owner", &k.owner}, {"view", &k.view}});
+        else if (x.key == "TrustedInterface") one_of(x, {{"true", &k.trusted}, {"false", nullptr}});
+        // One that shares its object can move when that is shareable, which is not worked out here.
+        else if (x.key == "ThreadAccess") one_of(x, {{"shareable", &k.shareable}, {"one_thread", &k.one_thread}, {"shared_owner", &k.one_thread}, {"movable", nullptr}});
+        else return false;
+        return true;
+    }
+    bool of_function(const Node& x, CxxFnFacts& f) {
+        if (x.key == "SafeCXXEffect") {
+            f.effect = x.value == "reads" ? CxxEffect::Reads : x.value == "keeps-elements" ? CxxEffect::Keeps : CxxEffect::Invalidates;
+            one_of(x, {{"reads", nullptr}, {"keeps-elements", nullptr}, {"invalidates", nullptr}});
+        } else if (x.key == "TrustedInterface") one_of(x, {{"true", &f.trusted}, {"false", nullptr}});
+        else if (x.key == "UnsafeBufferUsage") one_of(x, {{"true", &f.buffer}, {"false", nullptr}});
+        else if (x.key == "NullabilityOfRet") one_of(x, {{"O", &f.nullable}, {"Optional", &f.nullable}, {"N", &f.nonnull}, {"Nonnull", &f.nonnull}});
+        else return false;
+        return true;
+    }
+    void parameter(const Node& p, CxxFnFacts& f) {
+        const String* position = value(p, "Position");
+        const int i = !position ? -2 : *position == "-1" ? -1 : !position->empty() && position->find_first_not_of("0123456789") == String::npos ? std::atoi(position->c_str()) : -2;
+        if (i < -1) return refuse(p, "this parameter has no 'Position': 0 is the first, and -1 the object");
+        const u64 bit = u64{1} << min(i + 1, 63);
+        for (const Node& x : p.in) {
+            bool yes = false;
+            if (x.key == "Position") continue;
+            if (x.key == "Lifetimebound") {
+                one_of(x, {{"true", &yes}, {"false", nullptr}});
+                if (yes) f.bound |= bit;
+            } else if (x.key == "Nullability" && i >= 0) {
+                one_of(x, {{"O", &yes}, {"Optional", &yes}, {"N", nullptr}, {"Nonnull", nullptr}});
+                if (yes) f.nullable_params |= bit;
+            } else section(x, {});
+        }
+    }
+    void one_of(const Node& x, InitList<Pair<StringView, bool*>> values) {
+        for (auto& [v, set] : values)
+            if (x.value == v) {
+                if (set) *set = true;
+                return;
+            }
+        refuse(x, "'" + x.value + "' is no value that --strict follows for '" + x.key + "'");
+    }
+};
 
 void strict_cxx_facts(LexResult& lx, usize from) {
     cxx_unit = {};
@@ -654,7 +774,8 @@ void strict_cxx_facts(LexResult& lx, usize from) {
             if (f == last) continue;
             last = f;
             const String dir = String(f).substr(0, String(f).rfind('/') + 1);
-            if (dirs.insert(dir).second) cxx_read_notes(dir + "APINotes.apinotes");
+            // Notes on code that is checked itself say nothing: its body does.
+            if (const String path = dir + "APINotes.apinotes"; diag_line_in_system_header(lx.tokens[i].line) && dirs.insert(dir).second) CxxNotes{path, lx.tokens[i].loc()}.read();
         }
     }
     CxxTokens{lx, lx.tokens, from, {}}.facts();

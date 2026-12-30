@@ -666,12 +666,13 @@ if (lax.length) {
 // The global is a constant here: this library's std::unique_ptr is constexpr in C++20 too. The last is a class used before it is instantiated.
 const mistakes: [RegExp, RegExp][] = [
   [/!= nullptr/, /SCX0216/],
-  [/(unique|shared)_ptr<\w+> o\{std::make_.*return o;/, /returning a value that may be null/],
+  [/(unique|shared)_ptr<\w+> o\{std::make_.*return \(?o\)?;/, /returning a value that may be null/],
   [/^const int z = \[\]/, /SCX0199/],
   [/struct [BS] \{/, /CXXUnresolvedConstructExpr/],
   [/std::function<T\(\)> ?& ?o\)/, /SCX0022/], // the same with int for T is accepted
-  [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique/, /the constructor the compiler writes for 'B'/],
-  [/auto l = \[\]\(std::function<int\(\)> &o\)/, /'l' does not live long enough/],
+  [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique/, /the constructor the compiler writes for '[BS]'/],
+  [/struct B \{ std::unique_ptr<\w+> o\{std::make_unique.*auto &&rr = std::move\(s\.o\); eat\(std::move\(rr\)\)/, /non-null member 'o'/], // eat() leaves what it is given as it is
+  [/(auto l = \[\]|struct C \{ void f)\(std::function<int\(\)> ?& ?o\)/, /'[lc]' does not live long enough/],
   [/dynamic_pointer_cast<Derived>\(b\)\) sink\(d->d\)/, /SCX0085/],
 ];
 const mistaken = lax.filter((i) => mistakes.some(([code, says]) => code.test(all[i]) && safeAll[i].every((e) => says.test(e))));

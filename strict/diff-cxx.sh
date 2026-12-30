@@ -18,7 +18,7 @@ one() {
   f=$1 std=$(sed -n "1s|^// \(-std=[a-z0-9+]*\).*|\1|p" "/cases/$1")
   for w in ftlc-base ftlc; do
     mkdir -p /tmp/$w
-    timeout 60 build/$w --strict ${std:--std=c++20} -w -ferror-limit=0 -fsyntax-only -isystem strict/tests/cxx/sys -include strict/include/safec.h "/cases/$f" 2>&1 | grep -E ": (fatal )?error" | sed "s|^/cases/||" >/tmp/$w/$f
+    timeout 60 build/$w --strict ${std:--std=c++20} -w -ferror-limit=0 -fsyntax-only -isystem strict/tests/cxx/sys -fapinotes -include strict/include/safec.h "/cases/$f" 2>&1 | grep -E ": (fatal )?error" | sed "s|^/cases/||" >/tmp/$w/$f
     echo "$f: exit ${PIPESTATUS[0]}" >>/tmp/$w/$f
   done
 }

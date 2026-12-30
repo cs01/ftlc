@@ -1,0 +1,46 @@
+---
+Name: lib
+Functions:
+  - {Name: plain_sum, TrustedInterface: true}
+Namespaces:
+- Name: lib
+  Functions:
+  - Name: pick
+    TrustedInterface: true  # the first is what comes back
+    Parameters:
+    - Position: 0
+      Lifetimebound: true
+  - Name: either
+    TrustedInterface: true
+  - Name: sum
+    TrustedInterface: true
+  - Name: find
+    TrustedInterface: true
+    NullabilityOfRet: O
+  - Name: sure
+    TrustedInterface: true
+    NullabilityOfRet: N
+  Tags:
+  - Name: bag
+    SafeCXXKind: owner      # like std::vector
+    Methods:
+      - {Name: 'get', SafeCXXEffect: reads}
+      - {Name: "grow", SafeCXXEffect: invalidates}
+      - SafeCXXEffect: keeps-elements
+        Name: link
+      - Name: label
+        Parameters:
+          - Position: 0
+            Lifetimebound: true
+      - Name: own
+        Parameters:
+          - Position: -1
+            Lifetimebound: true
+      - Name: raw
+        UnsafeBufferUsage: true
+  - Name: counter
+    TrustedInterface: true
+    ThreadAccess: movable
+  - Name: window
+    TrustedInterface: true
+    ThreadAccess: one_thread

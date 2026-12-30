@@ -1,0 +1,30 @@
+# Each line that says so must get an error: cxx-test.sh looks for its number.
+Name: wrong
+Globals: # refused
+  - Name: x
+Namespaces:
+  - Name: wrong
+    Functions:
+      - Name: f
+        Trusted: true # refused
+        TrustedInterface: yes # refused
+        Parameters:
+          - Position: 0
+            Lifetimebund: true # refused
+          - Lifetimebound: true # refused
+          - Position: 1
+            Lifetimebound: maybe # refused
+      - TrustedInterface: true # refused
+    Tags:
+      - Name: bag
+        SafeCXXKind: vieww # refused
+        SafeCXXKind:view # refused
+        LifetimeFields: [a] # refused
+        ThreadAccess: movable
+        Methods:
+          - {Name: go, SafeCXXEffect: readz} # refused
+          - Name: other
+            Where: # refused
+              Parameters: [int]
+        Fields: # refused
+          - Name: p

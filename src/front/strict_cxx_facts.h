@@ -30,10 +30,16 @@ struct CxxFnFacts {
     Vec<Pair<int, u32>> stores; // parameter i, [[clang::lifetime_capture_by(name)]]; S_this for ..._by_this
     Vec<u32> params;            // the parameters' names
     Vec<SrcLoc> param_locs;
+    // Takes on what API notes say as well.
+    void add(const CxxFnFacts& n) {
+        nullable |= n.nullable, nonnull |= n.nonnull, buffer |= n.buffer, trusted |= n.trusted;
+        bound |= n.bound, nullable_params |= n.nullable_params;
+        if (effect == CxxEffect::Unknown) effect = n.effect;
+    }
 };
 
 struct CxxClassFacts {
-    bool owner = false, view = false, unsafe = false, trusted = false, shareable = false, noted = false;
+    bool owner = false, view = false, unsafe = false, trusted = false, shareable = false, one_thread = false, noted = false;
     Vec<u32> lifetimes; // [[clang::lifetime_params(...)]]
     UnorderedMap<u32, u32> field_lifetime;
     UnorderedSet<u32> nullable_fields;

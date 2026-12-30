@@ -286,6 +286,7 @@ struct CxxTypes {
         asked.pop_back();
         return r;
     }
+    Vec<std::unique_ptr<CxxFnFacts>> both; // of functions with annotations and API notes
     // Whether another thread may take over a value of this type.
     bool sendable(const Type* t) {
         t = pointee(t);
@@ -293,6 +294,7 @@ struct CxxTypes {
         return !k || look_into(t, true, [&] { return parts_sendable(t, k); });
     }
     bool parts_sendable(const Type* t, const CxxClass* k) {
+        if (k->facts && k->facts->one_thread) return false;
         bool ok = !k->is(CxxIs::Function); // nothing says what it captured
         each_bound(t->sd, [&](const Type* a) {
             if ((k->is(CxxIs::Shared, CxxIs::Weak) && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner) && !sendable(a))) ok = false;
@@ -442,10 +444,14 @@ struct CxxTypes {
         if (c.ranges = object || does.starts_with("__ranges_"); does.starts_with("__ranges_")) does.remove_prefix(9);
         if (c.std || front_end || (c.system && c.cls.empty())) c.acts = cxx_lib_acts(c.method && !object ? StringView(c.cls).substr(min(c.cls.size(), usize(5))) : StringView(), does);
         c.facts = cxx_unit.fn(f->loc);
-        if (auto n = cxx_unit.noted.find(c.cls + "::" + c.member); n != cxx_unit.noted.end() && (!c.facts || c.facts->effect == CxxEffect::Unknown)) c.facts = &n->second;
+        if (auto n = cxx_unit.noted.find(c.cls.empty() ? c.member : c.cls + "::" + c.member); c.system && n != cxx_unit.noted.end()) {
+            both.push_back(std::make_unique<CxxFnFacts>(c.facts ? *c.facts : CxxFnFacts()));
+            both.back()->add(n->second);
+            c.facts = both.back().get();
+        }
         const CxxClass* k = f->cls && f->cls->sd ? &cls(on ? on : f->cls->sd) : nullptr;
         c.unsafe = (c.facts && c.facts->unsafe) || (k && k->unsafe);
-        if (c.facts) c.effect = c.facts->effect;
+        if (c.facts && (c.std || c.system)) c.effect = c.facts->effect; // of code that is checked, its body says it
         if (k && k->lib && c.effect == CxxEffect::Unknown)
             if (auto m = k->lib->members.find(interner().intern(c.member)); m != k->lib->members.end()) c.effect = m->second;
         if (strict_dump) std::printf("callee %s :: %s effect=%d facts=%d\n", c.cls.c_str(), c.member.c_str(), int(c.effect), bool(c.facts));
@@ -1359,7 +1365,7 @@ struct CxxFlow {
                 const CxxPlace& to = h.loan.place;
                 if (moves && to.root->is_temp) continue;
                 if (k && k->is(CxxIs::Tuple)) replaced(to, e->loc, a[i].via);
-                change(to, e->loc, !(me && c.effect == CxxEffect::Keeps && c.std), a[i].via);
+                change(to, e->loc, !(me && c.effect == CxxEffect::Keeps), a[i].via);
                 frozen(h.loan, e->args()[i]->loc);
                 std::erase_if(st.fill, [&](auto& m) { return (m.first.path.size() > to.path.size() && m.first.within(to))
                         // Two objects of the caller's may be one.
@@ -1382,7 +1388,7 @@ struct CxxFlow {
         if (!(c.method && i == x.self))
             return ty.param_writes(f, i) && (!c.std || moves || (!c.ctor && (c.method || c.op == CxxOp::In || c.does(CxxAct::Writes) || (c.ranges && k && k->owner))));
         if (f->const_method) return false;
-        if (c.std) return c.effect != CxxEffect::Reads && !(k && k->view);
+        if (c.std || c.effect != CxxEffect::Unknown) return c.effect != CxxEffect::Reads && !(k && k->view);
         return !(x.obj && x.obj->owner && c.system && CxxTypes::const_twin(f)) && !loop_end(x);
     }
     // Argument i is a lambda. It may be called, and writes through what it captured by reference.
