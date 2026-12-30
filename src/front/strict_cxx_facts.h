@@ -31,7 +31,7 @@ struct CxxFnFacts {
 };
 
 struct CxxClassFacts {
-    bool owner = false, view = false, unsafe = false, trusted = false, shareable = false;
+    bool owner = false, view = false, unsafe = false, trusted = false, shareable = false, noted = false;
     Vec<u32> lifetimes; // [[clang::lifetime_params(...)]]
     UnorderedMap<u32, u32> field_lifetime;
     UnorderedSet<u32> nullable_fields;

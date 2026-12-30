@@ -105,6 +105,13 @@ struct CxxTypes {
                 c.writes |= writes(f.ty);
                 if (f.ty->kind != TypeKind::Ptr || c.closure) c.borrows |= borrows(f.ty);
             }
+        // An __unsafe class may keep any pointer it is given, and its destructor may write through it.
+        if (c.unsafe && !c.std && !c.owner && !c.plain)
+            for (const Field& f : sd->fields)
+                if (f.ty->kind == TypeKind::Ptr && f.ty->base->kind != TypeKind::Func) c.borrows = true, c.writes |= writes(f.ty);
+        // What a described library class keeps of its constructor's arguments is not stated, so all of it.
+        if (c.facts && c.facts->noted && !c.std)
+            for (const Field& f : sd->fields) c.borrows |= f.ty->kind == TypeKind::Ptr || borrows(f.ty);
         for (const BaseSpec& b : sd->bases)
             if (!c.std && b.ty && b.ty->sd) {
                 const CxxClass& bc = cls(b.ty->sd);
@@ -772,7 +779,7 @@ struct CxxFlow {
                 const bool element = ref_result && !(k && k->view) && ty.borrows(CxxTypes::pointee(rt));
                 CxxLoans in = element ? CxxLoans() : inner[i];
                 // A reference to a view gives what the view points to, and the view itself only when the result refers to it.
-                if (!(k && k->view) && (!(k && k->borrows) || ref_result || k->owner) && !(c.ctor && k == obj))
+                if (!(k && k->view) && (!(k && k->borrows) || ref_result || k->owner || (k->facts && k->facts->noted)) && !(c.ctor && k == obj))
                     for (CxxHeld h : direct[i]) {
                         if (k && k->closure && h.loan.place.root->ty->is_struct() && h.loan.place.root->ty->sd->fields.empty()) continue;
                         h.loan.place = h.loan.place.step(CxxPlace::elem);

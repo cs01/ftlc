@@ -209,6 +209,9 @@ struct CxxRules {
             for (usize i = first; i < n; ++i)
                 if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); pt->is_struct() && pt->sd && !pt->sd->methods.empty() && !diag_line_in_system_header(pt->sd->methods[0]->loc.line) && !pt->sd->is_closure)
                     cxx_unit.ranges.push_back({e->loc, pt->sd, false});
+        if (c.std && (c.member.starts_with("make_") || c.member.starts_with("emplace")))
+            if (const Type* made = CxxTypes::element_of(c.sret > 0 ? CxxTypes::pointee(f->ty->params[0]) : f->cls ? CxxTypes::bare(f->cls) : CxxTypes::pointee(f->ty->base)); const CxxClass* k = ty.cls(made))
+                if (k->facts && k->facts->noted && k->borrows && n > first) return report(e->loc, "the object may keep a pointer to an argument, and nothing follows it inside a library object: build it in a variable of its own");
         if (obj && obj->name == "std::function" && c.ctor)
             for (auto& [x, b] : f->cls->sd->bindings)
                 if (b.ty && b.ty->kind == TypeKind::Func && ty.borrows(b.ty->base))

@@ -530,6 +530,7 @@ static void cxx_read_notes(const String& path) {
         for (usize k = 0; k < in.size(); ++k)
             if (!in[k].name.empty()) full += (full.empty() ? "" : "::") + in[k].name, cls = k && in[k - 1].key == "Tags";
         if (full.starts_with("std::") || full.empty()) continue;
+        if (cls) cxx_unit.classes[full].noted = true;
         if (key == "SafeCXXEffect") cxx_unit.noted[full].effect = value == "invalidates" ? CxxEffect::Invalidates : value == "reads" ? CxxEffect::Reads : CxxEffect::Unknown;
         else if (cls && key == "SafeCXXKind") cxx_unit.classes[full].owner |= value == "owner", cxx_unit.classes[full].view |= value == "view";
         else if (key == "TrustedInterface" && value == "true") (cls ? cxx_unit.classes[full].trusted : cxx_unit.noted[full].trusted) = true;
