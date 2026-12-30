@@ -9,7 +9,7 @@ set -u
 top=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(cd "$1" && pwd) || exit 2
 both=${2:-}
-safecxx=${SAFECXX:-/private/tmp/claude-501/s/382439318764/scratchpad/sc/pkg/safe-c-macos-arm64/bin/safec++}
+safecxx=${SAFECXX:-$(command -v safec++)}
 [ -x "$safecxx" ] || { echo "no reference compiler at $safecxx"; exit 2; }
 out=$(mktemp -d) || exit 2
 trap 'rm -rf "$out"' EXIT
