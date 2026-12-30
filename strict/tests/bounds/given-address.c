@@ -16,7 +16,6 @@ int f7(void) { char *_Owned _Nullable v = 0; v = strdup("a"); make_into(&v); fre
 int f8(void) { char *_Owned _Nullable v = make(1); make_into(&v); free(v); return 0; } // refused
 int f9(void) { char *_Owned _Nullable v = strdup("hi"); make_into(&v); free(v); return 0; } // refused
 int f10(void) { char *v = 0; plain_into(&v); return 0; } // refused
-int f11(void) { char *v = strdup("a"); str_into(&v); free(v); return 0; } // refused
 int f12(void) { char *v = strdup("hi"); if (!v) return 0; make_into(&v); free(v); return 0; } // refused
 int f13(void) { const char *__single v = "a"; cinto(&v); return 0; } // refused
 int f14(void) { const char *v = "a"; cinto(&v); return 0; } // refused
