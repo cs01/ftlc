@@ -632,6 +632,21 @@ static u32 promise_bit(StringView n) {
         : n == "alloc_size" ? u32(PromAllocSize) : n == "unavailable" ? u32(PromUnavailable) : 0;
 }
 
+// Which arguments alloc_size multiplies to get the bytes returned, counted from 1; 0 for none.
+Pair<int, int> Parser::strict_alloc_size(const Func* f) {
+    const auto it = strict_ban().promises.find(f);
+    int n[2] = {0, 0}, k = 0;
+    bool digit = false;
+    if (it != strict_ban().promises.end())
+        for (char c : it->second.alloc) {
+            const bool now = c >= '0' && c <= '9';
+            if (digit && !now) ++k;
+            if (now && k < 2) n[k] = n[k] * 10 + (c - '0');
+            digit = now;
+        }
+    return {n[0], n[1]};
+}
+
 // Checks call these by name, so a definition here would replace part of a check.
 static bool compiler_calls(StringView n) {
     return n.starts_with("__safec_")
@@ -829,10 +844,14 @@ void Parser::strict_places(const StrictDecl& d, char where) {
                     case Ann::Unchecked:
                     case Ann::InPool:
                     case Ann::InPoolOf:
-                        if (kind)
+                        if (kind) {
+                            const int before = diag_errors();
                             error(n->loc, "this pointer is already '{}', so '{}' does nothing: keep one", ann_info(kind->kind).text,
                                   ann_info(n->kind).text);
-                        else kind = n;
+                            strict_told_early(before);
+                        } else {
+                            kind = n;
+                        }
                         if (n->kind == Ann::OwnedBy) strict_ban().owners.push_back({n, n->loc});
                         break;
                     case Ann::UntilNextCall:
@@ -1764,11 +1783,14 @@ void Parser::strict_forged(const Expr* e, const StrictNote& n, usize at) {
     while (e->kind == ExprKind::Cast) e = e->a;
     find(find, e->body_stmt());
     while (from && from->kind == ExprKind::Cast) from = from->a;
-    if (!from || !strict_refuses(n.loc)) return;
+    if (!from) return;
     const StrictPlace p = strict_place(from);
     const usize level = usize(p.level + 1);
     const StrictLevel* l = p.t && level < p.t->levels.size() ? &p.t->levels[level] : nullptr;
-    if (!l || !l->has(Ann::Nullable))
+    const bool nullable = l && l->has(Ann::Nullable);
+    // In '__unsafe' code too: code after it may rely on the pointer never being null.
+    if (!strict_refuses(n.loc) && (nullable || !p.t || soft_depth || in_runtime() || diag_line_in_system_header(n.loc.line))) return;
+    if (!nullable)
         return error(n.loc, "'_Take' leaves null behind, so what it takes from must be declared '_Nullable'");
     const StrictNote* count = nullptr;
     for (Ann a : {Ann::CountedBy, Ann::CountedByOrNull, Ann::SizedBy, Ann::SizedByOrNull})
@@ -1957,8 +1979,7 @@ void Parser::strict_promise_body(const Func* f, const Stmt* body) {
         else if (n == "realloc" && a.size() == 2 && null_ptr_const(a[0])) got = a[1];
         else if (it != strict_ban_->promises.end() && (it->second.bits & PromAllocSize)) {
             int n1 = 0, n2 = 0;
-            std::sscanf(it->second.alloc.c_str(), "%*[^0-9]%d%*[^0-9]%d", &n1, &n2);
-            if (!n1) std::sscanf(it->second.alloc.c_str(), "%d%*[^0-9]%d", &n1, &n2);
+            std::tie(n1, n2) = strict_alloc_size(e->fn);
             if (n1 > 0 && usize(n1) <= a.size()) got = a[usize(n1) - 1];
             if (n2 > 0 && usize(n2) <= a.size()) times = a[usize(n2) - 1];
         }

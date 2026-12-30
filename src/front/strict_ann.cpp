@@ -562,9 +562,12 @@ void Parser::strict_resolve(StrictNote& n) {
         if (ok) n.exprs.push_back(x);
         i = e + 1;
     }
-    if (!ok && !soft_depth)
+    if (!ok && !soft_depth) {
+        const int before = diag_errors();
         error(n.loc, "cannot read the argument of '{}({})': it must name what is declared next to it or before it",
               ann_info(n.kind).text, n.text);
+        if (n.kind == Ann::InPoolOf) strict_told_early(before);
+    }
 }
 
 template <class F>

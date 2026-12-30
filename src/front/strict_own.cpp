@@ -1778,6 +1778,9 @@ static void own_check_body(Parser& p, OwnRules& r, OwnBody& b, SrcLoc& at, Strin
     }
 }
 
+// Errors since then are ones Safe C finds in its ownership check, which they must not stop.
+void Parser::strict_told_early(int errors_before) { strict_own().later_errors += diag_errors() - errors_before; }
+
 OwnRules& Parser::strict_own() {
     if (!strict_own_) strict_own_ = new OwnRules(*this);
     return *strict_own_;

@@ -2169,6 +2169,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
     void strict_bounds_function(Func* f, Stmt* body);
     struct StrictBounds;
+    Pair<int, int> strict_alloc_size(const Func* f);
+    void strict_told_early(int errors_before);
     void strict_tags_function(Func* f, Stmt* body);
     void strict_init_function(Func* f, Stmt* body);
     void strict_kept_address(const Expr* l, const Expr* r, SrcLoc loc);

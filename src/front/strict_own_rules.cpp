@@ -146,7 +146,7 @@ bool OwnRules::numbers_only(const Type* t, int depth) const {
 }
 bool OwnRules::bytes_struct(const Type* t, int depth) const {
     while (t && t->kind == TypeKind::Array) t = t->base;
-    if (t->kind == TypeKind::Bool) return false;
+    if (t->kind == TypeKind::Bool || p.c_enum(t)) return false;
     if (t->is_arith()) return true;
     const StructDef* sd = rec(t);
     return sd && sd->complete && !sd->is_union && depth < 8 && !sd->fields.empty() && t->align == 1
@@ -660,7 +660,7 @@ void OwnRules::check_function(const OwnFnDecl& d, const OwnFnDecl* before) {
     if (until_next_call(f) && body && !trusted(f))
         error(d.loc, "'_Until_next_call' describes a library function whose body is not here: remove it, and annotate the result '_Static' "
                      "or '_Owned', or return a borrow of a parameter");
-    const bool zeroed = p.strict_flag(f, Ann::Zeroed);
+    const bool zeroed = fn_flag(f, Ann::Zeroed);
     if (kind(r) == OwnKind::InPool) {
         if (!pool_allocator(f)) error(d.loc, "only an allocator returns a fresh '_In_pool' block: declare it '__attribute__((malloc))'");
         else if (first < 0 || !ptr(par(d, usize(first)))) error(d.loc, "the first pointer parameter of an '_In_pool' allocator is the pool");

@@ -1339,8 +1339,7 @@ struct Parser::StrictBounds {
             const int before = diag_errors();
             unproven(e->loc, "'{}' goes through a pointer nothing bounds ('__unsafe_indexable' or '_Unchecked'); "
                                 "do it in '__unsafe' code, or give the pointer a length", text(e));
-            p.strict_own().later_errors += diag_errors() - before;
-            return;
+            return p.strict_told_early(before);
         }
         if (v.kind != Ptr::Wide || !proven || t->kind == TypeKind::Func) return;
         if (!v.known) return unproven(e->loc, "cannot prove that '{}' is in bounds: the length of what it points into is not known here", text(e));
@@ -3203,7 +3202,13 @@ struct Parser::StrictBounds {
         if ((c.name == "realloc" || c.name == "aligned_alloc") && numbers.size() > 1) size = numbers[1];
         if (c.name == "__ftl_alloc") size = vla_size(e, numbers);
         const bool allocates = c.name == "malloc" || c.name == "calloc" || c.name == "realloc" || c.name == "aligned_alloc" || c.name == "__ftl_alloc";
-        if (!allocates || !c.system) return v;
+        bool promised = false;
+        if (const auto [a, b] = c.fn ? p.strict_alloc_size(c.fn) : Pair<int, int>{}; a > 0 && s.kind == Ptr::Single) {
+            promised = true;
+            const auto arg = [&](int k) { return usize(k) <= numbers.size() ? numbers[usize(k) - 1] : unknown(); };
+            size = b ? times_known(arg(a), arg(b)) : arg(a);
+        }
+        if (!(allocates && c.system) && !promised) return v;
         v.p.kind = Ptr::Wide, v.p.counted = true, v.p.off = lin(0), v.p.cnt = size, v.p.known = size.ok;
         v.p.mem = c.name == "realloc" ? Mem::Any : Mem::Alloc;
         v.p.from = expr_ids.try_emplace(e, u32(expr_ids.size())).first->second + 1;
