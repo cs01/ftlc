@@ -421,6 +421,8 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::CoroutineHandle, "*coroutine_handle"},
     {CxxIs::Task, "::*task"},
     {CxxIs::Fixed, "source_location"},
+    {CxxIs::MakesAll, "pair tuple array"},
+    {CxxIs::MakesFirst, "variant expected"},
 };
 
 CxxActs cxx_lib_acts(StringView cls, StringView name) {

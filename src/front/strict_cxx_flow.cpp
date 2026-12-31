@@ -2535,7 +2535,7 @@ struct CxxFlow {
     // The class and field a place ends in.
     CxxFieldAt field_of(const CxxPlace& x) {
         const Type* t = CxxTypes::bare(x.root->ty);
-        if (copy_param(x.root)) t = CxxTypes::pointee(t);
+        if (copy_param(x.root) || x.root == ret) t = CxxTypes::pointee(t);
         CxxFieldAt f;
         for (u32 s : x.path) {
             f = {};

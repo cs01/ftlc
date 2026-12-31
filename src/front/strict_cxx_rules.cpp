@@ -329,9 +329,9 @@ struct CxxRules : CxxWritten {
                 if (strip(x)->kind == ExprKind::Var && strip(x)->var == fn->params[1]) return report(e->loc, 44, "argv is a raw array, and nothing checks an index into it elsewhere: use argv[i] here, or pass a std::vector<std::string>");
         // Helpers of the built-in library: the flow walk has a rule for each, or refuses it.
         if (!f->cls && !c.std && interner().name(f->name).starts_with("__ftl_")) return;
-        if (const Field* x = made_inside(e, f, c); x && (c.member == "__ctor_array_fwd" || ty.built_in_call(f)))
+        if (const Field* x = made_inside(e, f, c); x && (makes_array(c) || ty.built_in_call(f)))
             return report(e->loc, 216, "this makes an object whose pointer '" + String(interner().name(x->name)) + "' is empty, and code that uses it does not check: give '" + String(interner().name(x->name)) + "' a value where it is declared, or declare it _Nullable");
-        if (c.member == "__ctor_array_fwd") return;
+        if (makes_array(c)) return;
         if (c.member == "await_resume" && f->cls && written_here(f->cls)) return report(e->loc, 71, "an awaiter of your own can resume the coroutine twice or never: await a task");
         // What a view waits for is what it was made from. Anything else may hand out what is in another frame.
         if (c.member == "await_resume" && f->cls && ty.borrows(CxxTypes::result(f, c)) && !ty.cls(f->cls)->view) return report(e->loc, 222, "this could point into another coroutine's frame, or into what is awaited: produce a value");
@@ -500,9 +500,16 @@ struct CxxRules : CxxWritten {
     const Field* left_empty(const Type* t) {
         t = CxxTypes::pointee(t);
         const CxxClass* k = ty.cls(t);
-        if (!k || k->std || k->closure || std::ranges::contains(filling, t->sd) || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return nullptr;
+        if (!k || k->closure || std::ranges::contains(filling, t->sd)) return nullptr;
         filling.push_back(t->sd);
         struct Done { Vec<const StructDef*>& in; ~Done() { in.pop_back(); } } done{filling};
+        if (k->is(CxxIs::MakesAll, CxxIs::MakesFirst)) {
+            const Field* x = nullptr;
+            bool first = true;
+            CxxTypes::each_bound(t->sd, [&](const Type* a) { x = x || !(first || k->is(CxxIs::MakesAll)) ? x : left_empty(a), first = false; });
+            return x;
+        }
+        if (k->std || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return nullptr;
         for (const Field& x : t->sd->fields) {
             if (k->nullable(x)) continue;
             const CxxClass* q = ty.cls(x.ty);
@@ -516,12 +523,17 @@ struct CxxRules : CxxWritten {
         }
         return nullptr;
     }
+    // The front end's loops over an array, which make each element with nothing given.
+    static bool makes_array(const CxxCallee& c) { return c.member == "__ctor_array_fwd" || c.member == "__ctor_array"; }
     // Library calls that make an element without being given one: the constructor runs in the library's code, which is not checked.
     const Field* made_inside(const Expr* e, const Func* f, const CxxCallee& c) {
         const usize self = usize(max(c.sret, 0));
         const Type* made = nullptr;
-        if (c.member == "__ctor_array_fwd" && !f->ty->params.empty()) return left_empty(f->ty->params[0]);
+        if (makes_array(c)) return f->ty->params.empty() ? nullptr : left_empty(f->ty->params[0]);
         if (!c.std) return nullptr;
+        // An object of a library class made of nothing, or of no more than a tag.
+        if (c.ctor && std::ranges::all_of(f->ty->params.begin() + f->hidden, f->ty->params.end(), [&](const Type* t) { return ty.is(CxxTypes::pointee(t), CxxIs::Tag); }))
+            return left_empty(f->ty->params.size() > usize(f->hidden) ? CxxTypes::element_of(CxxTypes::bare(f->cls)) : CxxTypes::bare(f->cls));
         if (c.does(CxxAct::Makes)) made = CxxTypes::element_of(CxxTypes::result(f, c));
         else if (c.method && ((c.does(CxxAct::Resizes) && f->ty->params.size() == self + 2 && f->ty->params.back()->is_integer()) || c.does(CxxAct::Builds) || (c.op == CxxOp::Index && ty.is(c.on ? c.on : f->cls->sd, CxxIs::Map)))) {
             // The value type comes last, after a map's key.

@@ -214,6 +214,7 @@ enum class CxxIs : u8 {
     Mutex, Condition, Thread, Atomic,
     Stream, Allocator, Resource, Arena, // Arena: a memory resource that frees everything at once
     CoroutineHandle, Task, Fixed, // Fixed: its members' results borrow nothing
+    MakesAll, MakesFirst, // made of nothing, it makes a value of each type it is given, or of the first
 };
 
 template <class E> struct CxxSet {
@@ -222,7 +223,7 @@ template <class E> struct CxxSet {
     void add(E e) { bits |= bit(e); }
     bool any(auto... e) const { return (bits & (bit(e) | ...)) != 0; }
 };
-static_assert(u8(CxxAct::Coroutine) < 128 && u8(CxxIs::Fixed) < 128, "a set has one bit for each");
+static_assert(u8(CxxAct::Coroutine) < 128 && u8(CxxIs::MakesFirst) < 128, "a set has one bit for each");
 using CxxActs = CxxSet<CxxAct>;
 using CxxTraits = CxxSet<CxxIs>;
 // cls is the class's name without 'std::', and empty for a function that is no member.
