@@ -1,1 +1,142 @@
 # strict/ports.sh: 'project/file:line only-strict|only-safe-c reason', for each line one compiler refuses and the other does not.
+# Safe C goes on with its null rules after another error in a function, and --strict reports them when that error is gone.
+lz4-safe-c/lib/lz4.c:2265 only-strict asks a pointer for bounds it carries at run time, and a pointer of ours carries none
+lz4-safe-c/lib/lz4frame.c:1002 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:1014 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:1039 only-safe-c explained by position, not traced: this function is refused by both, first at line 1043
+lz4-safe-c/lib/lz4frame.c:1043 only-strict explained by position, not traced: this function is refused by both, first at line 1039
+lz4-safe-c/lib/lz4frame.c:142 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:1426 only-safe-c a function pointer that a function returns: --strict refuses the call that uses the result
+lz4-safe-c/lib/lz4frame.c:154 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:1614 only-strict explained by position, not traced: this function is refused by both, first at line 1616
+lz4-safe-c/lib/lz4frame.c:1616 only-safe-c a function pointer that a function returns: --strict refuses the call that uses the result
+lz4-safe-c/lib/lz4frame.c:181 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:2202 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:2241 only-safe-c follows from the borrowed field 'pool' in a struct with owners, which both refuse at line 2013
+lz4-safe-c/lib/lz4frame.c:2261 only-safe-c follows from the borrowed field 'pool' in a struct with owners, which both refuse at line 2013
+lz4-safe-c/lib/lz4frame.c:2288 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:2300 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:2316 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:2331 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:2534 only-safe-c explained by position, not traced: this function is refused by both, first at line 2574
+lz4-safe-c/lib/lz4frame.c:2574 only-strict explained by position, not traced: this function is refused by both, first at line 2534
+lz4-safe-c/lib/lz4frame.c:3025 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:764 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:772 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:781 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.c:846 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+lz4-safe-c/lib/lz4frame.h:360 only-safe-c the prototype in the header; --strict refuses the definition
+lz4-safe-c/lib/lz4frame.h:506 only-safe-c the prototype in the header; --strict refuses the definition
+zstd-safe-c/lib/common/pool.c:329 only-safe-c the struct passed by value is refused at the parameter; Safe C says it again where the body starts
+zstd-safe-c/lib/common/pool.h:29 only-strict the same struct by value, at the parameter's line or the function's
+zstd-safe-c/lib/common/pool.h:30 only-safe-c the same struct by value, at the parameter's line or the function's
+zstd-safe-c/lib/compress/../common/zstd_trace.h:123 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/compress/../common/zstd_trace.h:131 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/compress/../common/zstd_trace.h:142 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/compress/../common/zstd_trace.h:150 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/compress/huf_compress.c:1189 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/huf_compress.c:1408 only-safe-c explained by position, not traced: this function is refused by both, first at line 1343
+zstd-safe-c/lib/compress/huf_compress.c:1416 only-safe-c explained by position, not traced: this function is refused by both, first at line 1343
+zstd-safe-c/lib/compress/huf_compress.c:276 only-safe-c explained by position, not traced: this function is refused by both, first at line 249
+zstd-safe-c/lib/compress/huf_compress.c:288 only-safe-c explained by position, not traced: this function is refused by both, first at line 249
+zstd-safe-c/lib/compress/huf_compress.c:546 only-safe-c 'T a[]' as a parameter is one element to both; --strict refuses the use past 0, not the spelling
+zstd-safe-c/lib/compress/huf_compress.c:557 only-safe-c 'T a[]' as a parameter is one element to both; --strict refuses the use past 0, not the spelling
+zstd-safe-c/lib/compress/huf_compress.c:573 only-safe-c 'T a[]' as a parameter is one element to both; --strict refuses the use past 0, not the spelling
+zstd-safe-c/lib/compress/huf_compress.c:593 only-safe-c 'T a[]' as a parameter is one element to both; --strict refuses the use past 0, not the spelling
+zstd-safe-c/lib/compress/huf_compress.c:622 only-safe-c 'T a[]' as a parameter is one element to both; --strict refuses the use past 0, not the spelling
+zstd-safe-c/lib/compress/zstd_compress_internal.h:1133 only-safe-c called only from a branch that is constant 0 and has no label, so it never runs
+zstd-safe-c/lib/compress/zstd_compress_internal.h:696 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress_internal.h:895 only-strict explained by position, not traced: this function is refused by both, first at line 886
+zstd-safe-c/lib/compress/zstd_compress.c:2317 only-safe-c explained by position, not traced: this function is refused by both, first at line 2230
+zstd-safe-c/lib/compress/zstd_compress.c:3074 only-strict Safe C names the first null of the list only, line 3073 or 3078
+zstd-safe-c/lib/compress/zstd_compress.c:3075 only-strict Safe C names the first null of the list only, line 3073 or 3078
+zstd-safe-c/lib/compress/zstd_compress.c:3079 only-strict Safe C names the first null of the list only, line 3073 or 3078
+zstd-safe-c/lib/compress/zstd_compress.c:3080 only-strict Safe C names the first null of the list only, line 3073 or 3078
+zstd-safe-c/lib/compress/zstd_compress.c:3081 only-strict Safe C names the first null of the list only, line 3073 or 3078
+zstd-safe-c/lib/compress/zstd_compress.c:3082 only-strict Safe C names the first null of the list only, line 3073 or 3078
+zstd-safe-c/lib/compress/zstd_compress.c:3644 only-safe-c explained by position, not traced: this function is refused by both, first at line 3609
+zstd-safe-c/lib/compress/zstd_compress.c:4209 only-safe-c 'T a[]' as a parameter is one element to both; --strict refuses the use past 0, not the spelling
+zstd-safe-c/lib/compress/zstd_compress.c:4837 only-strict explained by position, not traced: this function is refused by both, first at line 4834
+zstd-safe-c/lib/compress/zstd_compress.c:4866 only-strict explained by position, not traced: this function is refused by both, first at line 4864
+zstd-safe-c/lib/compress/zstd_compress.c:5044 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:5057 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:5072 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:5088 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:5302 only-strict explained by position, not traced: this function is refused by both, first at line 5296
+zstd-safe-c/lib/compress/zstd_compress.c:5303 only-strict explained by position, not traced: this function is refused by both, first at line 5296
+zstd-safe-c/lib/compress/zstd_compress.c:5322 only-strict explained by position, not traced: this function is refused by both, first at line 5320
+zstd-safe-c/lib/compress/zstd_compress.c:5428 only-strict explained by position, not traced: this function is refused by both, first at line 5425
+zstd-safe-c/lib/compress/zstd_compress.c:5441 only-strict explained by position, not traced: this function is refused by both, first at line 5432
+zstd-safe-c/lib/compress/zstd_compress.c:5442 only-strict explained by position, not traced: this function is refused by both, first at line 5432
+zstd-safe-c/lib/compress/zstd_compress.c:5443 only-strict explained by position, not traced: this function is refused by both, first at line 5432
+zstd-safe-c/lib/compress/zstd_compress.c:5474 only-strict explained by position, not traced: this function is refused by both, first at line 5463
+zstd-safe-c/lib/compress/zstd_compress.c:5604 only-safe-c explained by position, not traced: this function is refused by both, first at line 5576
+zstd-safe-c/lib/compress/zstd_compress.c:5624 only-safe-c explained by position, not traced: this function is refused by both, first at line 5643
+zstd-safe-c/lib/compress/zstd_compress.c:5634 only-safe-c explained by position, not traced: this function is refused by both, first at line 5643
+zstd-safe-c/lib/compress/zstd_compress.c:5638 only-safe-c explained by position, not traced: this function is refused by both, first at line 5643
+zstd-safe-c/lib/compress/zstd_compress.c:5934 only-strict explained by position, not traced: this function is refused by both, first at line 5930
+zstd-safe-c/lib/compress/zstd_compress.c:5948 only-strict explained by position, not traced: this function is refused by both, first at line 5943
+zstd-safe-c/lib/compress/zstd_compress.c:6177 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6182 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6183 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6187 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6197 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6213 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6215 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6230 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6232 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6240 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6242 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6256 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6258 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6259 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6267 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6284 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6289 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6313 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:6314 only-safe-c explained by position, not traced: this function is refused by both, first at line 6138
+zstd-safe-c/lib/compress/zstd_compress.c:7017 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:7094 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:7131 only-strict explained by position, not traced: this function is refused by both, first at line 7118
+zstd-safe-c/lib/compress/zstd_compress.c:7136 only-strict explained by position, not traced: this function is refused by both, first at line 7118
+zstd-safe-c/lib/compress/zstd_compress.c:7145 only-strict explained by position, not traced: this function is refused by both, first at line 7118
+zstd-safe-c/lib/compress/zstd_compress.c:7147 only-strict explained by position, not traced: this function is refused by both, first at line 7118
+zstd-safe-c/lib/compress/zstd_compress.c:7151 only-strict explained by position, not traced: this function is refused by both, first at line 7118
+zstd-safe-c/lib/compress/zstd_compress.c:7612 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7613 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7614 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7620 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7621 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7622 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7623 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7646 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7647 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7673 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7677 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7687 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7688 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7689 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7691 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7695 only-safe-c the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7713 only-strict the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7714 only-strict the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7715 only-strict the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7717 only-strict the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:7721 only-strict the source has another version of this function for arm64 macOS, which refuses the same accesses
+zstd-safe-c/lib/compress/zstd_compress.c:8054 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:8120 only-safe-c a run-time bounds check that must fail; the default mode of --strict, which proves bounds, refuses it
+zstd-safe-c/lib/compress/zstd_compress.c:8172 only-strict explained by position, not traced: this function is refused by both, first at line 8145
+zstd-safe-c/lib/compress/zstd_compress.c:8177 only-strict explained by position, not traced: this function is refused by both, first at line 8145
+zstd-safe-c/lib/compress/zstd_compress.c:8183 only-strict explained by position, not traced: this function is refused by both, first at line 8145
+zstd-safe-c/lib/compress/zstd_compress.c:8185 only-strict explained by position, not traced: this function is refused by both, first at line 8145
+zstd-safe-c/lib/compress/zstd_compress.c:8189 only-strict explained by position, not traced: this function is refused by both, first at line 8145
+zstd-safe-c/lib/compress/zstd_cwksp.h:279 only-strict explained by position, not traced: this function is refused by both, first at line 277
+zstd-safe-c/lib/compress/zstd_cwksp.h:302 only-safe-c explained by position, not traced: this function is refused by both, first at line 293
+zstd-safe-c/lib/compress/zstd_cwksp.h:457 only-safe-c explained by position, not traced: this function is refused by both, first at line 460
+zstd-safe-c/lib/compress/zstd_cwksp.h:472 only-safe-c explained by position, not traced: this function is refused by both, first at line 460
+zstd-safe-c/lib/compress/zstd_cwksp.h:512 only-safe-c explained by position, not traced: this function is refused by both, first at line 494
+zstd-safe-c/lib/decompress/../common/zstd_trace.h:123 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/decompress/../common/zstd_trace.h:131 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/decompress/../common/zstd_trace.h:142 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/decompress/../common/zstd_trace.h:150 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
+zstd-safe-c/lib/decompress/huf_decompress.c:304 only-strict asks a pointer for bounds it carries at run time, and a pointer of ours carries none
