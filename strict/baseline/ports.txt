@@ -1,0 +1,1 @@
+# strict/ports.sh: 'project/file:line only-strict|only-safe-c reason', for each line one compiler refuses and the other does not.

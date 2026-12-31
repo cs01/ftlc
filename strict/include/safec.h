@@ -2,8 +2,10 @@
 // --strict each is a token the parser keeps for the checkers
 // (src/front/strict_ann.h lists them). Without --strict they expand to
 // nothing and the code compiles as ordinary C.
-#ifndef FTLC_STRICT_SAFEC_H
-#define FTLC_STRICT_SAFEC_H
+// The guard is the one of Safe C's own header, so a project's copy of that header is empty after this one and its
+// definitions never count.
+#ifndef __SAFEC_H
+#define __SAFEC_H
 #define __SAFE_C__ 1
 
 // Moves an owned pointer out, leaving null.
