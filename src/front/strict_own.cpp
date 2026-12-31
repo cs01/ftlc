@@ -165,13 +165,17 @@ void OwnFlow::meet(OwnState& old, const OwnState& o, u32 to, bool& changed) {
         else if (j.why != now.why) // only the wording of a message
             put(old, k, std::move(j));
     }
-    for (const auto& [k, n] : o.n)
-        if (!same_nodes && holds(*n) && !node(was, k)) {
+    auto known = was.n.begin();
+    for (const auto& [k, n] : o.n) {
+        if (same_nodes) break;
+        while (known != was.n.end() && known->first < k) ++known;
+        if ((known == was.n.end() || known->first != k) && holds(*n)) {
             OwnNode j = dead("it is not set on every path");
             j.leaky = true;
             put(old, k, j);
             changed = true;
         }
+    }
     // A parent only one side knows: the nearest ancestor both know, or none.
     for (const auto& [k, np] : old.n) {
         if (!np->parent) continue;

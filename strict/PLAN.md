@@ -43,6 +43,8 @@ off, and with one planted error per file.
 Passing the suite is not the goal. Most `Sema` tests run Safe C with ownership and other rules off, and the
 suites mirror each test's settings. `strict/lax-c.sh` compares against the real Safe C driver with every rule
 on: any line it refuses and `--strict` accepts is a bug. First run: 70 such lines in 19 of 202 files.
+`strict/corpus.sh` does the same for whole programs: the 1,957 of Safe C's own corpora, in both bounds modes. Each program
+the two disagree on is in `strict/baseline/corpus.txt` with its reason, and an entry that is no longer needed fails too.
 
 What is left, in order:
 1. Never laxer than Safe C: `strict/lax-c.sh` to zero, then the same for C++ against `safec++`.
