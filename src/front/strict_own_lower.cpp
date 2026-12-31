@@ -957,6 +957,7 @@ struct OwnLower {
         const Func* f = b.f;
         look_ahead();
         b.end = end;
+        b.ins.reserve(in.elements.size() + in.elements.size() / 2 + 8);
         b.ins.push_back({}); // 0 is no step
         b.scope_up.assign(in.scopes.size() + 1, 0);
         for (u32 i = 0; i < in.scopes.size(); ++i)

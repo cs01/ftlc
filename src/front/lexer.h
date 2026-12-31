@@ -235,7 +235,14 @@ struct LexResult {
         SrcLoc loc{};
         Vec<Token> args;
     };
-    Vec<StrictRec> strict_recs;
+    Vec<StrictRec> strict_recs; // by 'at'; only ever added to at the end
+    // The first '__unsafe', or null. What was looked at once is not looked at again.
+    const StrictRec* first_unsafe() const {
+        while (strict_seen < strict_recs.size() && strict_recs[strict_seen].kind != strict_unsafe) ++strict_seen;
+        return strict_seen < strict_recs.size() ? &strict_recs[strict_seen] : nullptr;
+    }
+    mutable usize strict_seen = 0;
+    static const u8 strict_unsafe; // Ann::Unsafe
     Vec<String> attr_texts;
     Vec<Pair<u32, String>> pragma_targets;
     struct HostAttr {

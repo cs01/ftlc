@@ -25,11 +25,18 @@ struct LinTerm {
 // c + k1*v1 + k2*v2 + ..., in whole numbers that never wrap.
 struct Lin {
     static constexpr u32 most = 6;
-    LinTerm t[most]{};
+    LinTerm t[most]; // only the first n are set, and only those are copied
     u32 n = 0;
     bool ok = true;       // false: nothing is known of the value
     bool written = false; // a constant in the source, not one found by following values
     i64 c = 0;
+    Lin() = default;
+    Lin(const Lin& o) : n(o.n), ok(o.ok), written(o.written), c(o.c) { std::copy(o.t, o.t + n, t); }
+    Lin& operator=(const Lin& o) {
+        n = o.n, ok = o.ok, written = o.written, c = o.c;
+        if (this != &o) std::copy(o.t, o.t + n, t);
+        return *this;
+    }
     bool operator==(const Lin& o) const { return ok == o.ok && (!ok || (c == o.c && n == o.n && written == o.written && std::equal(t, t + n, o.t))); }
 };
 
