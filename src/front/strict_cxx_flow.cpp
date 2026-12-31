@@ -1450,6 +1450,7 @@ struct CxxFlow {
         for (const CxxHeld& h : l) {
             const Var* from = h.loan.place.root;
             if (!h.loan.place.from_caller() || from == x.root) continue;
+            of_view(h.loan.place, at);
             if (auto [it, first] = field_from.try_emplace(from, x.path[1]); !first && it->second != x.path[1])
                 report(at, 159, "two fields borrow from " + name(from) + ", and a change through one is not seen by the other: keep one, or give each its own parameter");
             const auto of = f && in->facts ? in->facts->field_lifetime.find(f->name) : UnorderedMap<u32, u32>::const_iterator();
@@ -3327,7 +3328,7 @@ struct CxxFlow {
     u64 given_back = 0; // the parameters a result has borrowed from, from the first that is not the result itself
     // Leaves for the callers which arguments the result borrows from.
     void lends(const Type* result) {
-        if (frame || cxx_gave_up || (fn->cls && fn->cls->sd->is_closure)) return;
+        if (frame || cxx_gave_up || fn->is_ctor || (fn->cls && fn->cls->sd->is_closure)) return; // an object keeps what it was built from
         if (const CxxClass* k = ty.cls(result); k && cxx_unit.coroutine_types.contains(k->name)) return; // its frame keeps them all
         // What a view behind a reference refers to is not known here.
         for (usize i = 0, at = 0; i < fn->params.size(); ++i)
