@@ -1787,7 +1787,12 @@ struct CxxFlow {
     void runs_lambda(const CxxSite& x, usize i) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
         for (const CxxHeld& h : inner[i])
-            if (h.loan.writes) change(h.loan.place, e->loc, true, {a[i].via, &direct[i]});
+            if (h.loan.writes) {
+                change(h.loan.place, e->loc, true, {a[i].via, &direct[i]});
+                // What it changes it can also empty.
+                for (auto& [y, fill] : st.fill)
+                    if (y == h.loan.place || y.within(h.loan.place)) fill = max(fill, u8(Maybe));
+            }
         // A mutable one changes its own copies each time.
         if (c.method && i == self && f->mutable_lambda)
             for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc);

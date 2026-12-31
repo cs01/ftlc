@@ -420,7 +420,7 @@
             const CxxClass* k = ty.cls(t);
             if (x.path[i] == CxxPlace::target) continue;
             if (CxxPlace::any_elem(x.path[i])) {
-                if (!smart(k) && !fallible(k)) return false;
+                if (!smart(k)) return false;
                 t = CxxTypes::element_of(CxxTypes::bare(t));
             } else {
                 const CxxClass* of = nullptr;

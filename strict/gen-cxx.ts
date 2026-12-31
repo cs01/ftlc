@@ -675,6 +675,8 @@ const mistakes: [RegExp, RegExp][] = [
   [/if \(flip\(\)\) \{ struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); \} else \{ auto &rf = o;/, /initializing non-null member 'f'/], // the reference is made on the other path
   [/std::unique_ptr<\w+> o(?:\{| = )[^;]*std::make_unique<\w+>\(\d+\)\}?; struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); o = [^;]*; auto &rf = o;/, /initializing non-null member 'f'/], // or made after the move
   [/std::as_const\(\*o\)/, /a writable reference to a number shared/], // as_const gives a const one
+  // A pair of a view and then a number is refused, and one of a number and then a view is accepted.
+  [/std::(make_)?pair\(std::string_view\([^;]*, \d+\)/, /holds a borrow inside a class that doesn't declare|a temporary of a class that holds a borrow/],
   [/struct C \{ void f\(.*sink\((d->d|\*[\w.]+)\)/, /a writable reference to a number shared/], // sink() takes a const reference
 ];
 // Two ways to write a program make Safe C++ lose track: make_unique's or make_shared's result in braces is taken to be empty at times,
@@ -683,7 +685,7 @@ const mistakes: [RegExp, RegExp][] = [
 const plainer = (text: string) => text
   .replace(/((?:std::)?(?:unique|shared)_ptr<\w+>)( \w+)?\{(std::make_(?:unique|shared)<\w+>\(\d+\))\}/g, (_, type, name, made) => (name ? `${type}${name} = ${made}` : made))
   .replace(/auto &\[(\w+), (\w+)\] = (\w+);/g, "auto &$1 = $3.first; auto &$2 = $3.second;")
-  .replace(/auto \[(\w+), (\w+)\] = ([^;]*);/g, "auto both = $3; auto &$1 = both.first; auto &$2 = both.second;");
+  .replace(/auto \[(\w+), (\w+)\] = ([^;]*);/g, "auto both = $3; const auto &$1 = both.first; const auto &$2 = both.second;");
 const rewritten = lax.filter((i) => plainer(all[i]) !== all[i]), left = new Map<number, string[]>(), same = rewritten.map((i) => plainer(all[i]));
 if (same.length) {
   const [safe, ours] = [await verdicts("safe", same, 1), await verdicts("ftlc", same, 1)];
@@ -691,7 +693,7 @@ if (same.length) {
 }
 const mistaken = lax.filter((i) => {
   const says = left.get(i) ?? safeAll[i];
-  return says.every((e) => mistakes.some(([code, why]) => code.test(all[i]) && why.test(e)));
+  return !made[i]?.bad && says.every((e) => mistakes.some(([code, why]) => code.test(all[i]) && why.test(e)));
 });
 lax = lax.filter((i) => !mistaken.includes(i));
 if (mistaken.length) console.log(`${mistaken.length} correct programs that Safe C++ refuses by a known mistake are not counted`);

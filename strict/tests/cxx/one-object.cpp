@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+void a0(std::size_t);
 struct Row { std::vector<int> v; };
 void a1() { auto up = std::make_unique<std::vector<int>>(3, 1); std::sort(up->begin(), up->end()); } // accepted
 void a2(std::vector<std::vector<int>> &g) { std::sort(g[0].begin(), g[0].end()); } // refused
@@ -76,3 +77,5 @@ struct Writes { operator decltype(&both)() const { return both; } };
 struct Reads { operator decltype(&same)() const { return same; } };
 bool h1(std::vector<std::vector<int>> &v) { return std::equal(v.begin(), v.end(), v.begin(), v.end(), Writes{}); } // refused
 bool h2(std::vector<std::vector<int>> &v) { return std::equal(v.begin(), v.end(), v.begin(), v.end(), Reads{}); } // accepted
+void i1(std::string &o) { auto [b, n] = std::pair(std::string_view(o), 1); a0(b.size()); o.clear(); } // accepted, looser than Safe C++: the first half borrows
+void i2(std::string &o) { auto [b, n] = std::pair(std::string_view(o), 1); o.clear(); a0(b.size()); } // refused
