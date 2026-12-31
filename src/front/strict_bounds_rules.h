@@ -358,6 +358,7 @@ struct Parser::BoundsRules : Parser::BoundsBase {
             if (t->base->kind == TypeKind::Func) callback(c.ptr(i), c.param(i), t, c.loc(i));
             else argument(c, i, t, in);
         }
+        if (c.lib && (c.lib->facts & Libc::KeptApart)) kept_apart(c);
         if (Libc::has(c.name, Libc::TakesCharacter) && !c.numbers.empty() && proven
             && !(proves(plus(lin(-1), c.numbers[0], -1)) && proves(plus(c.numbers[0], -255))))
             unproven(c.loc(0), SafeC::NotProven,
@@ -372,6 +373,15 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                          "{} with no width can write past the end of the buffer; write the width, as in {} for 16 bytes", "'%s' or '%['", "'%15s'");
                 break;
             }
+    }
+    // Two places in one buffer, whose distance is known. Of two buffers nothing here says that they are the same.
+    void kept_apart(const Call& c) {
+        const Ptr &a = c.ptr(0), &b = c.ptr(1);
+        if (!proven || !a.base || a.base != b.base) return;
+        const Lin n = reach(c, *Libc::memory(c.lib, 0), c.fn->ty->params[c.where[0]]);
+        if (a.known && b.known && (below(plus(a.off, n), b.off) || below(plus(b.off, n), a.off))) return;
+        unproven(c.loc(0), SafeC::NotProven, "cannot prove that '{}' and '{}', which are in one buffer, don't overlap for as long as this copies; "
+                 "use 'memmove'", text(c.arg(0)), text(c.arg(1)));
     }
     // How many bytes the call reaches through an argument, if its row says that in numbers.
     static Lin reach(const Call& c, const Libc::Memory& m, const Type* t) {

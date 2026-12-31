@@ -44,6 +44,7 @@ enum Fact : u32 {
     AnySize = 1u << 23, // takes back memory of any size
     SharedText = 1u << 24, // returns text any thread may be handed, so nobody may change it; headers leave out the 'const'
     MayCreate = 1u << 25, // its last named argument holds flags, and some of them make it read a file mode after that
+    KeptApart = 1u << 26, // what its first two pointers reach must not overlap
 };
 // O_CREAT and what O_TMPFILE adds to O_DIRECTORY, on every Linux FTLC compiles for.
 constexpr i64 creates = 0100 | 020000000;
@@ -396,7 +397,7 @@ constexpr Fn functions[] = {
     {"memccpy", CompilerKnows, OwnLib::None, Ban::Uncounted},
     {"memchr", MayBeNull | WritesNothing | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::InsideFirst, Ban::None, "", {bytes(0, 2)}},
     {"memcmp", WritesNothing | CompilerKnows | HeaderDeclares | ReadsOnly, OwnLib::Reads, Ban::None, "", {bytes(0, 2), bytes(1, 2)}},
-    {"memcpy", WritesArguments | CompilerKnows | HeaderDeclares, OwnLib::InsideFirst, Ban::None, "", {bytes(0, 2), bytes(1, 2)}},
+    {"memcpy", WritesArguments | CompilerKnows | HeaderDeclares | KeptApart, OwnLib::InsideFirst, Ban::None, "", {bytes(0, 2), bytes(1, 2)}},
     {"memmove", WritesArguments | CompilerKnows | HeaderDeclares, OwnLib::InsideFirst, Ban::None, "", {bytes(0, 2), bytes(1, 2)}},
     {"mempcpy", CompilerKnows},
     {"memset", WritesArguments | CompilerKnows | HeaderDeclares, OwnLib::InsideFirst, Ban::None, "", {bytes(0, 2)}},
@@ -605,7 +606,7 @@ constexpr Fn functions[] = {
     {"wcwidth", AnyThread},
     {"wmemchr", CompilerKnows, OwnLib::None, Ban::None, "", {elements(0, 2)}},
     {"wmemcmp", CompilerKnows, OwnLib::Reads, Ban::None, "", {elements(0, 2), elements(1, 2)}},
-    {"wmemcpy", CompilerKnows, OwnLib::InsideFirst, Ban::None, "", {elements(0, 2), elements(1, 2)}},
+    {"wmemcpy", CompilerKnows | KeptApart, OwnLib::InsideFirst, Ban::None, "", {elements(0, 2), elements(1, 2)}},
     {"wmemmove", CompilerKnows, OwnLib::InsideFirst, Ban::None, "", {elements(0, 2), elements(1, 2)}},
     {"wmemset", 0, OwnLib::InsideFirst, Ban::None, "", {elements(0, 2)}},
     {"write", 0, OwnLib::Reads, Ban::None, "", {bytes(1, 2)}},
