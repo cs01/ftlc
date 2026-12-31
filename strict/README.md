@@ -205,7 +205,7 @@ Measured against the error lines that Safe C's own test files expect:
 | | Expected error lines reported |
 |---|---:|
 | C | 1,233 of 1,234 (99.9%) |
-| C++ | 808 of 838 (96.4%) |
+| C++ | 838 of 838 (100%) |
 
 Eight more lines aren't counted, because they need macOS functions, OpenMP, Objective-C++ or a Microsoft extension.
 [out-of-scope.txt](out-of-scope.txt) lists each one.

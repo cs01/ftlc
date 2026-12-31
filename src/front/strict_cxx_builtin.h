@@ -561,7 +561,7 @@
         CxxValue r;
         // Nothing after a throw runs, and a handler starts from what holds here.
         const CxxCallee& c = ty.callee(e->fn, e);
-        if (c.does(CxxAct::Leaves)) {
+        if (c.does(CxxAct::Leaves) || (e->fn && e->fn->attrs & FnAttr::NoReturn)) {
             for (CxxState* t : tries) t->join(st);
             st.dead = true;
             return r;
