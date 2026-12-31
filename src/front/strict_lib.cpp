@@ -715,6 +715,7 @@ void Parser::strict_library_global(const Var* v, const Expr* init, SrcLoc loc) {
     OwnRules& r = strict_own();
     if (!strict_rules || cxx() || soft_depth) return;
     if (!in_runtime()) r.own_vars.insert(v);
+    if (init && r.mine(loc)) LibCheck{*this, r, nullptr}.expr(init, true);
     if (v->tls || !r.mine(loc)) return;
     const Type* t = v->ty;
     while (t->kind == TypeKind::Array) t = t->base;

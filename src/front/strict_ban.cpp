@@ -1385,7 +1385,8 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                           "function without one that checks the condition itself");
 
     // In a body, StrictBody knows where an unwritten 'void *' goes: 'free' may be given one.
-    if ((tb->kind != TypeKind::Void || written || !fn_) && strict_drops_atomic(src, to) && !strict_.forges.contains(src))
+    if ((tb->kind != TypeKind::Void || written || !fn_) && strict_drops_atomic(src, to) && !strict_.forges.contains(src)
+        && !(tb->atomic && fb->kind == TypeKind::Char)) // refused below, for its alignment or its type
         return refuse(SafeC::AtomicBypassed, strict_atomic_text);
     if (tb->kind == TypeKind::Void) {
         // In a body, StrictBody knows whether it is only for one call.
