@@ -386,14 +386,6 @@ struct CxxRules {
             return report(e->loc, 114, "nothing says what the result refers to, which may be an object that every caller and thread shares: call a function that returns a value");
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.does(CxxAct::Closes)) return report(e->loc, 63, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
-            if (built_in && written())
-                for (usize i = 0; i < n; ++i) {
-                    const Type* pt = f->ty->params[i];
-                    if (pt->kind != TypeKind::Ptr || pt->base->kind != TypeKind::Char) continue;
-                    const Expr* a = strip(e->args()[i]);
-                    if (a->kind == ExprKind::AddrOf) a = strip(a->a);
-                    if (!ty.ends_in_zero(a) || a->kind == ExprKind::Int) return report(e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
-                }
             if (c.does(CxxAct::Raw))
                 for (usize i = 0; i < n; ++i)
                     if (f->ty->params[i]->kind == TypeKind::Ptr && strip(e->args()[i])->kind != ExprKind::Int)
@@ -622,6 +614,8 @@ struct CxxRules {
         if (c.does(CxxAct::Builds)) return c.does(CxxAct::Inserts) || !(n <= first + 2 && of.size() > 1 && text(of[1])); // try_emplace
         return (c.ctor || c.op_assign) && obj->is(CxxIs::BuildsPart) && (!obj->is(CxxIs::Inline) || obj->is(CxxIs::Tuple) || obj->borrows);
     }
+    // v.emplace(position, "text") of a container of strings.
+    bool places_text(const Expr* e, const Func* f, const CxxCallee& c, usize first, usize n) { return n == first + 2 && iterator(f->ty->params[first]) && literal(e->args()[first + 1]) && CxxTypes::element_of(f, c)->is_string(); }
     // Pointers handed to the built-in library, whose own headers would say they are not checked.
     bool raw_text(const Expr* e, const Func* f, const CxxCallee& c, const CxxClass* obj, usize first, usize n) {
         const bool text = obj && obj->is(CxxIs::Text, CxxIs::TextView);
@@ -643,7 +637,7 @@ struct CxxRules {
             if (text)
                 return report(e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use a std::string_view"), true;
             if (obj && obj->is(CxxIs::Fallible) && obj->is(CxxIs::Single) && c.op_assign) return report(e->loc, 30, "std::optional would build its value from a raw pointer nothing follows: name the type, as in std::string(\"...\")"), true;
-            if (builds(f, c, obj, first, n))
+            if (builds(f, c, obj, first, n) && !places_text(e, f, c, first, n))
                 return report(e->args()[i]->loc, 32, "a pointer is handed to a constructor nothing here sees, which may keep it: build the value first"), true;
         }
         return false;
@@ -682,7 +676,7 @@ struct CxxRules {
         const bool followed = ty.built_in_call(f); // the flow knows which container each is of
         for (usize i = first; i < n; ++i) {
             if (!iter(i)) continue;
-            if (builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n))
+            if (builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n) && !places_text(e, f, c, first, n))
                 return report(e->args()[i]->loc, 32, "an iterator is handed to a constructor nothing here sees, which may keep it: build the value first");
             if (followed) continue;
             const auto x = origin(e->args()[i]);

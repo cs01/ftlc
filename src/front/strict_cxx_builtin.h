@@ -177,8 +177,8 @@
         const Var* v = iterator_in(e, &any);
         if (!any && itself && e->kind == ExprKind::Var && library_iterator(e->var->ty)) any = true, v = var_of(e);
         if (!any || (v && loop_temps.contains(v))) return;
-        if (!v && !moved)
-            if (const Spot at_start = spot(e); at_start.kind == 'b' && holds_element(at_start.of)) return;
+        if ((!v || v->is_temp) && !moved)
+            if (const Spot at_start = spot(v ? position : e); at_start.kind == 'b' && holds_element(at_start.of)) return;
         const Type* t = CxxTypes::pointee(v ? v->ty : e->ty);
         if (ty.unchecked_iterator(t)) return report(at, CxxTypes::no_bounds);
         if (!v || moved || !st.in_range.contains(v)) report(at, 145, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
@@ -601,7 +601,7 @@
             if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
             for (const CxxHeld& a : self)
                 for (const CxxHeld& b : with)
-                    if (!a.loan.place.root->is_temp && (copied ? read_late(b.loan.place, a.loan.place) : overlaps(a.loan.place, b.loan.place))) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
+                    if (!a.loan.place.root->is_temp && !takes_part(ty.cls(CxxTypes::pointee(c.obj->ty)), x->xvalue, a.loan.place, b.loan.place) && (copied ? read_late(b.loan.place, a.loan.place) : overlaps(a.loan.place, b.loan.place))) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
         }
     }
 

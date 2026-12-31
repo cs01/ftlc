@@ -1,6 +1,5 @@
 # Programs of Safe C++'s collections that --strict judges wrongly (strict/cxx-corpus.sh). 'file reason' for one that stays so.
 ports/argparse/main.cpp
-replay/cases/clickhouse-substrait-stack/good.cpp
 replay/cases/electron-guest-destroy/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-globalisel-matcher-moved/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-matrix-fused-insts/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
@@ -17,17 +16,13 @@ spike/bad/bounds-proven-deque.cpp asks for -fsafe-c-bounds=proven, which --stric
 spike/bad/bounds-proven-stack.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/trusted-r6-scalar-build.cpp the program is correct, as its first lines say: an int given by value is no borrow. Safe C++ refuses it since it dropped an exemption, and --strict accepts it
 spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
-spike/good/capture-by-push.cpp
 spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/good/cstrarr-local-string-array.cpp
 spike/good/g10-virtual.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/good/g50-list-pop.cpp
 spike/good/g70-insert-clamped-next.cpp
 spike/good/g72-jthread-containers.cpp
 spike/good/io-args-span.cpp
 spike/good/io-roundtrip.cpp a pointer and a count: write o << v
 spike/good/io-wc.cpp
-spike/good/lp-entry.cpp
 spike/good/pair-view-halves.cpp
 spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
 spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for
