@@ -53,7 +53,7 @@ static const int tab[256];
 
 class Rng {
   s: number;
-  constructor(seed: number) { this.s = (seed * 2654435761 + 12345) >>> 0 || 1; }
+  constructor(seed: number) { this.s = (Math.imul(seed, 2654435761) + 12345) >>> 0 || 1; }
   next() { let x = this.s; x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; this.s = x >>> 0; return this.s / 4294967296; }
   int(n: number) { return Math.floor(this.next() * n); }
   chance(p: number) { return this.next() < p; }
