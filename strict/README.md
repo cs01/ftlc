@@ -277,3 +277,8 @@ what is missing.
 
 The rules are in `src/front/strict_*.cpp`, and the graph is built in `src/front/flow_graph.cpp`. [PLAN.md](PLAN.md)
 lists what is left.
+
+## Scope
+
+`--strict` answers one question: is this source code safe as written? Whether the compiler then translates it to machine code
+correctly is out of scope.
