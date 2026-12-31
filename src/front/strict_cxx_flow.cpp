@@ -2363,11 +2363,14 @@ struct CxxFlow {
     }
     // A string or view made from, or compared with, a pointer to text reads up to a zero.
     void texts_end(const CxxSite& x) {
-        if (!x.c.std || !x.obj || !x.obj->is(CxxIs::Text, CxxIs::TextView) || !ty.built_in_call(x.f)) return;
+        const bool text = x.obj && x.obj->is(CxxIs::Text, CxxIs::TextView);
+        if (!x.c.std || !x.obj || (!text && (!x.obj->is(CxxIs::BuildsPart) || x.obj->borrows)) || !ty.built_in_call(x.f)) return;
         for (usize i = x.first; i < x.n; ++i) {
             const Type* t = CxxTypes::bare(x.f->ty->params[i]);
             if (t->kind == TypeKind::Ref) t = CxxTypes::bare(t->base);
-            if ((!t->is_ptr() && t->kind != TypeKind::Array) || t->nullp || ends_in_zero(x.e->args()[i]) || (i + 1 < x.n && x.f->ty->params[i + 1]->is_integer())) continue;
+            if ((!t->is_ptr() && t->kind != TypeKind::Array) || t->nullp || !CxxTypes::bare(t->base)->is_arith()) continue;
+            const bool ends = ends_in_zero(x.e->args()[i]), counted = i + 1 < x.n && CxxTypes::pointee(x.f->ty->params[i + 1])->is_integer();
+            if (text ? ends || counted : ends && !(counted && x.obj->is(CxxIs::Single))) continue;
             return report(x.e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use a std::string_view");
         }
     }

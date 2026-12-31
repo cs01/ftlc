@@ -35,12 +35,7 @@ spike/bad/r13-enum-switch-falls-out.cpp
 spike/bad/r13-this-targets.cpp
 spike/bad/r14-sink-ss03.cpp
 spike/bad/r14-sink-ss05.cpp
-spike/bad/r20-h_agg_cstr_n.cpp
-spike/bad/r20-h_opt_inplace_brace.cpp
-spike/bad/r20-u_optional_inplace_ptr_n.cpp
 spike/bad/scx0006.cpp
-spike/bad/stable-overlong-view.cpp
-spike/bad/string-literal-element-pointer-var.cpp
 spike/bad/trusted-232-cb-t-span-iter.cpp
 spike/bad/trusted-291-r6-h227-member-cb-generic-lambda.cpp
 spike/bad/trusted-319-r7-vec_range_ctor_short.cpp

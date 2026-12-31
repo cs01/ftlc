@@ -578,7 +578,7 @@
         if (!count && ends_in_zero(e)) return true;
         if (e->kind == ExprKind::AddrOf && e->a->kind == ExprKind::Str) e = e->a;
         else if (e->kind == ExprKind::AddrOf) return false;
-        if (e->kind == ExprKind::Call && !count) return false;
+        if (e->kind == ExprKind::Call) return count && !ends_in_zero(e); // what ends in a zero says nothing of how long it is
         if (e->kind == ExprKind::Str) return !count || (strip(count)->kind == ExprKind::Int && strip(count)->ival < max(e->ty->count, i64(1)));
         if (e->kind == ExprKind::Add) return false;
         if (cxx_string_data(e)) return true;
