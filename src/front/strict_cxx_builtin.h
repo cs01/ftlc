@@ -565,6 +565,7 @@
         if (e->kind == ExprKind::Str) return !count || (strip(count)->kind == ExprKind::Int && strip(count)->ival < max(e->ty->count, i64(1)));
         if (e->kind == ExprKind::Add) return false;
         if (cxx_string_data(e)) return true;
+        if (e->kind == ExprKind::Cond) return sized_text(e->b, count) && sized_text(e->third(), count);
         return e->kind != ExprKind::Var || e->var->is_temp;
     }
     void no_rule(SrcLoc at, const String& what) { report(at, 28, "--strict has no rule for " + what + " yet: use another way to write this"); }

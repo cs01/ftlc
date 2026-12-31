@@ -109,7 +109,7 @@ ctype n a:toupper,tolower,is
 numpunct o
 ios_base o b:register_callback,iword,pword,sync_with_stdio a:flags,precision,setf,width
 failure w
-basic_ios o b:rdbuf,tie,set_rdbuf,init,move,swap a:eof,fail,good,bad,fill,imbue,clear,rdstate
+basic_ios o b:rdbuf,tie,set_rdbuf,init,move,swap a:eof,fail,good,bad,fill,imbue,clear,rdstate,flags,precision,setf,unsetf,width
 basic_istream o b:swap a:read,get,peek
 basic_ostream o b:swap a:write,flush,put
 basic_streambuf n

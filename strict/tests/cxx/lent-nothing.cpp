@@ -2,8 +2,11 @@
 // What is not lent, freed or read past its end: a number given by value, an owner of values to a function that calls itself, and a write through a view that only reads.
 #include <cstdio>
 #include <expected>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,3 +53,17 @@ std::expected<int, std::string_view> u1(const std::string &s) { return why(s); }
 std::expected<int, std::string_view> u2() { std::string s = "a"; return why(s); } // refused
 size_t w1(std::string s) { std::string_view a = s; std::optional<std::string_view> o; o = s; return a.size() + o->size(); } // accepted
 size_t w2(std::string s) { std::string_view a = s; std::optional<std::string> o; o = std::move(s); return a.size() + o->size(); } // refused
+// Found in argparse.
+bool c3(std::string_view s) { auto cut = [=](std::string_view t) { return t.substr(1); }; auto end = [=](std::string_view t) { return t.size() && cut(cut(t)).empty(); }; if (s.size()) s = cut(s); return end(s); } // accepted
+size_t c4(std::string s) { std::string_view a = s; auto cut = [=](std::string_view t) { return t.substr(1); }; a = cut(a); s.clear(); return a.size(); } // refused
+std::string y1(bool b, std::ostream &o) { o << (b ? "" : "x"); auto w = o.width(); o.width(w); return b ? "1" : "0"; } // accepted
+std::string y2(bool b, const char *p) { return b ? "1" : p; } // refused
+struct Act { int n = 0; int operator()(int k) { return n += k; } };
+void f3(std::vector<Act> &v) { v.push_back(Act{1}); } // accepted
+void f4() { std::function<int(int)> f = Act{1}; } // refused
+struct Part { std::string a; std::optional<std::string> o; std::vector<Part> v; std::map<std::string, int> m; ~Part() = default; };
+void m1(std::vector<Part> &v, const Part &p) { Part c = p; v.push_back(std::move(c)); } // accepted
+void m2(std::vector<Part> &v, const Part &p) { Part c = p; for (int i = 0; i < 2; ++i) v.push_back(std::move(c)); } // refused
+void both(Part a, Part b) {}
+void m3(const Part &p) { Part c = p; both(std::move(c), c); } // refused
+void m4(const std::vector<std::string> &in, std::vector<std::string> &s) { for (const auto &x : in) { std::string o = x.substr(0, 1); if (o.size()) { s.push_back(std::move(o)); continue; } } } // accepted

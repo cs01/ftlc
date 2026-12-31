@@ -569,7 +569,7 @@ struct CxxRules {
         if (e->kind != ExprKind::Cast || e->ty->kind != TypeKind::Ptr) return;
         const Expr* a = strip(e->a);
         if (a->kind == ExprKind::Add) a = strip(a->a);
-        if (a->kind != ExprKind::Call || !a->fn || !a->fn->name || !cxx_reserved(interner().name(a->fn->name))) return;
+        if (a->kind != ExprKind::Call || !a->fn || !a->fn->name || !cxx_reserved(interner().name(a->fn->name)) || a->args().empty() || !a->args()[0]->ty->is_integer()) return;
         if (interner().name(a->fn->name) != "__ftl_alloc_exc") {
             if (CxxTypes::bare(e->ty->base)->is_struct()) kept_target(e->ty->base, e->loc);
         } else if (ty.borrows(e->ty->base)) report(e->loc, 83, "what is thrown borrows something, which may be destroyed before the exception is caught: throw the value itself");
@@ -592,6 +592,7 @@ struct CxxRules {
     static bool literal(const Expr* a) {
         a = strip(a);
         if (a->kind == ExprKind::AddrOf) a = strip(a->a);
+        if (a->kind == ExprKind::Cond) return literal(a->b) && literal(a->third());
         return a->kind == ExprKind::Str || (a->kind == ExprKind::Int && !a->ival);
     }
     static i64 known_length(const Expr* a) {

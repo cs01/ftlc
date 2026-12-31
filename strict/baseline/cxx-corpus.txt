@@ -1,5 +1,4 @@
 # Programs of Safe C++'s collections that --strict judges wrongly (strict/cxx-corpus.sh). 'file reason' for one that stays so.
-ports/argparse/main.cpp
 replay/cases/electron-guest-destroy/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-globalisel-matcher-moved/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-matrix-fused-insts/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
