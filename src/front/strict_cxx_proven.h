@@ -30,7 +30,8 @@
     bool counts_up(const Var* v) {
         bool ok = v->ty->size == 8 && !aliased(v), made = false;
         cxx_each(whole, [&](const Expr* x) {
-            if (x->kind != ExprKind::Assign || strip(x->a)->kind != ExprKind::Var || var_of(strip(x->a)) != v) return;
+            if ((x->kind != ExprKind::Assign && x->kind != ExprKind::PreInc && x->kind != ExprKind::PostInc) || strip(x->a)->kind != ExprKind::Var || var_of(strip(x->a)) != v) return;
+            if (x->kind != ExprKind::Assign) return void(ok &= x->ival == 1);
             ok &= !made && widened(x->b)->kind == ExprKind::Int && widened(x->b)->ival >= 0 && widened(x->b)->ival < 1000000;
             made = true;
         });
@@ -211,8 +212,9 @@
         if (base->kind != ExprKind::Var && base->kind != ExprKind::Member) return;
         const Type* t = CxxTypes::bare(base->ty);
         if (t->kind != TypeKind::Array || !t->base->size) return;
-        if (i->kind == ExprKind::Mul) i = i->a;
+        if (i->kind == ExprKind::Mul) i = widened(i->a);
         else if (e->ty->size != 1 && i->kind != ExprKind::Int) return report(e->loc, unproven);
+        if (i->kind == ExprKind::Call && i->fn && ty.callee(i->fn, i).does(CxxAct::Checks)) return; // prove_call() asks about this one
         const i64 count = i64(t->size) / i64(t->base->size), scale = i == widened(add->b) ? i64(max(e->ty->size, decltype(e->ty->size)(1))) : 1;
         if (!under(term(i), count, scale)) report(e->loc, unproven);
     }

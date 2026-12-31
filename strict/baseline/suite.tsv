@@ -86,7 +86,7 @@ cxx:SemaCXX/safe-cxx-library-roles.cpp	1	4	0	0
 cxx:SemaCXX/safe-cxx-main-args.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-merge-points.cpp#coro.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-merge-points.cpp#use.cpp	1	12	0	0
-cxx:SemaCXX/safe-cxx-move-out-of-element.cpp#use.cpp	1	11	0	0
+cxx:SemaCXX/safe-cxx-move-out-of-element.cpp#use.cpp	1	11	0	1
 cxx:SemaCXX/safe-cxx-nonnull-members-ok.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-nonnull-members.cpp	1	47	0	0
 cxx:SemaCXX/safe-cxx-nonnull-ref-params-ok.cpp	0	0	0	0

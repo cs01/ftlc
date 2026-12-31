@@ -56,6 +56,7 @@ struct CxxClassFacts {
 };
 
 struct CxxUnit {
+    UnorderedMap<const void*, UnorderedSet<u32>> empties; // for a lambda's class whose body has been walked, the names of the captures it may leave empty
     UnorderedMap<const void*, u64> returned; // for a function whose body has been walked, the arguments its result borrows from
     Vec<CxxFnFacts> fns;
     UnorderedMap<u64, u32> fn_at; // into fns, by the place of the name and of the token after the declarator
@@ -146,6 +147,10 @@ enum class CxxAct : u8 {
     Empties, Resets, Releases, // leaves it with nothing; with nothing or a new value; gives what it owned away
     Reaches,         // hands out what a smart pointer points to
     PointsAt,        // hands out a raw pointer to an object or a text, which is no position
+    OfSome, // picks one element of a range, which has to hold one
+    Classifies, // looks a character up in a table that has only 0 to 255 and EOF
+    Starts, // gives its arguments to threads
+    Fails, // reads the error of an object that holds one instead of a value
     HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing
     Terminated,      // its result is text that ends in a zero
     Lasting,         // ... and that nothing the program does with its objects frees
@@ -210,10 +215,12 @@ enum class CxxIs : u8 {
     NullValue,     // stands for no value
     Lock, HandedOn, // a lock on a mutex; one that can be handed on
     TakesTurns,    // locks itself for each use
+    SharesReads,   // ... except that several may read at once
     Guard,         // holds the lock of what it hands out
     Mutex, Condition, Thread, Atomic,
     Stream, Allocator, Resource, Arena, // Arena: a memory resource that frees everything at once
     CoroutineHandle, Task, Fixed, // Fixed: its members' results borrow nothing
+    MakesAll, MakesFirst, // made of nothing, it makes a value of each type it is given, or of the first
 };
 
 template <class E> struct CxxSet {
@@ -222,7 +229,7 @@ template <class E> struct CxxSet {
     void add(E e) { bits |= bit(e); }
     bool any(auto... e) const { return (bits & (bit(e) | ...)) != 0; }
 };
-static_assert(u8(CxxAct::Coroutine) < 128 && u8(CxxIs::Fixed) < 128, "a set has one bit for each");
+static_assert(u8(CxxAct::Coroutine) < 128 && u8(CxxIs::MakesFirst) < 128, "a set has one bit for each");
 using CxxActs = CxxSet<CxxAct>;
 using CxxTraits = CxxSet<CxxIs>;
 // cls is the class's name without 'std::', and empty for a function that is no member.

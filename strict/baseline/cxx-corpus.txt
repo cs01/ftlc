@@ -1,19 +1,13 @@
 # Programs of Safe C++'s collections that --strict judges wrongly (strict/cxx-corpus.sh). 'file reason' for one that stays so.
-replay/cases/electron-guest-destroy/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-replay/cases/llvm-globalisel-matcher-moved/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-matrix-fused-insts/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-matrix-fused-insts/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-replay/cases/openrct2-unregister-twice/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
-replay/cases/openrct2-unregister-twice/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-replay/cases/podofo-translator-source/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/protobuf-move-extension/good.cpp the loop tests != size() only, which does not show the bound: test i < size()
 replay/cases/tensorflow-gif-color-map/good.cpp a reference picked by '?:' from two pointers that may be null is not known non-null after a test of it: test and use each pointer itself, if (a.map) use(*a.map); else if (b.map) use(*b.map);
-replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/tensorflow-switch-output/bad.cpp resize(n) makes empty smart pointer elements, which code reads unchecked: hold std::optional<std::unique_ptr<T>>, or T _Nullable members of a class
+replay/cases/tensorflow-switch-output/good.cpp resize(n) makes empty smart pointer elements, which code reads unchecked: hold std::optional<std::unique_ptr<T>>, or T _Nullable members of a class
 replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/bad/trusted-r6-scalar-build.cpp the program is correct, as its first lines say: an int given by value is no borrow. Safe C++ refuses it since it dropped an exemption, and --strict accepts it
 spike/good/algo-callback-find-if-byval.cpp the lambda takes each element by value, and a copy of an element could be kept: write const auto &e
-spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/good/g10-virtual.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/good/g70-insert-clamped-next.cpp the position std::ranges::next gives may be end(), where erase() stops the program: walk to it, auto it = v.begin(); if (it != v.end()) ++it; if (it != v.end()) v.erase(it);
 spike/good/g72-jthread-containers.cpp a thread variable given another thread can end up waiting for itself, and pop_back() of an empty vector is not checked: emplace_back() a new thread or swap(), and test empty() before pop_back()
 spike/good/io-args-span.cpp argv is read only as argv[i] in main, where the runtime vouches for its length: for (int i = 0; i < argc; ++i) args.push_back(argv[i]);

@@ -11,31 +11,33 @@ export D=$top/build/codes-check; rm -rf "$D"; mkdir -p "$D"/{cxx,c}-{ref,our}; c
 export SDKROOT=$(xcrun --show-sdk-path)
 # Errors in the file itself: one in a header has another file's line.
 errors() { grep -E "^$1:[0-9]+:[0-9]+: error"; }
+# As in cxx-test.sh, a first line '// -std=c++23' names another version.
+version() { local v; v=$(sed -n '1s|^// \(-std=[a-z0-9+]*\).*|\1|p' "$1"); echo "${v:--std=c++20}"; }
 ref() {
   local n=${1//\//_}
   case $1 in
-    cxx/*) perl -e 'alarm 40; exec @ARGV' "$SX" -std=c++20 -ferror-limit=0 -c "$1" -o /dev/null 2>&1 | errors "$1" > "$D/cxx-ref/$n" ;;
+    cxx/*) perl -e 'alarm 40; exec @ARGV' "$SX" $(version "$1") -ferror-limit=0 -c "$1" -o /dev/null 2>&1 | errors "$1" > "$D/cxx-ref/$n" ;;
     # In both bounds modes, since only an error-free file gets to the ownership rules.
     *) for m in proven runtime; do
          perl -e 'alarm 40; exec @ARGV' "$SC" -funsigned-char -fsafe-c-bounds=$m -fsyntax-only -ferror-limit=0 "$1" 2>&1
        done | errors "$1" | sort -u > "$D/c-ref/$n" ;;
   esac
 }
-export -f errors ref
+export -f errors version ref
 ls cxx/*.cpp */*.c > "$D/files"
 xargs -P 4 -I{} bash -c 'ref {}' < "$D/files" &
 podman run --rm -i --network none -e FTLC_NOCACHE=1 -v "$top:/w" -w /w/strict/tests ftlc-llvm bash -c '
-  '"$(declare -f errors)"'
+  '"$(declare -f errors version)"'
   our() {
     local n=${1//\//_} o=/w/build/codes-check
     case $1 in
-      cxx/*) timeout 40 /w/build/ftlc --strict -std=c++20 -ferror-limit=0 -isystem cxx/sys -include /w/strict/include/safec.h -fsyntax-only "$1" 2>&1 | errors "$1" > $o/cxx-our/$n ;;
+      cxx/*) timeout 40 /w/build/ftlc --strict $(version "$1") -ferror-limit=0 -isystem cxx/sys -include /w/strict/include/safec.h -fsyntax-only "$1" 2>&1 | errors "$1" > $o/cxx-our/$n ;;
       *) for m in proven runtime; do
            timeout 40 /w/build/ftlc --strict --strict-bounds=$m -ferror-limit=0 -fsyntax-only -include /w/strict/include/safec.h "$1" 2>&1
          done | errors "$1" | sort -u > $o/c-our/$n ;;
     esac
   }
-  export -f errors our; xargs -P 4 -I{} bash -c "our {}"' < "$D/files" &
+  export -f errors version our; xargs -P 4 -I{} bash -c "our {}"' < "$D/files" &
 wait
 # Safe C's own tests: strict/lax-c.sh leaves what both compilers say about them.
 bash "$top/strict/lax-c.sh" > "$D/lax" || { cat "$D/lax"; echo "codes: FAIL, strict/lax-c.sh found something first"; exit 1; }

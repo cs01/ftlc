@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+constexpr int table[3] = {1, 2, 3};
 int read_past(int n) {
     std::deque<int> d;
     std::list<int> l;
@@ -54,11 +55,14 @@ int read_past(int n) {
         case 26: return sv.remove_suffix(n), 1;
         case 27: return wv.remove_prefix(n), 1;
         case 28: return wv.remove_suffix(n), 1;
+        case 29: return table[n];
+        case 30: return 0; // main's argv
         default: return 0;
     }
 }
-int main(int argc, char **) {
-    if (argc > 29) return 9;
+int main(int argc, char **argv) {
+    if (argc == 31) return std::string_view(argv[argc]).size();
+    if (argc > 31) return 9;
     std::printf("read %d\n", read_past(argc - 1) * 0);
     return 0;
 }

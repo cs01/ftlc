@@ -121,7 +121,7 @@ int unique_vector() {
     std::vector<std::unique_ptr<Node>> v;
     v.push_back(std::make_unique<Node>());
     int t = 0;
-    for (const auto &p : v) t += p->value; // refused, stricter than Safe C++: nothing shows an element is not empty
+    for (const auto &p : v) t += p->value; // accepted, since no empty element is made or stored
     return t;
 }
 int good_unique_vector() { // accepted

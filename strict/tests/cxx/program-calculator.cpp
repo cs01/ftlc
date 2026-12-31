@@ -34,20 +34,24 @@ public:
 
 private:
     bool at(int (*is)(int)) const { return pos_ < text_.size() && is(static_cast<unsigned char>(text_[pos_])); }
+    static int space(int c) { return std::isspace(static_cast<unsigned char>(c)); }
+    static int digit(int c) { return std::isdigit(static_cast<unsigned char>(c)); }
+    static int alpha(int c) { return std::isalpha(static_cast<unsigned char>(c)); }
+    static int alnum(int c) { return std::isalnum(static_cast<unsigned char>(c)); }
     Token next() {
-        while (at(std::isspace)) ++pos_;
+        while (at(space)) ++pos_;
         if (pos_ >= text_.size()) return Token{};
         Token t;
         const std::size_t from = pos_;
-        if (at(std::isdigit)) {
-            while (at(std::isdigit)) ++pos_;
+        if (at(digit)) {
+            while (at(digit)) ++pos_;
             t.kind = Kind::Number;
             t.text = text_.substr(from, pos_ - from);
             t.value = std::stod(t.text);
             return t;
         }
-        if (at(std::isalpha)) {
-            while (at(std::isalnum)) ++pos_;
+        if (at(alpha)) {
+            while (at(alnum)) ++pos_;
             t.kind = Kind::Name;
             t.text = text_.substr(from, pos_ - from);
             return t;

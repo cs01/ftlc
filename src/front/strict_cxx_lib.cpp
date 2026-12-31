@@ -319,6 +319,10 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Reaches, ".get"},
     {CxxAct::PointsAt, ".get .release .c_str .what .address"},
     {CxxAct::HasValue, ".has_value"},
+    {CxxAct::OfSome, "max min minmax"},
+    {CxxAct::Classifies, "isalnum isalpha isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit tolower toupper"},
+    {CxxAct::Starts, "safe.join"},
+    {CxxAct::Fails, "expected.error"},
     {CxxAct::MayBeEmpty, ".lock dynamic_pointer_cast"},
     {CxxAct::Terminated, ".c_str __ftl_str_cstr .what .file_name .function_name getenv"},
     {CxxAct::Lasting, ".file_name .function_name getenv"},
@@ -393,6 +397,7 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Function, "function"},
     {CxxIs::Movable, "::safe::task"},
     {CxxIs::TakesTurns, "::safe::guarded ::safe::synchronized"},
+    {CxxIs::SharesReads, "::safe::synchronized"},
     {CxxIs::Guard, "::safe::guard ::safe::read_guard ::safe::write_guard"},
     {CxxIs::OneThread, "function move_only_function any exception_ptr"},
     {CxxIs::BuildsPart, "tuple variant expected unexpected any pair optional"},
@@ -421,6 +426,8 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::CoroutineHandle, "*coroutine_handle"},
     {CxxIs::Task, "::*task"},
     {CxxIs::Fixed, "source_location"},
+    {CxxIs::MakesAll, "pair tuple array"},
+    {CxxIs::MakesFirst, "variant expected"},
 };
 
 CxxActs cxx_lib_acts(StringView cls, StringView name) {

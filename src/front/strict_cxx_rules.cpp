@@ -17,6 +17,13 @@ bool Parser::strict_cxx_library() const {
 }
 
 // '&' written on an object; the operand ends at pos_, the '&' is token amp.
+// A function named without calling it, so that something else can.
+void Parser::strict_cxx_named(const Func* f, SrcLoc loc) {
+    if (!strict_refuses(loc) || unevaluated() || in_pattern_) return;
+    CxxTypes types{*this, {}, {}};
+    if (const CxxCallee& c = types.callee(f); c.does(CxxAct::Classifies) && f->ty->params.size() == 1)
+        cxx_error(loc, 232, ("whoever calls '" + c.member + "' through this could give it a number that is not in its table: write a lambda that casts, [](unsigned char c) { return std::" + c.member + "(c); }").c_str());
+}
 void Parser::strict_cxx_address(const Expr* e, usize amp) {
     if (!strict_refuses(toks_[amp].loc()) || unevaluated() || in_pattern_) return;
     const Type* of = CxxTypes::bare(e->ty);
@@ -213,22 +220,26 @@ void Parser::strict_cxx_moved(const Expr* v) {
     if (v->kind == ExprKind::Var || !lambdas_.empty()) cxx_unit.taken.insert(CxxUnit::key(v->loc));
 }
 
-void Parser::strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc) {
+// An index into an array whose length is known here is checked as the program runs, like those of the library's containers.
+void Parser::strict_cxx_index(Expr*& l, Expr*& r, SrcLoc loc) {
     if (!strict_refuses(loc) || unevaluated()) return;
-    if (CxxTypes::bare(i->ty)->kind == TypeKind::Ptr) std::swap(e, i); // 1[p]
-    const Type* t = CxxTypes::pointee(e->ty)->kind == TypeKind::Array && e->ty->kind == TypeKind::Ref ? CxxTypes::pointee(e->ty) : CxxTypes::bare(e->ty);
-    const Expr* v = e;
+    const auto points = [](const Expr* x) { return CxxTypes::bare(x->ty)->kind == TypeKind::Ptr || CxxTypes::pointee(x->ty)->kind == TypeKind::Array; };
+    const bool turned = points(r); // 1[p]
+    const Expr* v = turned ? r : l;
+    Expr*& i = turned ? l : r;
+    if (!points(v)) return;
     while (v->kind == ExprKind::Cast || v->kind == ExprKind::AddrOf || (v->kind == ExprKind::Comma && v->b)) v = v->kind == ExprKind::Comma ? v->b : v->a;
-    if (t->kind != TypeKind::Array && t->kind != TypeKind::Ptr) return;
-    const bool main_args = t->kind == TypeKind::Ptr && v->kind == ExprKind::Var && fn_ && CxxTypes::is_main(fn_) && v->var->ty->kind == TypeKind::Ptr
-        && v->var->ty->base->kind == TypeKind::Ptr;
-    if (main_args) return;
-    const Type* a = v->ty;
-    if (v->kind == ExprKind::Var && v->var->global && a->kind == TypeKind::Array && a->count > 0 && a->base->kind != TypeKind::Array
-        && (v->var->is_const || CxxTypes::is_const(a) || CxxTypes::is_const(a->base) || (v->var->cv & (Var::obj_const | Var::pointee_const)))) {
-        if (i->kind == ExprKind::Int && (i->ival < 0 || i->ival >= a->count))
-            cxx_error(loc, 36, "this reads past the table, which has " + std::to_string(a->count) + " elements: use an index from 0 to " + std::to_string(a->count - 1));
-        return;
+    const Type *a = v->ty, *n = CxxTypes::bare(i->ty);
+    const auto checked = [&](Expr* count) { i = call(runtime_func("__ftl_hard_index"), {cast(rvalue(i), long_type), cast(count, long_type)}, loc); };
+    if (v->kind == ExprKind::Var && (n->is_integer() || n->is_enum)) {
+        if (fn_ && CxxTypes::is_main(fn_) && fn_->params.size() > 1 && v->var == fn_->params[1]) return checked(var_ref(fn_->params[0], loc));
+        if (v->var->global && a->kind == TypeKind::Array && a->count > 0 && a->base->kind != TypeKind::Array
+            && (v->var->is_const || CxxTypes::is_const(a) || CxxTypes::is_const(a->base) || (v->var->cv & (Var::obj_const | Var::pointee_const)))) {
+            if (i->kind != ExprKind::Int) return checked(int_lit(a->count, long_type, loc));
+            if (i->ival < 0 || i->ival >= a->count)
+                cxx_error(loc, 36, "this reads past the table, which has " + std::to_string(a->count) + " elements: use an index from 0 to " + std::to_string(a->count - 1));
+            return;
+        }
     }
     cxx_error(loc, 36, "nothing checks that this index is inside the array: use std::array, std::vector or std::span");
 }
@@ -320,6 +331,17 @@ struct CxxRules : CxxWritten {
         return takes && CxxTypes::bare(f->ty->base)->kind != TypeKind::Ptr;
     }
 
+    static constexpr const char* classifies = "looks its argument up in a table that has only 0 to 255 and EOF, and this may be another number: cast it, static_cast<unsigned char>(c)";
+    // Whether e is known to be the value of an unsigned char, or EOF.
+    bool is_character(const Expr* e) {
+        while (e->kind == ExprKind::Comma) e = e->b;
+        const Type* t = CxxTypes::bare(e->ty);
+        if (e->kind == ExprKind::Int) return e->ival >= -1 && e->ival <= 255;
+        if (t->kind == TypeKind::Bool || t->kind == TypeKind::UChar) return true;
+        if (e->kind == ExprKind::Cond) return is_character(e->b) && is_character(e->third());
+        if (e->kind == ExprKind::Call && e->fn) return ty.callee(e->fn, e).does(CxxAct::Classifies);
+        return e->kind == ExprKind::Cast && t->is_integer() && t->size >= 4 && e->a && is_character(e->a);
+    }
     const Expr* alone = nullptr; // the expression that is a statement by itself
     void call(const Expr* e) {
         const Func* f = e->fn;
@@ -327,11 +349,19 @@ struct CxxRules : CxxWritten {
         if (!c.std && CxxTypes::is_main(fn) && fn->params.size() > 1)
             for (const Expr* x : e->args())
                 if (strip(x)->kind == ExprKind::Var && strip(x)->var == fn->params[1]) return report(e->loc, 44, "argv is a raw array, and nothing checks an index into it elsewhere: use argv[i] here, or pass a std::vector<std::string>");
+        if (!c.system && !f->implicit && ty.token_of(f->name, f->loc) && cxx_reserved(c.member)) return report(e->loc, CxxTypes::says_reserved);
+        if (c.does(CxxAct::Classifies) && f->ty->params.size() == 1 && !is_character(e->args()[0])) report(e->loc, 232, "'" + c.member + "' " + classifies);
         // Helpers of the built-in library: the flow walk has a rule for each, or refuses it.
         if (!f->cls && !c.std && interner().name(f->name).starts_with("__ftl_")) return;
-        if (const Field* x = made_inside(e, f, c); x && (c.member == "__ctor_array_fwd" || ty.built_in_call(f)))
-            return report(e->loc, 216, "this makes an object whose pointer '" + String(interner().name(x->name)) + "' is empty, and code that uses it does not check: give '" + String(interner().name(x->name)) + "' a value where it is declared, or declare it _Nullable");
-        if (c.member == "__ctor_array_fwd") return;
+        // 'm[key] = value' gives the element it makes a value before anything reads it.
+        if (c.op_assign && e->args().size() > usize(f->hidden))
+            if (const Expr* o = object(e->args()[usize(f->hidden) - 1]); o->kind == ExprKind::Call || o->kind == ExprKind::Deref) given_value.insert(strip(o->kind == ExprKind::Deref ? o->a : o));
+        if (const Hollow x = made_inside(e, f, c); x && !given_value.contains(e) && (makes_array(c) || ty.built_in_call(f))) {
+            if (!x.member) return report(e->loc, 216, "this makes a smart pointer element that is empty, and code that reads elements does not check: give each one a value, or hold std::optional elements");
+            const String name(interner().name(x.member->name));
+            return report(e->loc, 216, "this makes an object whose pointer '" + name + "' is empty, and code that uses it does not check: give '" + name + "' a value where it is declared, or declare it _Nullable");
+        }
+        if (makes_array(c)) return;
         if (c.member == "await_resume" && f->cls && written_here(f->cls)) return report(e->loc, 71, "an awaiter of your own can resume the coroutine twice or never: await a task");
         // What a view waits for is what it was made from. Anything else may hand out what is in another frame.
         if (c.member == "await_resume" && f->cls && ty.borrows(CxxTypes::result(f, c)) && !ty.cls(f->cls)->view) return report(e->loc, 222, "this could point into another coroutine's frame, or into what is awaited: produce a value");
@@ -433,6 +463,8 @@ struct CxxRules : CxxWritten {
             for (usize i = first; i < n; ++i)
                 if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); (ty.borrows(pt) && !literal(e->args()[i])) || !ty.sendable(pt) || (pt->kind == TypeKind::Ptr && !literal(e->args()[i])))
                     return report(e->args()[i]->loc, 33, "the thread may outlive what this points to, or share it without a lock: give the thread its own value, or a std::shared_ptr<const T>");
+        for (usize i = first; c.does(CxxAct::Starts) && i < n; ++i)
+            if (!ty.sendable(f->ty->params[i])) return report(e->args()[i]->loc, 33, "another thread may use what this points to without a lock: give each thread a value of its own");
         if (c.op == CxxOp::In && n > first && !CxxTypes::pointee(f->ty->params[n - 1])->is_arith())
             for (const Expr* o = e->args()[self]; o; o = o->kind == ExprKind::Call && !o->args().empty() ? o->args()[0] : o->a)
                 if (o->kind == ExprKind::Var && o->var->global && ty.built_in_var(o->var)) return report(e->loc, 45, "every thread shares the settings that say how much this reads: use std::getline");
@@ -497,12 +529,47 @@ struct CxxRules : CxxWritten {
     }
     // The smart pointer that an object of this class has empty when no constructor written for it runs.
     Vec<const StructDef*> filling;
-    const Field* left_empty(const Type* t) {
+    UnorderedSet<const Expr*> given_value;
+    static const Expr* object(const Expr* e) { return e = strip(e), e->kind == ExprKind::AddrOf ? strip(e->a) : e; }
+    // What an object made of nothing has empty: a member of its class, or a smart pointer that is itself what is made.
+    struct Hollow {
+        const Field* member = nullptr;
+        bool any = false;
+        explicit operator bool() const { return any; }
+    };
+    // An index into main's argv is checked against argc as the program runs, so argc has to stay what it was.
+    void main_arguments(const Stmt* body) {
+        if (!CxxTypes::is_main(fn) || fn->params.size() < 2) return;
+        const auto argc = [&](const Expr* e) { return e = strip(e), e->kind == ExprKind::Var && e->var == fn->params[0]; };
+        const auto writable = [&](const Type* t, const Expr* e) {
+            e = strip(e);
+            return (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) && !t->copy_in && !CxxTypes::is_const(CxxTypes::pointee(t)) && e->kind == ExprKind::AddrOf && argc(e->a);
+        };
+        bool checked = false;
+        cxx_each(body, [&](const Expr* e) { checked |= e->kind == ExprKind::Call && e->fn && e->args().size() == 2 && ty.callee(e->fn, e).does(CxxAct::Checks) && argc(e->args()[1]); });
+        if (!checked) return;
+        cxx_each(body, [&](const Expr* e) {
+            const bool assigned = e->kind == ExprKind::Assign;
+            bool changed = (assigned || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc) && (argc(e->a) || (assigned && writable(e->a->ty, e->b)));
+            if (e->kind == ExprKind::Call && e->fn)
+                for (usize i = e->fn->hidden; i < min(e->args().size(), e->fn->ty->params.size()); ++i) changed |= writable(e->fn->ty->params[i], e->args()[i]);
+            if (changed) report(e->loc, 44, "argc says how many strings argv has: copy it into a variable of your own to change it");
+        });
+    }
+    Hollow left_empty(const Type* t) {
         t = CxxTypes::pointee(t);
         const CxxClass* k = ty.cls(t);
-        if (!k || k->std || k->closure || std::ranges::contains(filling, t->sd) || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return nullptr;
+        if (!k || k->closure || std::ranges::contains(filling, t->sd)) return {};
+        if (k->is(CxxIs::Smart)) return {nullptr, true};
         filling.push_back(t->sd);
         struct Done { Vec<const StructDef*>& in; ~Done() { in.pop_back(); } } done{filling};
+        if (k->is(CxxIs::MakesAll, CxxIs::MakesFirst)) {
+            Hollow x;
+            bool first = true;
+            CxxTypes::each_bound(t->sd, [&](const Type* a) { x = x || !(first || k->is(CxxIs::MakesAll)) ? x : left_empty(a), first = false; });
+            return x;
+        }
+        if (k->std || std::ranges::any_of(t->sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit && !m->defaulted; })) return {};
         for (const Field& x : t->sd->fields) {
             if (k->nullable(x)) continue;
             const CxxClass* q = ty.cls(x.ty);
@@ -510,31 +577,40 @@ struct CxxRules : CxxWritten {
             usize at = x.init_pos;
             if (at && (p.toks_[at].kind == Tok::Assign || p.toks_[at].kind == Tok::LBrace)) ++at;
             const bool given = x.init ? !strip(x.init)->ty->nullp : at && p.toks_[at].kind != Tok::KwNullptr && p.toks_[at].kind != Tok::RBrace;
-            if (smart && !given) return &x;
+            if (smart && !given) return {&x, true};
             if (!smart && !given)
-                if (const Field* in = left_empty(x.ty)) return in;
+                if (const Hollow in = left_empty(x.ty)) return in.member ? in : Hollow{&x, true};
         }
-        return nullptr;
+        return {};
     }
+    // The front end's loops over an array, which make each element with nothing given.
+    static bool makes_array(const CxxCallee& c) { return c.member == "__ctor_array_fwd" || c.member == "__ctor_array"; }
     // Library calls that make an element without being given one: the constructor runs in the library's code, which is not checked.
-    const Field* made_inside(const Expr* e, const Func* f, const CxxCallee& c) {
+    Hollow made_inside(const Expr* e, const Func* f, const CxxCallee& c) {
         const usize self = usize(max(c.sret, 0));
         const Type* made = nullptr;
-        if (c.member == "__ctor_array_fwd" && !f->ty->params.empty()) return left_empty(f->ty->params[0]);
-        if (!c.std) return nullptr;
+        if (makes_array(c)) return f->ty->params.empty() ? Hollow() : left_empty(f->ty->params[0]);
+        if (!c.std || ty.is(f->cls, CxxIs::Smart)) return {};
+        // An object of a library class made of nothing, or of no more than a tag.
+        if (c.ctor && std::ranges::all_of(f->ty->params.begin() + f->hidden, f->ty->params.end(), [&](const Type* t) { return ty.is(CxxTypes::pointee(t), CxxIs::Tag); }))
+            return left_empty(f->ty->params.size() > usize(f->hidden) ? CxxTypes::element_of(CxxTypes::bare(f->cls)) : CxxTypes::bare(f->cls));
         if (c.does(CxxAct::Makes)) made = CxxTypes::element_of(CxxTypes::result(f, c));
-        else if (c.method && ((c.does(CxxAct::Resizes) && f->ty->params.size() == self + 2 && f->ty->params.back()->is_integer()) || c.does(CxxAct::Builds) || (c.op == CxxOp::Index && ty.is(c.on ? c.on : f->cls->sd, CxxIs::Map)))) {
+        else if (c.does(CxxAct::Builds) && ty.is(f->cls, CxxIs::Choice)) made = CxxTypes::pointee(f->ty->base); // the alternative named
+        else if (c.method && ((c.does(CxxAct::Resizes) && f->ty->params.size() == self + 2 && f->ty->params.back()->is_integer() && !(strip(e->args().back())->kind == ExprKind::Int && !strip(e->args().back())->ival)) || c.does(CxxAct::Builds) || (c.op == CxxOp::Index && ty.is(c.on ? c.on : f->cls->sd, CxxIs::Map)))) {
             // The value type comes last, after a map's key.
             const StructDef* sd = c.on ? c.on : CxxTypes::bare(f->cls)->sd;
-            const Field* x = nullptr;
+            Hollow x;
             for (const Type* t : f->ty->params)
-                if (left_empty(t) && t != f->ty->params[self]) return nullptr;
+                if (left_empty(t) && t != f->ty->params[self]) return {};
             CxxTypes::each_bound(sd, [&](const Type* t) { x = x ? x : left_empty(t); });
             return x;
         }
-        if (!made) return nullptr;
+        if (!made) return {};
+        // A container given a number makes that many elements.
+        if (const CxxClass* k = ty.cls(made); k && k->std && k->owner && !k->is(CxxIs::Single, CxxIs::MakesAll, CxxIs::MakesFirst))
+            return std::ranges::count_if(f->ty->params.begin() + self, f->ty->params.end(), [](const Type* t) { return CxxTypes::pointee(t)->is_integer(); }) == 1 ? left_empty(CxxTypes::element_of(made)) : Hollow();
         for (usize i = self; i < f->ty->params.size(); ++i)
-            if (CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) == CxxTypes::bare(made)) return nullptr;
+            if (const Type* t = CxxTypes::pointee(f->ty->params[i]); CxxTypes::bare(t) == CxxTypes::bare(made) || (ty.is(made, CxxIs::Smart) && ty.is(t, CxxIs::Smart))) return {};
         return left_empty(made);
     }
     // Where the front end puts a thrown object, or a std::function's callable that is too large for its storage.
@@ -828,6 +904,7 @@ struct CxxRules : CxxWritten {
     void stmt(const Stmt* s) {
         if (!s) return;
         if (cxx_unit.sites.contains(CxxUnit::key(s->loc))) now = s->loc;
+        if (s->kind == StmtKind::Decl && s->var) ty.reserved(s->var, [&](SrcLoc at) { report(at, CxxTypes::says_reserved); });
         if (s->kind == StmtKind::For && s->init) {
             const Expr* b = nullptr;
             cxx_each(s->init, [&](const Expr* x) {
@@ -1078,20 +1155,12 @@ void Parser::strict_cxx_globals() {
             if (first) built.insert(first);
         }
     for (const Var* v : prog_.globals) {
+        if (v && v->ty) ty.reserved(v, [&](SrcLoc at) { say(at, CxxTypes::says_reserved.code, CxxTypes::says_reserved.text); });
         if (!v || !v->ty || !v->name || !v->loc.line || interner().name(v->name).starts_with("__")) continue;
         // 'n.0' is a static inside a function, and 'C::x' one of a class.
-        String own(interner().name(v->name));
-        const bool inside = own.contains('.');
-        own.resize(min(own.find('.'), own.size()));
-        if (const usize cut = own.rfind("::"); cut != String::npos) own = own.substr(cut + 2);
-        // The place is the declarator's, which may start before the name.
-        usize at = cxx_token(toks_, user_start_, v->loc);
-        for (usize i = at, end = at + 64; at && i < end; ++i) {
-            const bool found = toks_[i].kind == Tok::Ident && interner().name(toks_[i].sym) == own;
-            if (found) at = i, end = 0;
-            else if (i + 1 == end || toks_[i].kind == Tok::Semi || toks_[i].kind == Tok::Eof) at = end = 0;
-        }
-        if (!at || diag_line_in_system_header(toks_[at].line)) continue;
+        const bool inside = interner().name(v->name).find('.') != StringView::npos;
+        const usize at = ty.token_of(v->name, v->loc);
+        if (!at) continue;
         const Type* t = CxxTypes::bare(v->ty);
         while (t->kind == TypeKind::Array) t = CxxTypes::bare(t->base);
         const CxxClass* k = ty.cls(t);
