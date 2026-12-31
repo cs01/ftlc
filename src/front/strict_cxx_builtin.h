@@ -544,12 +544,16 @@
         for (usize i = 0; i < c.args.size(); ++i) {
             const Expr* x = c.args[i];
             const Type* t = CxxTypes::pointee(x->ty);
-            if (t->is_arith() || (!text && !x->xvalue && !(c.moved >> min(i, usize(63)) & 1))) continue;
-            CxxLoans with = x->is_lvalue() || x->xvalue ? reach(x) : CxxLoans();
+            const bool copied = !text && !x->xvalue && !(c.moved >> min(i, usize(63)) & 1);
+            // An element of an element is named after what it takes to get there.
+            const Expr* named = x;
+            while (copied && named->kind == ExprKind::Comma) named = named->b;
+            if (t->is_arith() || (copied && !named->is_lvalue())) continue;
+            CxxLoans with = named->is_lvalue() || x->xvalue ? reach(x) : CxxLoans();
             if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
             for (const CxxHeld& a : self)
                 for (const CxxHeld& b : with)
-                    if (!a.loan.place.root->is_temp && overlaps(a.loan.place, b.loan.place)) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
+                    if (!a.loan.place.root->is_temp && (copied ? read_late(b.loan.place, a.loan.place) : overlaps(a.loan.place, b.loan.place))) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
         }
     }
 

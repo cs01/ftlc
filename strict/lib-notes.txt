@@ -26,3 +26,4 @@ forward_list max_size	nothing	allowed	no rules for it yet, so the class is refus
 forward_list sort	nothing	keeps-elements	no rules for it yet, so the class is refused
 forward_list merge	nothing	keeps-elements	no rules for it yet, so the class is refused
 path compare	nothing	allowed	no rule yet, so a call is refused
+move_only_function	owner	not said	both refuse the class; that it can hold a borrow is what makes a class with one of them hold it too

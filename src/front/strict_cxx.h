@@ -33,6 +33,9 @@
     void strict_cxx_list(const Type* element, const Expr* list, SrcLoc loc);
     void strict_cxx_aggregate(const Expr* obj, SrcLoc loc);
     void strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc);
+    bool strict_cxx_own_code(const StructDef* sd) const;
+    void strict_cxx_to_base(const StructDef* from, const StructDef* to, SrcLoc loc);
+    void strict_cxx_defined(const Var* v);
     void strict_cxx_function_type(const Type* sig, SrcLoc loc);
     void strict_cxx_hooked(bool swap, const Vec<Expr*>& args, SrcLoc loc);
     void strict_cxx_format(const Vec<Expr*>& args, usize fmt, SrcLoc loc);

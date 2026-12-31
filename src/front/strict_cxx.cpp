@@ -148,11 +148,13 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     if (strict_dump && !diag_line_in_system_header(f->loc.line)) strict_cxx_dump(f, body);
     CxxTypes types{*this, {}, {}};
     const CxxCallee& me = types.callee(f);
-    if (me.system || in_runtime() || f->implicit || f->defaulted) return;
+    // A library may declare a function that the program defines.
+    const bool defined_here = diag_line_in_system_header(f->loc.line) && !types.built_in_call(f) && cxx_unit.sites.contains(CxxUnit::key(body->loc)) && !diag_line_in_system_header(body->loc.line);
+    if ((me.system && !defined_here) || in_runtime() || f->implicit || f->defaulted) return;
     CxxRules rules{*this, f, types, {}, f->loc};
     // An __unsafe class's functions are checked unless they are __unsafe themselves.
     if (me.facts ? me.facts->unsafe : me.unsafe && !f->cls) return rules.unsafe_signature();
-    rules.signature(pos_ ? toks_[pos_ - 1].loc() : f->loc, falls_through(body));
+    rules.signature(body, pos_ ? toks_[pos_ - 1].loc() : f->loc, falls_through(body));
     rules.stmt(body);
     rules.coroutine(body);
     rules.captured_views();

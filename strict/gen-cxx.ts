@@ -673,6 +673,7 @@ const mistakes: [RegExp, RegExp][] = [
   [/std::find\(([\w.]+)\.begin\(\), \1\.end\(\)/, /this range's two iterators may come|range that is not X\.begin\(\)/],
   [/auto f\(\) \{ std::shared_ptr<\w+> o\{std::make_shared<\w+>\(3\)\}; return flip\(\) \? o : o; \}/, /returning a value that may be null/], // both are o, which has just been made
   [/if \(flip\(\)\) \{ struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); \} else \{ auto &rf = o;/, /initializing non-null member 'f'/], // the reference is made on the other path
+  [/std::unique_ptr<\w+> o(?:\{| = )[^;]*std::make_unique<\w+>\(\d+\)\}?; struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); o = [^;]*; auto &rf = o;/, /initializing non-null member 'f'/], // or made after the move
   [/std::as_const\(\*o\)/, /a writable reference to a number shared/], // as_const gives a const one
   [/struct C \{ void f\(.*sink\((d->d|\*[\w.]+)\)/, /a writable reference to a number shared/], // sink() takes a const reference
 ];

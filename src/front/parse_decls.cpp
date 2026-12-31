@@ -7322,6 +7322,7 @@ Func* Parser::global_init_func() {
 }
 
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
+    if (strict_cxx) [[unlikely]] strict_cxx_defined(g);
     g->undefined = false;
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
@@ -7847,6 +7848,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);
+    if (strict_cxx && (!ds.is_extern || init || paren)) [[unlikely]] strict_cxx_defined(g);
     if (!ds.is_extern || init || paren) g->undefined = g->weak_undef = false;
     else if (fresh && !in_runtime()) (weak_definition() || pragma_weak(name) ? g->weak_undef : g->undefined) = true;
     else if (g->undefined && weak_definition()) g->undefined = false, g->weak_undef = true;
