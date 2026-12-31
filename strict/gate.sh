@@ -29,6 +29,11 @@ for t in $runners; do
   echo "$t: $(tail -1 "$tmp/$t")"
   [ "$(cat "$tmp/$t.rc")" = 0 ] || { tail -5 "$tmp/$t"; bad=1; }
 done
+# --strict-bounds=runtime makes no checks in C, so it may judge a file and not build one.
+podman run --rm --network none -v "$PWD:/w:ro" ftlc-llvm bash -c '
+  f=/w/strict/tests/run/overflow.c; c="/w/build/ftlc --strict -w $f"
+  $c --strict-bounds=runtime -fsyntax-only && $c -o /tmp/a && ! $c --strict-bounds=runtime -o /tmp/b 2>/tmp/said && ! $c --strict-bounds=runtime -c -o /tmp/b.o 2>/dev/null &&
+    grep -q "only works with" /tmp/said && ! [ -e /tmp/b ]' && echo "runtime mode: builds nothing" || { echo "runtime mode: it built a program without checks"; bad=1; }
 bun strict/lib-notes.ts > "$tmp/notes" 2>&1 || bad=1
 tail -5 "$tmp/notes"
 bun strict/count-names.ts > "$tmp/names" 2>&1 || bad=1
