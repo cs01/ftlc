@@ -872,8 +872,19 @@ struct CxxFlow {
             if (any) cxx_once(l);
         }
     }
+    // The places a write to o may reach: two iterators of one type that the caller gave may be to one element.
+    Vec<CxxPlace> aliases(const CxxPlace& o) {
+        Vec<CxxPlace> r{o};
+        if (!o.from_caller() || !std::ranges::contains(fn->params, o.root) || !iterator(CxxTypes::pointee(o.root->ty))) return r;
+        for (const Var* v : fn->params)
+            if (v && v != o.root && iterator(CxxTypes::pointee(v->ty)) && CxxTypes::pointee(v->ty)->sd == CxxTypes::pointee(o.root->ty)->sd) r.push_back({v, o.path});
+        return r;
+    }
     // A write that may free or move what o manages.
     void change(const CxxPlace& o, SrcLoc at, bool elements = true, const Var* except = nullptr) {
+        for (const CxxPlace& x : aliases(o)) change_at(x, at, elements, except);
+    }
+    void change_at(const CxxPlace& o, SrcLoc at, bool elements, const Var* except) {
         if (o.path.empty()) st.in_range.erase(o.root);
         std::erase_if(st.some, [&](auto& x) { return x.first.maybe_within(o); });
         st.sizes.drop(o);
@@ -906,8 +917,9 @@ struct CxxFlow {
             if (parts) replaced(x, e->loc);
     }
     // A new value for all of an object whose elements are its fields.
-    void replaced(const CxxPlace& o, SrcLoc at, const Var* except = nullptr) {
-        end([&](const CxxLoan& l) { return l.place.held_by(o) || (l.place.path.size() > o.path.size() && l.place.within(o)); }, CxxEnd::Changed, at, except);
+    void replaced(const CxxPlace& to, SrcLoc at, const Var* except = nullptr) {
+        for (const CxxPlace& o : aliases(to))
+            end([&](const CxxLoan& l) { return l.place.held_by(o) || (l.place.path.size() > o.path.size() && l.place.within(o)); }, CxxEnd::Changed, at, except);
     }
 
     // ---- Expressions
@@ -1788,7 +1800,9 @@ struct CxxFlow {
                     }
             }
     }
-    static bool overlaps(const CxxPlace& a, const CxxPlace& b) { return a.within(b) || b.within(a); }
+    bool overlaps(const CxxPlace& a, const CxxPlace& b) {
+        return std::ranges::any_of(aliases(a), [&](const CxxPlace& x) { return x.within(b) || b.within(x); });
+    }
     void freed_by_call(CxxLoan l, SrcLoc call) {
         l.made = call;
         report(l, 1, "this borrows from " + name(l.place.root) + ", and a call that takes both can free what it borrows: pass a copy, or make the calls apart");
@@ -1857,10 +1871,12 @@ struct CxxFlow {
                 // Two iterators the caller gave may be into one container; a function called with them is checked for that, and an object that keeps them is not.
                 const bool kept = c.ctor && iterator(CxxTypes::pointee(f->ty->params[i])) && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]));
                 const auto may_alias = [&](const CxxPlace& x, const CxxPlace& y) { return kept && x.from_caller() && y.from_caller(); };
+                const Type *ti = f->ty->params[i], *tj = f->ty->params[j];
+                const bool pair = !c.ctor && ty.cls(CxxTypes::pointee(ti)) == ty.cls(CxxTypes::pointee(tj)) && (ti->kind == TypeKind::Ptr || iterator(CxxTypes::pointee(ti)));
                 each(i, [&](const CxxLoan& x, bool wx) {
                     // A pair of iterators is one range, when they are of one type.
                     each(j, [&](const CxxLoan& y, bool wy) { 
-                        if (!(wx || wy) || (x.iter && y.iter && !c.ctor && ty.cls(CxxTypes::pointee(f->ty->params[i])) == ty.cls(CxxTypes::pointee(f->ty->params[j]))) || !(overlaps(x.place, y.place) || may_alias(x.place, y.place))) return;
+                        if (!(wx || wy) || (x.iter && y.iter && pair) || !(overlaps(x.place, y.place) || may_alias(x.place, y.place))) return;
                         bad = true;
                         freed_through(x, wx, y, e->args()[i]->loc), freed_through(y, wy, x, e->args()[i]->loc);
                     });
@@ -2984,7 +3000,7 @@ struct CxxFlow {
             const SrcLoc at = i < fn->hidden ? fn->loc : ty.param_loc(fn, facts, i - fn->hidden);
             const bool view = v->ty->kind == TypeKind::Struct || copy_param(v);
             lent_at.insert(CxxUnit::key(at));
-            st.held[v] = {{{{v, {CxxPlace::target}}, at, false, !view || ty.writes(copy_param(v) ? v->ty->base : v->ty)}}};
+            st.held[v] = {{{{v, {CxxPlace::target}}, at, iterator(CxxTypes::pointee(v->ty)), !view || ty.writes(copy_param(v) ? v->ty->base : v->ty)}}};
         }
         whole = body;
         cxx_gave_up = false;
