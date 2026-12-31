@@ -320,7 +320,12 @@
     struct Spot {
         char kind = '?'; // b: begin() of a container, e: its end(), v: a variable at an element, c: std::ranges::next with end() as its bound
         CxxLoans of;
+        const Var* on = nullptr; // the container, when a variable or a reference names it
     };
+    static const Var* named(const Expr* e) {
+        for (e = strip(e); e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref;) e = strip(e->a);
+        return e->kind == ExprKind::Var && !e->var->is_temp ? e->var : nullptr;
+    }
     UnorderedMap<const Var*, const Expr*> made_by; // what gave each temporary its value
     Spot spot(const Expr* e) {
         e = strip(e);
@@ -346,7 +351,7 @@
         const usize self = usize(max(c.sret, 0)), n = e->args().size();
         if (!c.std || n <= self) return {};
         if (c.does(CxxAct::Walks) && n == self + 3)
-            if (const Spot from = spot(e->args()[self]); one_range(from, spot(e->args()[self + 2]))) return {'c', from.of};
+            if (const Spot from = spot(e->args()[self]); one_range(from, spot(e->args()[self + 2]))) return {'c', from.of, from.on};
         if ((c.ctor && n > self + 1) || c.does(CxxAct::Wraps, CxxAct::Same)) return spot(e->args()[self + c.ctor]);
         // begin() + i, where i has been compared with the size.
         if (c.op == CxxOp::Plus && n == self + 2) {
@@ -356,9 +361,9 @@
         }
         const char k = c.does(CxxAct::First) ? 'b' : c.does(CxxAct::Last) ? 'e' : '?';
         if (k == '?') return {};
-        return {k, value_quiet(e->args()[self]).loans};
+        return {k, value_quiet(e->args()[self]).loans, named(e->args()[self])};
     }
-    bool one_container(const Spot& a, const Spot& b) { return a.of.size() == 1 && b.of.size() == 1 && a.of[0].loan.place == b.of[0].loan.place && one_object(a.of[0].loan.place); }
+    bool one_container(const Spot& a, const Spot& b) { return a.of.size() == 1 && b.of.size() == 1 && a.of[0].loan.place == b.of[0].loan.place && ((a.on && a.on == b.on) || one_object(a.of[0].loan.place)); }
     // Whether a place is one object. g[0] and g[1] are both 'an element of g', and only a smart pointer has a single one.
     bool one_object(const CxxPlace& x) {
         const Type* t = CxxTypes::pointee(x.root->ty);
@@ -425,7 +430,7 @@
                 continue;
             }
             if (position) {
-                const Spot here{'b', value_quiet(e->args()[self]).loans};
+                const Spot here{'b', value_quiet(e->args()[self]).loans, named(e->args()[self])};
                 const bool adds = c.does(CxxAct::Inserts);
                 const bool ok = !text && one_container(x, here) && (adds ? x.kind == 'b' || x.kind == 'e' || x.kind == 'c' : x.kind == 'v' || (x.kind == 'b' && holds_element(here.of)));
                 if (!ok) return report(at, 133, adds ? "nothing checks that this position is inside the container: insert at begin() or end()" : "nothing checks that there is an element at this position: compare the iterator with end() first, or use std::erase");
