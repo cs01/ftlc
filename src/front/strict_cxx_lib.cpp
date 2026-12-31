@@ -455,7 +455,7 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::OpenFields, R"(filesystem::path filesystem::space_info basic_stringstream pair tuple array complex exception_ptr variant function expected optional atomic basic_istream basic_ostream
         basic_iostream basic_ios ios_base __ftl_co_* *_result *div_t)"},
     {CxxIs::Tag, "in_place_t in_place_index_t unexpect_t allocator_arg_t piecewise_construct_t"},
-    {CxxIs::NullValue, "nullopt_t"},
+    {CxxIs::NullValue, "nullopt_t unexpected"},
     {CxxIs::Lock, "unique_lock lock_guard scoped_lock shared_lock"},
     {CxxIs::HandedOn, "unique_lock"},
     {CxxIs::Mutex, "mutex"},

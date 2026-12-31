@@ -689,7 +689,7 @@ struct CxxRules {
                 if (x.second == 'b' && y.second == 'e') ++i;
                 continue;
             }
-            if (x.second == 'b' && i >= first + 2 && iter(i - 2) && origin(e->args()[i - 2]) == x) continue; // written over the range it was read from
+            if (x.second == 'b' && i >= first + 2 && c.does(CxxAct::StoresResult) && iter(i - 2) && origin(e->args()[i - 2]) == x) continue; // written over the range it was read from
             if (!c.method && !c.ctor && x.second == 'b') return report(e->args()[i]->loc, 140, "nothing checks that the container this iterator starts in is long enough: use std::back_inserter, or a loop");
         }
     }
@@ -925,6 +925,7 @@ struct CxxRules {
             cxx_each(s->init, [&](const Expr* x) {
                 if (!b && x->kind == ExprKind::Call && x->fn && x->fn->cls && !x->args().empty() && (ty.callee(x->fn).member == cxx_range_begin || ty.callee(x->fn).member == cxx_range_end) && !diag_line_in_system_header(x->fn->loc.line)) b = x;
             });
+            if (b && !b->fn->const_method && !ty.callee(b->fn).system && !ty.callee(b->fn).std && !ty.range_access(b->fn)) report(b->loc, 4, "this begin() or end() changes the object that the loop goes over: annotate it __unsafe if it frees no element, or have it return only that of a member");
             // An iterator that checks its own bounds stops a loop that runs from one container into another.
             if (const Type* it = b ? CxxTypes::result(b->fn, ty.callee(b->fn)) : nullptr; it && (it->kind == TypeKind::Ptr || ty.is(it, CxxIs::Unchecked) || !it->is_struct()))
                 cxx_unit.ranges.push_back({b->loc, CxxTypes::bare(b->fn->cls)->sd});
@@ -961,6 +962,7 @@ struct CxxRules {
         const Type* r = ty.callee(fn).sret > 0 ? fn->ty->params[0]->base : fn->ty->base;
         const CxxClass* in = fn->cls ? ty.cls(CxxTypes::bare(fn->cls)) : nullptr;
         if ((in && in->unsafe) || !facts) return;
+        points_elsewhere(facts, nullptr);
         const CxxClass* k = ty.cls(r);
         if (fn->is_ctor) {
             if (in && in->view && !in->std && !in->closure) say(fn->loc, 205, "this constructor says what the view borrows, so it has to be checked: remove __unsafe from it");
@@ -1076,6 +1078,10 @@ struct CxxRules {
             if (const Type* pt = fn->ty->params[i]; (pt->kind == TypeKind::Struct || pt->copy_in) && !(ty.cls(CxxTypes::pointee(pt)) && ty.cls(CxxTypes::pointee(pt))->view)
                 && std::ranges::any_of(facts->stores, [&](auto& x) { return i - fn->hidden < facts->params.size() && x.second == facts->params[i - fn->hidden]; }))
                 report(ty.param_loc(fn, facts, i - fn->hidden), 176, "this parameter is a copy the caller never sees, so nothing is stored for the caller: take it by reference");
+        points_elsewhere(facts, body);
+    }
+    // A caller's view that the function may give a new value. In an __unsafe function (no body here) nothing says which.
+    void points_elsewhere(const CxxFnFacts* facts, const Stmt* body) {
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* pt = fn->ty->params[i];
             // What it may be pointed at is written.
@@ -1086,9 +1092,9 @@ struct CxxRules {
             if (!((t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func) || ty.borrows(t)) || (k && (k->closure || k->unsafe || k->name.starts_with("std::pmr::")))) continue;
             // A span or string_view, or a container of them, checks its bounds however it is changed, and the body is checked for what it stores.
             auto checked = [&](const Type* v) { return ty.is(v, CxxIs::Span, CxxIs::TextView); };
-            if (!pt->rref && (checked(t) || (k && k->std && k->owner && checked(CxxTypes::element_of(t))))) continue;
-            if (pt->rref && fn->inst_of && !passes_on(body, i)) continue;
-            report(ty.param_loc(fn, facts, i - fn->hidden), 22,
+            if (body && !pt->rref && (checked(t) || (k && k->std && k->owner && checked(CxxTypes::element_of(t))))) continue;
+            if (body && pt->rref && fn->inst_of && !passes_on(body, i)) continue;
+            say(ty.param_loc(fn, facts, i - fn->hidden), 22,
                    "through this parameter the function could make the caller's view point at something shorter-lived: return the new view");
         }
     }

@@ -213,7 +213,7 @@ struct CxxTypes {
             a = bare(a);
             if (!borrows(a)) return;
             const CxxClass* q = cls(a);
-            ok &= q && (q->view ? !q->is(CxxIs::Iterator, CxxIs::Refused, CxxIs::InitList) : followed(a, depth + 1));
+            ok &= q && !(k->is(CxxIs::Pair) && q->writes) && (q->view ? !q->is(CxxIs::Iterator, CxxIs::Refused, CxxIs::InitList) : followed(a, depth + 1));
         });
         return ok;
     }
@@ -353,7 +353,8 @@ struct CxxTypes {
     }
     bool writes(const Type* t) {
         t = bare(t);
-        if (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) return !is_const(t->base) && !t->const_pointee && !(t->pcv & 1);
+        // A const view, or an object with one in it, still leads to what the view can write to.
+        if (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) return (!is_const(t->base) && !t->const_pointee && !(t->pcv & 1)) || (cls(t->base) && writes(t->base));
         const CxxClass* c = cls(t);
         return c && c->writes;
     }
@@ -972,6 +973,7 @@ struct CxxSizes {
 
 struct CxxState {
     bool dead = false; // no path gets here
+    bool unnamed = false; // only a value that its enum has no name for gets here
     OrderedMap<const Var*, CxxLoans> held;
     OrderedMap<CxxPlace, SrcLoc> moved;
     OrderedMap<const Var*, CxxUnset> unset;
@@ -992,6 +994,7 @@ struct CxxState {
     void join(const CxxState& o, SrcLoc branch = {}) {
         if (o.dead) return;
         if (dead) return void(*this = o);
+        unnamed &= o.unnamed;
         for (auto& [v, l] : o.held) cxx_add(held[v], l);
         std::erase_if(in_range, [&](auto& x) { return !o.in_range.contains(x.first); });
         std::erase_if(some, [&](auto& x) { return !o.some.contains(x.first); });
@@ -3001,6 +3004,7 @@ struct CxxFlow {
     void declared_refused(const Stmt* s, const Var* v, SrcLoc at) {
         const bool ref = v->ty->kind == TypeKind::Ref;
         listed(v);
+        if (!v->is_temp && ty.is(CxxTypes::pointee(v->ty), CxxIs::Inserter, CxxIs::StreamIterator)) report(at, 77, "the call this is given to would not show what it adds to: make it where it is used");
         if (ref && v->ty->base->kind == TypeKind::Bool)
             if (const Expr* z = strip(s->expr->kind == ExprKind::Assign ? s->expr->b : s->expr); z->kind == ExprKind::Add && strip(z->a)->kind == ExprKind::Member && CxxTypes::bare(strip(z->a)->a->ty)->is_vector())
                 report(v->loc, 26, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
@@ -3101,13 +3105,15 @@ struct CxxFlow {
         Exits x;
         x.brk.dead = x.cont.dead = true;
         loops.push_back(&x), switches.push_back(&x);
-        const CxxState entry = st;
+        CxxState entry = st;
         bool dflt = false;
         st.dead = true;
         walk_cases(s->body, entry, dflt);
         loops.pop_back(), switches.pop_back();
         st.join(x.brk, s->loc);
-        if (!dflt && !covers(s)) st.join(entry, s->loc);
+        if (dflt) return;
+        entry.unnamed = covers(s); // an enum can hold a number that no case names
+        st.join(entry, s->loc);
     }
     void try_block(const Stmt* s) {
         const CxxState before = st;
@@ -3449,7 +3455,7 @@ struct CxxFlow {
     // The end of a body that has to return a value. A switch that leaves values out gets there too.
     void reaches_end(SrcLoc end) {
         const Type* r = ret ? CxxTypes::pointee(ret->ty) : fn->ty->base;
-        if (st.dead || frame || r->kind == TypeKind::Void || fn->is_ctor || fn->method == S_dtor || fn->body_errors || CxxTypes::is_main(fn)) return;
+        if (st.dead || st.unnamed || frame || r->kind == TypeKind::Void || fn->is_ctor || fn->method == S_dtor || fn->body_errors || CxxTypes::is_main(fn)) return;
         if (std::ranges::any_of(fn->params, [](const Var* v) { return v && interner().name(v->name) == "__ftl_pr"; })) return;
         report(end, 227, "this function can reach its end without returning a value: return a value on every path");
     }

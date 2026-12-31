@@ -471,8 +471,8 @@
                 if (!ok) return report(at, 133, adds ? "nothing checks that this position is inside the container: insert at begin() or end()" : "nothing checks that there is an element at this position: compare the iterator with end() first, or use std::erase");
                 continue;
             }
-            // An algorithm that writes over the range it reads.
-            if (x.kind == 'b' && i >= first + 2 && !c.method && iter(i - 2) && one_container(x, spot(e->args()[i - 2])) && spot(e->args()[i - 2]).kind == 'b') continue;
+            // An algorithm that writes over the range it reads, one element at a time.
+            if (x.kind == 'b' && i >= first + 2 && c.does(CxxAct::StoresResult) && iter(i - 2) && one_container(x, spot(e->args()[i - 2])) && spot(e->args()[i - 2]).kind == 'b') continue;
             if (x.kind != 'v' && !(c.does(CxxAct::SwapsAt) && x.kind == 'b' && holds_element(x.of))) report(at, 133, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
         }
     }
@@ -517,7 +517,7 @@
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
         if (!c.std || c.ctor || c.dtor) return;
         for (usize i = self; i < n; ++i)
-            if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[i])); k && k->is(CxxIs::Inserter)) {
+            if (const CxxClass* k = ty.cls(CxxTypes::pointee(f->ty->params[i])); k && k->is(CxxIs::Inserter, CxxIs::StreamIterator)) {
                 CxxLoans into = inner[i];
                 for (const CxxHeld& h : content(direct[i])) cxx_add(into, {h});
                 for (const CxxHeld& h : into) {
