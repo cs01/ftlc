@@ -2198,6 +2198,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void check_moves(Func* f);
     void strict_check_function(Func* f, Stmt* body);
     void strict_ban_function(Func* f, Stmt* body);
+    void strict_open_values(const Stmt* body);
     struct FlowBuilder;
     void strict_null_function(Func* f, Stmt* body, const FlowBuilder& graph);
     // The body as a control-flow graph (flow_graph.cpp), built only for --flow-dump and plugins that analyze.

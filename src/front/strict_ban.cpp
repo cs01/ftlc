@@ -820,6 +820,19 @@ struct PreReader {
     }
 };
 
+// A struct whose last array has no length of its own, here or in the struct at its end. The struct's size leaves the elements
+// out, so a copy has the count and not what it counts: such a struct is never a value, only what a pointer points to.
+static bool open_ended(const Type* t) {
+    while (t->kind == TypeKind::Struct && t->sd && !t->sd->fields.empty()) t = t->sd->fields.back().ty;
+    return t->kind == TypeKind::Array && t->count == Type::unknown_count;
+}
+static void refuse_open_value(SrcLoc loc, const Type* t) {
+    if (t->kind == TypeKind::Struct && open_ended(t))
+        strict_error(loc, SafeC::LengthUnknown,
+                     "'{}' ends in an array whose elements a copy would leave out, so it can't be assigned, passed or returned: use a pointer to it",
+                     Types::display(t));
+}
+
 // Called for each declaration of f, before it is merged with the ones before.
 void Parser::strict_function(Func* f, usize from) {
     if (in_runtime() || soft_depth) return;
@@ -832,6 +845,10 @@ void Parser::strict_function(Func* f, usize from) {
         }
     strict_own().declare(f, from, d);
     if (diag_line_in_system_header(loc.line)) return;
+    if (strict_rules) {
+        refuse_open_value(loc, f->ty->base);
+        for (const Type* t : f->ty->params) refuse_open_value(loc, t->kind == TypeKind::Ref ? t->base : t); // how a large struct is passed
+    }
     const String name(interner().name(f->name));
     const bool body = is(Tok::LBrace), in_unsafe = unsafe_at(lx_.strict_recs, from);
 
@@ -2681,8 +2698,25 @@ struct Parser::StrictBody {
     }
 };
 
+void Parser::strict_open_values(const Stmt* body) {
+    UnorderedSet<const Expr*> declared;
+    const auto value = [](const Expr* e) { refuse_open_value(e->loc, e->ty); };
+    EachExpr{[&](const Expr* e) {
+        // A braced list in a declaration makes the object itself, as it does for the temporary behind a compound literal.
+        if (e->kind == ExprKind::Assign && !(e->b->kind == ExprKind::InitList && (declared.contains(e) || (e->a->kind == ExprKind::Var && e->a->var->is_temp)))) refuse_open_value(e->loc, e->a->ty);
+        if (e->kind != ExprKind::Call) return;
+        value(e);
+        for (const Expr* a : e->args()) value(a);
+    }, {}, [&](const Stmt* s) {
+        if (s->kind == StmtKind::Decl && s->expr) declared.insert(s->expr);
+        if (s->kind == StmtKind::Return && s->expr) value(s->expr);
+    }}.stmt(body);
+}
+
 void Parser::strict_ban_function(Func* f, Stmt* body) {
-    if (!strict_rules || in_runtime() || strict_unsafe(f) || diag_line_in_system_header(f->def_loc.line)) return;
+    if (!strict_rules || in_runtime() || diag_line_in_system_header(f->def_loc.line)) return;
+    strict_open_values(body);
+    if (strict_unsafe(f)) return;
     StrictBody b{*this, f, {}, {}};
     b.run(body);
     strict_promise_body(f, body);
