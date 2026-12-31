@@ -30,7 +30,6 @@ spike/bad/container-arg-13-count-if.cpp
 spike/bad/coro-iterator-of-temporary-generator.cpp
 spike/bad/expected-arrow-after-unexpected.cpp
 spike/bad/fwdref-14-unsafe-callee.cpp
-spike/bad/lp-ctor-store-unbound.cpp
 spike/bad/merge-11-pair-of-views.cpp
 spike/bad/own06-owner-of-views.cpp
 spike/bad/own09-nontmpl-owner-of-view.cpp
@@ -46,8 +45,6 @@ spike/bad/r22-b-global-operator.cpp
 spike/bad/r22-d-view-repoint-op.cpp
 spike/bad/r22-d-view-repoint-reset.cpp
 spike/bad/r22-e-owner-keeps-view.cpp
-spike/bad/r8-v01.cpp
-spike/bad/r8-v12.cpp
 spike/bad/re2ask04-07-inner-class.cpp
 spike/bad/scx0006.cpp
 spike/bad/stable-overlong-view.cpp

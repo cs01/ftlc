@@ -1416,6 +1416,23 @@ struct CxxFlow {
                 if (!h.loan.place.root->global) return report(at, 198, "a static variable outlives what it would borrow from here: keep a std::string, or a copy of the object");
     }
     UnorderedMap<const Var*, u32> field_from; // in a constructor, the field that borrows from a parameter
+    // What a constructor keeps of its arguments: nothing tells a caller's borrows in one object apart, so each field has an
+    // argument to itself, and a field with a lifetime one that the constructor says has it.
+    void into_field(const CxxPlace& x, const CxxLoans& l, SrcLoc at) {
+        if (!fn->is_ctor || x.path.size() < 2 || !std::ranges::contains(fn->params, x.root)) return;
+        const CxxClass* in = nullptr;
+        const Field* f = field_of(x, &in);
+        for (const CxxHeld& h : l) {
+            const Var* from = h.loan.place.root;
+            if (!h.loan.place.from_caller() || from == x.root) continue;
+            if (auto [it, first] = field_from.try_emplace(from, x.path[1]); !first && it->second != x.path[1])
+                report(at, 159, "two fields borrow from " + name(from) + ", and a change through one is not seen by the other: keep one, or give each its own parameter");
+            const auto of = f && in->facts ? in->facts->field_lifetime.find(f->name) : UnorderedMap<u32, u32>::const_iterator();
+            const CxxFnFacts* said = cxx_unit.fn(fn->loc); // one that says nothing lends all it is given to every field
+            if (f && in->facts && said && !said->binds.empty() && of != in->facts->field_lifetime.end() && !(std::ranges::contains(said->binds, Pair<u32, u32>{of->second, from->name})))
+                report(at, 8, "this field has a lifetime that " + name(from) + " is not said to have: annotate the constructor with [[clang::lifetimes(name = parameter)]]");
+        }
+    }
     void store(const Expr* to, const CxxLoans& l, SrcLoc at) {
         to = strip(to);
         prove(to);
@@ -1432,12 +1449,7 @@ struct CxxFlow {
         const Vec<CxxPlace> dst = places(to, &through, &via);
         written_there(through, to->ty, via, at);
         for (const CxxPlace& x : dst) {
-            // Nothing tells a caller's borrows in one object apart, so each field has an argument to itself.
-            if (fn->is_ctor && x.path.size() >= 2 && std::ranges::contains(fn->params, x.root))
-                for (const CxxHeld& h : l)
-                    if (h.loan.place.from_caller() && h.loan.place.root != x.root)
-                        if (auto [it, first] = field_from.try_emplace(h.loan.place.root, x.path[1]); !first && it->second != x.path[1])
-                            report(at, 159, "two fields borrow from " + name(h.loan.place.root) + ", and a change through one is not seen by the other: keep one, or give each its own parameter");
+            into_field(x, l, at);
             if (x.path.empty()) set(x.root, l);
             else {
                 std::erase_if(st.moved, [&](auto& m) { return m.first.within(x); });
@@ -2011,6 +2023,7 @@ struct CxxFlow {
             if (h.loan.place.path.empty()) set(h.loan.place.root, out);
             else {
                 std::erase_if(st.moved, [&](auto& m) { return m.first.within(h.loan.place); });
+                into_field(h.loan.place, out, e->loc);
                 if (!out.empty()) keep(h.loan.place.root, out, e->loc);
             }
         }
