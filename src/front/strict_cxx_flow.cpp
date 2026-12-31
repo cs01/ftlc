@@ -1717,8 +1717,10 @@ struct CxxFlow {
             CxxLoans in = built ? gives(x, i, built) : element ? CxxLoans() : led_to(x, i);
             // 'return *this' of a view gives the view itself.
             if (ref_result && k && k->view && CxxTypes::pointee(rt)->is_struct() && CxxTypes::pointee(rt)->sd == CxxTypes::pointee(pt)->sd && !pt->copy_in) cxx_add(in, direct[i]);
+            // One number for what the class holds first is copied there, whatever else the class may hold.
+            const bool number = c.ctor && CxxTypes::pointee(pt)->is_arith() && (ty.of_values(f->cls) || (c.std && n == first + 1 && obj && obj->is(CxxIs::BuildsPart) && CxxTypes::bare(CxxTypes::pointee(pt)) == CxxTypes::bare(CxxTypes::element_of(CxxTypes::bare(f->cls)))));
             // A reference to a view gives what the view points to, and the view itself only when the result refers to it.
-            if (!built && !(k && k->view) && !(c.ctor && CxxTypes::pointee(pt)->is_arith() && ty.of_values(f->cls)) && (!(k && k->borrows) || ref_result || (k->owner && !(c.ctor && c.std && !obj->view && k->is(CxxIs::BuildsPart))) || (k->facts && k->facts->noted) || (k->closure && i == self)) && !(c.ctor && (k == obj || (smart(k) && smart(obj)))))
+            if (!built && !(k && k->view) && !number && (!(k && k->borrows) || ref_result || (k->owner && !(c.ctor && c.std && !obj->view && k->is(CxxIs::BuildsPart))) || (k->facts && k->facts->noted) || (k->closure && i == self)) && !(c.ctor && (k == obj || (smart(k) && smart(obj)))))
                 for (CxxHeld h : direct[i]) {
                     if (CxxTypes::captures_none(pt)) continue;
                     h.loan.place = h.loan.place.step(c.std || c.system ? CxxPlace::elem : CxxPlace::inside); // the library hands out its elements, another function anything

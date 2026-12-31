@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <system_error>
 #include <vector>
 struct Node { std::vector<Node> children; int n = 0; };
 const Node &at(const Node &root, const std::vector<std::size_t> &path) { // accepted
@@ -76,3 +77,7 @@ void p3(std::vector<std::vector<int>> &g, size_t i) { std::sort(g[i++].begin(), 
 void p4(std::vector<int> &v) { v.insert(std::ranges::next(v.begin(), 1, v.end()), 5); } // accepted
 void p5(std::vector<int> &v, std::vector<int> &w) { v.insert(std::ranges::next(v.begin(), 1, w.end()), 5); } // refused
 void p6(std::vector<int> &v) { v.erase(std::ranges::next(v.begin(), 1, v.end())); } // refused
+// A number copied into the part of the class that holds numbers.
+std::expected<int, std::error_code> n1(int v) { return v / 2; } // accepted
+std::expected<int, std::string_view> n2(int v, std::string_view why) { if (v % 2) return std::unexpected(why); return v / 2; } // accepted
+std::expected<int, std::string_view> n3(int v) { std::string s = "odd"; if (v % 2) return std::unexpected(std::string_view(s)); return v / 2; } // refused

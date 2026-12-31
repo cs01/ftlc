@@ -6,27 +6,27 @@ replay/cases/llvm-matrix-fused-insts/good.cpp an element of a container is not k
 replay/cases/openrct2-unregister-twice/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/openrct2-unregister-twice/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/podofo-translator-source/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-replay/cases/protobuf-move-extension/good.cpp the loop says != size() only, which does not show the bound: test at >= size()
-replay/cases/tensorflow-gif-color-map/good.cpp
+replay/cases/protobuf-move-extension/good.cpp the loop tests != size() only, which does not show the bound: test i < size()
+replay/cases/tensorflow-gif-color-map/good.cpp a reference picked by '?:' from two pointers that may be null is not known non-null after a test of it: test and use each pointer itself, if (a.map) use(*a.map); else if (b.map) use(*b.map);
 replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/bad/trusted-r6-scalar-build.cpp the program is correct, as its first lines say: an int given by value is no borrow. Safe C++ refuses it since it dropped an exemption, and --strict accepts it
-spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
+spike/good/algo-callback-find-if-byval.cpp the lambda takes each element by value, and a copy of an element could be kept: write const auto &e
 spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/good/g10-virtual.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/good/g70-insert-clamped-next.cpp
-spike/good/g72-jthread-containers.cpp
-spike/good/io-args-span.cpp
-spike/good/io-roundtrip.cpp a pointer and a count: write o << v
-spike/good/io-wc.cpp
-spike/good/pair-view-halves.cpp
+spike/good/g70-insert-clamped-next.cpp the position std::ranges::next gives may be end(), where erase() stops the program: walk to it, auto it = v.begin(); if (it != v.end()) ++it; if (it != v.end()) v.erase(it);
+spike/good/g72-jthread-containers.cpp a thread variable given another thread can end up waiting for itself, and pop_back() of an empty vector is not checked: emplace_back() a new thread or swap(), and test empty() before pop_back()
+spike/good/io-args-span.cpp argv is read only as argv[i] in main, where the runtime vouches for its length: for (int i = 0; i < argc; ++i) args.push_back(argv[i]);
+spike/good/io-roundtrip.cpp a stream given a pointer and a count, which nothing compares with the memory there: write out << s, and read with std::getline
+spike/good/io-wc.cpp argv is read only as argv[i] in main, where the runtime vouches for its length: for (int i = 0; i < argc; ++i) args.push_back(argv[i]);
+spike/good/pair-view-halves.cpp a pair is one object, so each half borrows what both do: keep the two views in variables of their own
 spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
 spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for
-spike/good/std-result-cxx17.cpp
-spike/good/string-literal-element.cpp
-spike/good/string-view-write.cpp a pointer and a count: write o << v
-spike/good/trusted-cb-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
-spike/good/trusted-owner-fields.cpp
+spike/good/std-result-cxx17.cpp it asserts that the language is older than C++20, and --strict reads all code as C++20 or later: leave out the static_assert
+spike/good/string-literal-element.cpp an optional result is used with no test: put it in a variable and test it, auto x = f(); if (x) x->size();
+spike/good/string-view-write.cpp a stream given a pointer and a count, which nothing compares with the memory there: write o << v
+spike/good/trusted-cb-find-if-byval.cpp the lambda takes each element by value, and a copy of an element could be kept: write const auto &e
+spike/good/trusted-owner-fields.cpp a unique_ptr field another member may have emptied is used with no test: declare it _Nullable and test it, if (it_) it_->next();
 spike/trap/expected-deref-error.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/std-iter-swap-end.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/std-result-cxx17-temp-deref.cpp it traps when it runs, and --strict says so when it compiles
