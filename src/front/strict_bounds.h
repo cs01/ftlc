@@ -533,27 +533,20 @@ struct Parser::BoundsBase : Prover {
         return s;
     }
     bool is_param(const Var* v) const { return contains(f->params, v); }
+    // What a variable's declaration says of the pointer it is. This is where every length comes from: 'BoundsPairs' asks
+    // here too, so whatever a pointer is as long as can't change without it.
+    Said said_var(const Var* v, const StrictType* t) const {
+        const Type* ptr = v->ty->kind == TypeKind::Ref ? v->ty->base : v->ty;
+        if (!is_param(v)) return v->global ? said(t, 0, ptr) : said_local(t, ptr, v);
+        Said s = said(t, 0, ptr);
+        const auto counted = [&](const Expr* n) { s.kind = Ptr::Wide, s.count = n, s.unit = unit_of(ptr), s.note = nullptr, s.by_default = false; };
+        if (auto it = p.strict_.array_params.find(v); it != p.strict_.array_params.end() && (!t || s.kind == Ptr::Single)) counted(it->second);
+        else if (ptr->is_ptr() && main_args(v)) counted(p.var_ref(f->params[0], f->loc));
+        return s;
+    }
     Said said_place(u32 at) const {
         const Cell& x = places[at];
-        if (x.kind == Cell::Root) {
-            if (is_param(x.var)) {
-                if (auto it = p.strict_.array_params.find(x.var);
-                    it != p.strict_.array_params.end() && (!x.type || said(x.type, 0, x.ty).kind == Ptr::Single)) {
-                    Said s;
-                    s.kind = Ptr::Wide, s.count = it->second, s.unit = unit_of(x.ty);
-                    return s;
-                }
-                if (x.var->ty->is_ptr() && main_args(x.var)) {
-                    Said s;
-                    s.kind = Ptr::Wide, s.count = p.var_ref(f->params[0], f->loc), s.unit = unit_of(x.ty);
-                    return s;
-                }
-            } else if (!x.var->global) {
-                return said_local(x.type, x.ty, x.var);
-            }
-        }
-        Said s = said(x.type, x.level, x.ty);
-        return s;
+        return x.kind == Cell::Root ? said_var(x.var, x.type) : said(x.type, x.level, x.ty);
     }
 
     // ---- The value of a length written in an annotation
