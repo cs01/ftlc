@@ -128,7 +128,7 @@ static constexpr StringView c_rule[] = {
     "shared_locks_required", "locks_excluded", "acquired_before", "acquired_after", "cleanup", "aligned", "packed", "visibility", "always_inline",
     "noinline", "cold", "hot", "gnu_inline", "flatten", "minsize", "leaf", "nothrow", "nodebug", "enum_extensibility", "flag_enum", "overloadable",
     "suppress", "fallthrough", "vector_size", "ext_vector_type", "mode", "counted_by", "counted_by_or_null", "sized_by", "sized_by_or_null",
-    "cdecl", "error", "warning", "nonstring", "no_instrument_function", "no_profile_instrument_function", "patchable_function_entry", "callback",
+    "cdecl", "error", "warning", "nonstring", "optimize", "no_instrument_function", "no_profile_instrument_function", "patchable_function_entry", "callback",
     // GCC's own, which Clang ignores: hints for warnings or for where code goes.
     "noipa", "noclone", "no_icf", "noplt", "no_reorder", "externally_visible", "access", "fd_arg", "fd_arg_read", "fd_arg_write",
     "null_terminated_string_arg", "designated_init", "warn_if_not_aligned", "expected_throw", "unsequenced", "reproducible",
@@ -148,7 +148,7 @@ static constexpr StringView cxx_rule[] = {
     "exclusive_trylock_function", "shared_trylock_function", "locks_excluded", "acquired_before", "acquired_after", "cleanup", "aligned", "packed", "visibility",
     "always_inline", "noinline", "cold", "hot", "gnu_inline", "flatten", "minsize", "nothrow", "nodebug", "enum_extensibility",
     "flag_enum", "overloadable", "suppress", "fallthrough", "likely", "unlikely", "assume", "mode", "counted_by", "counted_by_or_null",
-    "sized_by", "sized_by_or_null", "cdecl", "error", "warning", "nonstring", "no_instrument_function", "no_profile_instrument_function",
+    "sized_by", "sized_by_or_null", "cdecl", "error", "warning", "nonstring", "optimize", "no_instrument_function", "no_profile_instrument_function",
     "patchable_function_entry", "callback", "carries_dependency", "indeterminate", "NSObject", "type_visibility", "internal_linkage",
 };
 

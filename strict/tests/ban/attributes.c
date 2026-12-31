@@ -16,3 +16,4 @@ _Pragma("weak ok_two") // refused
 #pragma GCC diagnostic push
 #pragma GCC diagnostic pop
 #pragma STDC FP_CONTRACT ON
+__attribute__((optimize("O2"))) int faster(int x) { return x; } // nothing here reads it, and nor does Clang

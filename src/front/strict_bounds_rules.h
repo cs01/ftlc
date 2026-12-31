@@ -575,7 +575,8 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                     break;
                 }
             const StrictDecl* d = p.strict_ann(v);
-            if (const StrictNote* n = d ? count_note(&d->type) : nullptr)
+            // What '__unsafe' does with the buffer is its own to check, and a call is judged by the count at that time.
+            if (const StrictNote* n = d && !p.strict_unsafe(f) ? count_note(&d->type) : nullptr)
                 if (any_of(n->exprs, [](const Expr* x) { return bare(x)->kind == ExprKind::Deref; }))
                     flat(loc, SafeC::CountChanged,
                          "the count of '{}' is behind a pointer, where it can be changed through another name; pass it by value and "
