@@ -121,6 +121,7 @@ i64 Parser::func_id(Func* f, Type* sig) {
 }
 
 Expr* Parser::func_address(Func* f, SrcLoc loc) {
+    if (strict_cxx) [[unlikely]] strict_cxx_named(f, loc);
     Type* vt = visible_func_type(f);
     if (fn_ && !no_gt_ && (no_odr_use_fn_ == fn_ || requires_fn_ == fn_) && !func_ids_.contains(f))
         return int_lit(-1, ptr(vt), loc);

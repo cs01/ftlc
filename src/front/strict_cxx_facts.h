@@ -147,6 +147,8 @@ enum class CxxAct : u8 {
     Empties, Resets, Releases, // leaves it with nothing; with nothing or a new value; gives what it owned away
     Reaches,         // hands out what a smart pointer points to
     PointsAt,        // hands out a raw pointer to an object or a text, which is no position
+    OfSome, // picks one element of a range, which has to hold one
+    Classifies, // looks a character up in a table that has only 0 to 255 and EOF
     Starts, // gives its arguments to threads
     Fails, // reads the error of an object that holds one instead of a value
     HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing

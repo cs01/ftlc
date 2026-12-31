@@ -126,8 +126,33 @@ struct CxxTypes {
     static const Type* pointee(const Type* t) { return t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr ? bare(t->base) : bare(t); }
     static bool is_const(const Type* t) { return t->cv & Type::cv_const; }
 
+    // The rules know what the front end and the library declare by names that start with __, which are theirs alone.
+    static constexpr CxxSays says_reserved = {28, "names that start with '__' are the library's, and the checks trust them: use another name"};
+    // The token that declares this name in the program, which is not there for what the front end makes.
+    usize token_of(u32 name, SrcLoc at) const {
+        String own(interner().name(name));
+        own.resize(min(own.find('.'), own.size()));
+        if (const usize cut = own.rfind("::"); cut != String::npos) own = own.substr(cut + 2);
+        // The place is the declarator's, which may start before the name.
+        const usize from = at.line ? cxx_token(p.toks_, p.user_start_, at) : 0;
+        for (usize i = from; i && i < from + 64 && p.toks_[i].kind != Tok::Semi && p.toks_[i].kind != Tok::Eof; ++i)
+            if (p.toks_[i].kind == Tok::Ident && interner().name(p.toks_[i].sym) == own) return diag_line_in_system_header(p.toks_[i].line) ? 0 : i;
+        return 0;
+    }
+    void reserved(const Var* v, const auto& say) const {
+        if (!v->name || !v->loc.line) return;
+        const StringView n = interner().name(v->name);
+        const usize cut = n.rfind("::");
+        if (!n.substr(cut == n.npos ? 0 : cut + 2).starts_with("__")) return;
+        if (const usize i = token_of(v->name, v->loc)) say(p.toks_[i].loc());
+    }
     // Defined in a system header.
-    bool in_library(const StructDef* sd) const { return sd->def_pos && sd->def_pos < p.toks_.size() && diag_line_in_system_header(p.toks_[sd->def_pos].line); }
+    bool in_library(const StructDef* sd) const {
+        // An instance of a template has no place of its own until it is complete.
+        const TemplateDef* td = sd->tmpl ? sd->tmpl : sd->spec_of;
+        const usize at = sd->def_pos ? sd->def_pos : td ? td->pos : 0;
+        return at && at < p.toks_.size() && diag_line_in_system_header(p.toks_[at].line);
+    }
     // A base that an owner of a library keeps its representation in: checked code cannot name it.
     static bool own_base(const StructDef* sd, const BaseSpec& b) { return !b.is_public && (b.access == 2 || sd->is_final); }
 
@@ -147,7 +172,8 @@ struct CxxTypes {
         }
         c.std = c.name.starts_with("std::");
         c.closure = sd->is_closure;
-        c.traits = cxx_lib_traits(c.name);
+        // A class of the program is not the library's for having its name.
+        if (c.std || in_library(sd)) c.traits = cxx_lib_traits(c.name);
         if (auto f = cxx_unit.classes.find(c.name); f != cxx_unit.classes.end()) c.facts = &f->second;
         // The table leaves out std::, and std::pmr has the same members.
         if (c.std) c.lib = cxx_lib_class(StringView(c.name).substr(c.name.starts_with("std::pmr::") && !cxx_lib_class(c.name.substr(5)) ? 10 : 5));
@@ -1048,6 +1074,8 @@ struct CxxState {
     OrderedMap<const Var*, CxxLoans> held;
     OrderedMap<CxxPlace, SrcLoc> moved;
     OrderedMap<const Var*, CxxUnset> unset;
+    OrderedMap<const Var*, bool> strayed;       // iterators that may be past the end or before the start, where comparing with the end says nothing
+    OrderedMap<const Var*, const Var*> walks;   // iterators made by begin() of what this variable names
     OrderedMap<const Var*, bool> in_range; // iterators of the built-in library compared with their end since they last moved
     OrderedMap<CxxPlace, bool> some; // containers of the built-in library known to hold an element
     CxxSizes sizes;
@@ -1060,7 +1088,7 @@ struct CxxState {
         const auto loans = [](auto& x, auto& y) {
             return x.first == y.first && x.second.size() == y.second.size() && std::ranges::all_of(x.second, [&](const CxxHeld& h) { return std::ranges::contains(y.second, h); });
         };
-        return dead == o.dead && held.size() == o.held.size() && std::equal(held.begin(), held.end(), o.held.begin(), loans) && fill == o.fill && in_range == o.in_range && some == o.some && sizes == o.sizes && keys(moved, o.moved) && keys(unset, o.unset);
+        return dead == o.dead && held.size() == o.held.size() && std::equal(held.begin(), held.end(), o.held.begin(), loans) && fill == o.fill && in_range == o.in_range && strayed == o.strayed && walks == o.walks && some == o.some && sizes == o.sizes && keys(moved, o.moved) && keys(unset, o.unset);
     }
     void join(const CxxState& o, SrcLoc branch = {}) {
         if (o.dead) return;
@@ -1068,6 +1096,8 @@ struct CxxState {
         unnamed &= o.unnamed;
         for (auto& [v, l] : o.held) cxx_add(held[v], l);
         std::erase_if(in_range, [&](auto& x) { return !o.in_range.contains(x.first); });
+        for (auto& [v, yes] : o.strayed) strayed[v] = true;
+        std::erase_if(walks, [&](auto& x) { auto it = o.walks.find(x.first); return it == o.walks.end() || it->second != x.second; });
         std::erase_if(some, [&](auto& x) { return !o.some.contains(x.first); });
         sizes.join(o.sizes);
         moved.insert(o.moved.begin(), o.moved.end());
@@ -1667,7 +1697,8 @@ struct CxxFlow {
     void set(const Var* v, CxxLoans l) {
         for (CxxHeld& h : l)
             if (!h.loan.made.line) h.loan.made = seen;
-        st.in_range.erase(v);
+        st.in_range.erase(v), st.strayed.erase(v), st.walks.erase(v);
+        std::erase_if(st.walks, [&](auto& x) { return x.second == v; });
         st.sizes.drop({v, {}});
         // An owner's size changes only through change(), which its initializer has been through.
         if (const CxxClass* k = ty.cls(v->ty); !k || !k->owner) std::erase_if(st.some, [&](auto& x) { return x.first.root == v; });
@@ -1806,6 +1837,7 @@ struct CxxFlow {
         if (e->a->ty->is_struct()) copy_fill(e->a, e->b);
         if (e->a->kind == ExprKind::Var && e->a->ty->kind == TypeKind::Ptr) note_pointer(e->a->var, e->b);
         store(e->a, v.loans, at);
+        if (const Expr* to = strip(e->a); to->kind == ExprKind::Var && !copy_param(to->var)) placed(var_of(to), e->b);
         return v;
     }
     // A lambda called where it is written, not through the variable that keeps it.
@@ -2072,7 +2104,7 @@ struct CxxFlow {
                 if (moves && to.root->is_temp) continue;
                 if (k && k->is(CxxIs::Smart) && !moves) runs_destructor(CxxTypes::pointee(pt), to.root, e->loc);
                 if (k && k->is(CxxIs::Inline)) replaced(to, e->loc, a[i].via);
-                change(to, e->loc, !(me && c.effect == CxxEffect::Keeps), a[i].via);
+                change(k && k->is(CxxIs::Stream) ? whole_stream(to) : to, e->loc, !(me && c.effect == CxxEffect::Keeps), a[i].via);
                 frozen(h.loan, e->args()[i]->loc);
                 std::erase_if(st.fill, [&](auto& m) { return (m.first.path.size() > to.path.size() && m.first.within(to))
                         // Two objects of the caller's may be one.
@@ -2099,11 +2131,23 @@ struct CxxFlow {
         if (!(x.c.method && i == x.self)) return ty.param_writes(f, i) || ty.writes(CxxTypes::pointee(f->ty->params[i]));
         return !f->const_method || (x.obj && !x.c.system && !x.obj->closure && x.obj->borrows && x.obj->writes);
     }
+    // The text that a stream writes to is in the object that the stream is a base of.
+    CxxPlace whole_stream(CxxPlace x) {
+        while (!x.path.empty() && x.path.back() != CxxPlace::target && !CxxPlace::any_elem(x.path.back())) {
+            CxxPlace up = x;
+            up.path.pop_back();
+            const CxxFieldAt f = field_of(up);
+            const Type* t = up.path.empty() ? CxxTypes::pointee(up.root->ty) : f ? CxxTypes::bare(f->ty) : nullptr;
+            if (!t || !ty.is(t, CxxIs::Stream)) break;
+            x = std::move(up);
+        }
+        return x;
+    }
     bool writes_to(const CxxSite& x, usize i, const CxxClass* k, bool moves) {
         const Func* f = x.f;
         const CxxCallee& c = x.c;
         if (!(c.method && i == x.self))
-            return ty.param_writes(f, i) && (!c.std || moves || (!c.ctor && ((c.method && !made_from(x)) || c.op == CxxOp::In || c.does(CxxAct::Writes) || (c.ranges && k && k->owner))));
+            return ty.param_writes(f, i) && (!c.std || moves || (!c.ctor && ((c.method && !made_from(x)) || c.op == CxxOp::In || (k && k->is(CxxIs::Stream)) || c.does(CxxAct::Writes) || (c.ranges && k && k->owner))));
         if (f->const_method) return false;
         if (c.std || c.effect != CxxEffect::Unknown) return c.effect != CxxEffect::Reads && !(k && k->view);
         return !(x.obj && (x.obj->owner || x.obj->is(CxxIs::Guard)) && (c.system || (c.facts && c.facts->unsafe && c.facts->says_borrows())) && CxxTypes::const_twin(f)) && !ty.range_access(f);
@@ -3407,6 +3451,7 @@ struct CxxFlow {
         if (ty.borrows(v->ty) && !(top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) && !x.loans.empty()
             && !initialized_by_call(top, v))
             set(v, ty.writes(v->ty) ? x.loans : read_only(x.loans));
+        placed(v, s->expr);
         if (ref) reference_from(s->expr), hand_out(st.held[v], v->ty, s->loc);
         if (top->kind == ExprKind::Assign && top->a->kind == ExprKind::Var && top->a->var == v) top = strip(top->b);
         if (repoints(v) && top->kind == ExprKind::AddrOf && top->a->kind == ExprKind::Var)

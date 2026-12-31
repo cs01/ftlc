@@ -121,6 +121,9 @@
     // A std::shared_ptr made here that nothing in the function copies, moves or hands on has no other owners.
     bool sole_owner(const Expr* object) {
         const Expr* o = strip(object);
+        // shared_from_this() makes another at any time.
+        if (const Type* t = CxxTypes::pointee(object->ty); t->is_struct() && t->sd)
+            if (const Type* of = CxxTypes::bare(CxxTypes::element_of(t)); of->is_struct() && of->sd && cxx_has(of->sd, [&](const StructDef* in) { return ty.is(in, CxxIs::Weak); })) return false;
         if (o->kind != ExprKind::AddrOf || o->a->kind != ExprKind::Var || !is_local(o->a->var) || o->a->var->is_temp) return false;
         const Var* v = o->a->var;
         auto [it, made] = sole.try_emplace(v, false);
@@ -194,7 +197,7 @@
         CxxValue r = value(e->a);
         bool any = false;
         const Var* v = iterator_in(e->a, &any);
-        if (v) st.in_range.erase(v);
+        if (v) stepped(v, e->ival > 0);
         // ++*p writes as *p = 1 does.
         const Var* via = nullptr;
         const CxxLoans through = e->a->ty->is_ptr() ? CxxLoans() : quietly([&] { CxxLoans l; places(e->a, &l, &via); return l; });
@@ -203,6 +206,34 @@
         if (!any && e->a->ty->is_ptr() && !(strip(e->a)->kind == ExprKind::Var && strip(e->a)->var->is_temp))
             report(e->loc, 55, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
         return r;
+    }
+    // One step from an element is at most the end. Any other may be further out.
+    void stepped(const Var* v, bool one) {
+        if (!one || !st.in_range.contains(v)) st.strayed[v] = true;
+        st.in_range.erase(v);
+    }
+    // An iterator variable got this value.
+    void placed(const Var* v, const Expr* e) {
+        if (!iterators.contains(v) && !library_iterator(v->ty)) return;
+        while (v->alias && v->alias->is_temp) v = v->alias;
+        // A call leaves its result in the temporary that the second part names.
+        for (e = strip(e); e->kind == ExprKind::Comma;) e = strip(e->b)->kind == ExprKind::Var && strip(e->b)->var->is_temp && strip(e->a)->kind == ExprKind::Call ? strip(e->a) : strip(e->b);
+        bool any = false;
+        if (const Var* from = iterator_in(e, &any); from && from != v) {
+            if (from->is_temp && made_by.contains(from) && strip(made_by[from]) != e) return placed(v, made_by[from]);
+            if (st.strayed.contains(from)) st.strayed[v] = true;
+            if (auto it = st.walks.find(from); it != st.walks.end()) st.walks[v] = it->second;
+            return;
+        }
+        if (const Var* on = spot(e).on) return void(st.walks[v] = on);
+        if (const CxxCallee* c = e->kind == ExprKind::Call && e->fn ? &ty.callee(e->fn, e) : nullptr; c && c->std) {
+            // What a search or a change of the container gives back is a place in the same one.
+            const usize self = usize(max(c->sret, 0));
+            if (c->does(CxxAct::Finds) && e->args().size() > self) return placed(v, e->args()[self]);
+            if (const Var* on = c->method && !library_iterator(e->fn->cls) ? named(e->args()[self]) : nullptr) return void(st.walks[v] = on);
+        }
+        const bool walked = e->kind == ExprKind::Call && e->fn && (ty.callee(e->fn, e).does(CxxAct::Walks) || ty.callee(e->fn, e).op == CxxOp::Plus);
+        if ((walked || e->kind == ExprKind::Add || e->kind == ExprKind::Sub) && spot(e).kind == '?') st.strayed[v] = true;
     }
     // After 'it != v.end()', it can be read.
     void compared_with_end(const Expr* x, CxxState& f) {
@@ -230,7 +261,10 @@
             if (!e && made->kind == ExprKind::Comma) e = end_call(made->a);
             if (!e) continue;
             const CxxLoans of = value_quiet(e->args()[usize(max(ty.callee(e->fn, e).sret, 0))]).loans;
+            const Var* end_of = spot(e).on;
             auto held = st.held.find(v);
+            const auto on = st.walks.find(v);
+            if (st.strayed.contains(v) || (!of.empty() && !one_object(of[0].loan.place) && (on == st.walks.end() || on->second != end_of))) continue;
             if (of.size() != 1 || held == st.held.end() || held->second.empty() || !std::ranges::all_of(held->second, [&](const CxxHeld& h) { return h.loan.place.within(of[0].loan.place) || of[0].loan.place.within(h.loan.place); })) continue;
             (same ? f : st).in_range[v] = true;
             return;
@@ -282,7 +316,7 @@
     }
     void needs_element(const CxxLoans& l, SrcLoc at) {
         CxxPlace of;
-        if (!holds_element(l) || (proving && !(container_at(l, &of) && st.sizes.asked.contains(of)))) report(at, 4, "nothing checks that there is an element to remove: test empty() just before");
+        if (!holds_element(l) || (proving && !(container_at(l, &of) && st.sizes.asked.contains(of)))) report(at, 4, "nothing checks that there is an element here: test empty() just before");
     }
     // After push_back() there is one.
     void library_added(const Expr* e) {
@@ -435,6 +469,8 @@
     // Members that take an element away without looking whether there is one, and views made longer than what they view.
     void unchecked(const CxxSite& x) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
+        if (c.does(CxxAct::OfSome) && c.ranges && n > first && !ty.is(CxxTypes::pointee(f->ty->params[first]), CxxIs::InitList) && (n == first + 1 || CxxTypes::pointee(f->ty->params[first]) != CxxTypes::pointee(f->ty->params[first + 1])))
+            needs_element(value_quiet(e->args()[first]).loans, e->loc);
         if (!c.std || !c.method || !ty.built_in_call(e->fn)) return;
         if (c.op == CxxOp::Index && ty.is(f->cls, CxxIs::Smart)) return report(e->loc, 147, "a smart pointer to an array does not know its length, so nothing checks this index: use std::vector");
         if (ty.is(f->cls, CxxIs::Array) && c.does(CxxAct::Ends) && std::ranges::any_of(CxxTypes::bare(f->cls)->sd->fields, [](const Field& x) { return x.ty->kind == TypeKind::Array && !x.ty->count; }))
@@ -462,6 +498,7 @@
         for (usize i = self; i < n; ++i) {
             const Expr* o = object(e->args()[i]);
             if (o->kind != ExprKind::Var || (c.method && i == self ? f->const_method || c.op != CxxOp::Step && !c.op_assign && !c.does(CxxAct::Shortens, CxxAct::Swaps) : !ty.param_writes(f, i))) continue;
+            if (c.op == CxxOp::Step && i == self) stepped(var_of(o), c.member == "operator++");
             st.in_range.erase(var_of(o));
             const CxxClass* k = ty.cls(CxxTypes::pointee(o->var->ty));
             if (k && k->view) std::erase_if(st.some, [&](auto& x) { return x.first.root == var_of(o); });

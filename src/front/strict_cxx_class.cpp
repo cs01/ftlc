@@ -73,8 +73,12 @@ struct CxxClassRules : CxxWritten {
         if (k.facts && k.facts->owner && !k.unsafe && !sd->polymorphic && sd->nonpub.empty() && std::ranges::none_of(sd->methods, [](const Func* m) { return m->is_ctor && !m->implicit; }))
             report(ty.p.toks_[sd->def_pos].loc(), 192, "braces could set what the owner class " + cls + " holds from outside it: give it a constructor");
         for (const Field& x : sd->fields) {
-            if (!x.name || interner().name(x.name).starts_with("__")) continue;
+            if (!x.name) continue;
             const SrcLoc at = field_at(sd, x.name);
+            if (interner().name(x.name).starts_with("__")) {
+                if (ty.token_of(x.name, at)) report(at, CxxTypes::says_reserved);
+                continue;
+            }
             const String n = "'" + String(interner().name(x.name)) + "'";
             const Type* t = CxxTypes::bare(x.ty);
             const bool borrows = ty.borrows(t);

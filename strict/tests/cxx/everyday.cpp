@@ -96,7 +96,7 @@ int h34() { std::ifstream f("a"); std::string l; int n = 0; while (std::getline(
 int h36() { std::queue<int> q; q.push(1); while (!q.empty()) { int x = q.front(); q.pop(); if (x < 3) q.push(x + 1); } return 0; } // accepted
 int h37() { std::priority_queue<std::pair<int, int>> q; q.emplace(1, 2); auto [a, b] = q.top(); return a + b; } // accepted
 int h38() { std::list<int> l{1, 2}; l.push_back(3); l.push_front(0); return l.front() + l.back() + (int)l.size(); } // accepted
-int h39(const std::vector<int> &v) { return (int)std::count_if(v.begin(), v.end(), [](int x) { return x > 0; }) + std::ranges::max(v); } // accepted
+int h39(const std::vector<int> &v) { return (int)std::count_if(v.begin(), v.end(), [](int x) { return x > 0; }) + (v.empty() ? 0 : std::ranges::max(v)); } // accepted
 int h40() { auto t = std::chrono::steady_clock::now(); return (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count(); } // accepted
 int h41() { std::mt19937 g(1); std::uniform_int_distribution<int> d(0, 3); return d(g); } // accepted
 int h42() { std::bitset<8> b; b.set(1); return (int)b.count(); } // accepted

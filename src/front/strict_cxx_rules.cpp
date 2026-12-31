@@ -17,6 +17,13 @@ bool Parser::strict_cxx_library() const {
 }
 
 // '&' written on an object; the operand ends at pos_, the '&' is token amp.
+// A function named without calling it, so that something else can.
+void Parser::strict_cxx_named(const Func* f, SrcLoc loc) {
+    if (!strict_refuses(loc) || unevaluated() || in_pattern_) return;
+    CxxTypes types{*this, {}, {}};
+    if (const CxxCallee& c = types.callee(f); c.does(CxxAct::Classifies) && f->ty->params.size() == 1)
+        cxx_error(loc, 232, ("whoever calls '" + c.member + "' through this could give it a number that is not in its table: write a lambda that casts, [](unsigned char c) { return std::" + c.member + "(c); }").c_str());
+}
 void Parser::strict_cxx_address(const Expr* e, usize amp) {
     if (!strict_refuses(toks_[amp].loc()) || unevaluated() || in_pattern_) return;
     const Type* of = CxxTypes::bare(e->ty);
@@ -324,6 +331,17 @@ struct CxxRules : CxxWritten {
         return takes && CxxTypes::bare(f->ty->base)->kind != TypeKind::Ptr;
     }
 
+    static constexpr const char* classifies = "looks its argument up in a table that has only 0 to 255 and EOF, and this may be another number: cast it, static_cast<unsigned char>(c)";
+    // Whether e is known to be the value of an unsigned char, or EOF.
+    bool is_character(const Expr* e) {
+        while (e->kind == ExprKind::Comma) e = e->b;
+        const Type* t = CxxTypes::bare(e->ty);
+        if (e->kind == ExprKind::Int) return e->ival >= -1 && e->ival <= 255;
+        if (t->kind == TypeKind::Bool || t->kind == TypeKind::UChar) return true;
+        if (e->kind == ExprKind::Cond) return is_character(e->b) && is_character(e->third());
+        if (e->kind == ExprKind::Call && e->fn) return ty.callee(e->fn, e).does(CxxAct::Classifies);
+        return e->kind == ExprKind::Cast && t->is_integer() && t->size >= 4 && e->a && is_character(e->a);
+    }
     const Expr* alone = nullptr; // the expression that is a statement by itself
     void call(const Expr* e) {
         const Func* f = e->fn;
@@ -331,6 +349,8 @@ struct CxxRules : CxxWritten {
         if (!c.std && CxxTypes::is_main(fn) && fn->params.size() > 1)
             for (const Expr* x : e->args())
                 if (strip(x)->kind == ExprKind::Var && strip(x)->var == fn->params[1]) return report(e->loc, 44, "argv is a raw array, and nothing checks an index into it elsewhere: use argv[i] here, or pass a std::vector<std::string>");
+        if (!c.system && !f->implicit && ty.token_of(f->name, f->loc) && cxx_reserved(c.member)) return report(e->loc, CxxTypes::says_reserved);
+        if (c.does(CxxAct::Classifies) && f->ty->params.size() == 1 && !is_character(e->args()[0])) report(e->loc, 232, "'" + c.member + "' " + classifies);
         // Helpers of the built-in library: the flow walk has a rule for each, or refuses it.
         if (!f->cls && !c.std && interner().name(f->name).starts_with("__ftl_")) return;
         // 'm[key] = value' gives the element it makes a value before anything reads it.
@@ -881,6 +901,7 @@ struct CxxRules : CxxWritten {
     void stmt(const Stmt* s) {
         if (!s) return;
         if (cxx_unit.sites.contains(CxxUnit::key(s->loc))) now = s->loc;
+        if (s->kind == StmtKind::Decl && s->var) ty.reserved(s->var, [&](SrcLoc at) { report(at, CxxTypes::says_reserved); });
         if (s->kind == StmtKind::For && s->init) {
             const Expr* b = nullptr;
             cxx_each(s->init, [&](const Expr* x) {
@@ -1131,20 +1152,12 @@ void Parser::strict_cxx_globals() {
             if (first) built.insert(first);
         }
     for (const Var* v : prog_.globals) {
+        if (v && v->ty) ty.reserved(v, [&](SrcLoc at) { say(at, CxxTypes::says_reserved.code, CxxTypes::says_reserved.text); });
         if (!v || !v->ty || !v->name || !v->loc.line || interner().name(v->name).starts_with("__")) continue;
         // 'n.0' is a static inside a function, and 'C::x' one of a class.
-        String own(interner().name(v->name));
-        const bool inside = own.contains('.');
-        own.resize(min(own.find('.'), own.size()));
-        if (const usize cut = own.rfind("::"); cut != String::npos) own = own.substr(cut + 2);
-        // The place is the declarator's, which may start before the name.
-        usize at = cxx_token(toks_, user_start_, v->loc);
-        for (usize i = at, end = at + 64; at && i < end; ++i) {
-            const bool found = toks_[i].kind == Tok::Ident && interner().name(toks_[i].sym) == own;
-            if (found) at = i, end = 0;
-            else if (i + 1 == end || toks_[i].kind == Tok::Semi || toks_[i].kind == Tok::Eof) at = end = 0;
-        }
-        if (!at || diag_line_in_system_header(toks_[at].line)) continue;
+        const bool inside = interner().name(v->name).find('.') != StringView::npos;
+        const usize at = ty.token_of(v->name, v->loc);
+        if (!at) continue;
         const Type* t = CxxTypes::bare(v->ty);
         while (t->kind == TypeKind::Array) t = CxxTypes::bare(t->base);
         const CxxClass* k = ty.cls(t);

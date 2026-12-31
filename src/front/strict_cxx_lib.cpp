@@ -319,6 +319,8 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Reaches, ".get"},
     {CxxAct::PointsAt, ".get .release .c_str .what .address"},
     {CxxAct::HasValue, ".has_value"},
+    {CxxAct::OfSome, "max min minmax"},
+    {CxxAct::Classifies, "isalnum isalpha isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit tolower toupper"},
     {CxxAct::Starts, "safe.join"},
     {CxxAct::Fails, "expected.error"},
     {CxxAct::MayBeEmpty, ".lock dynamic_pointer_cast"},
