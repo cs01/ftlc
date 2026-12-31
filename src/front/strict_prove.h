@@ -597,7 +597,8 @@ struct Prover {
     // The limits of a state by variable, for a step that asks for most of them.
     struct ByVar {
         const Facts& s;
-        Vec<i64>&lo, &hi; // kept between uses, as most variables have no limits: only those that do are set, and set back
+        Vec<i64>&lo, &hi; // kept between uses, as most variables have no limits: only those that do are set, and set back at the end,
+                            // so s has to live longer and stay as it is
         ByVar(const Facts& s, Pair<Vec<i64>, Vec<i64>>& kept, usize n) : s(s), lo(kept.first), hi(kept.second) {
             if (lo.size() < n) lo.resize(n * 2, -none), hi.resize(n * 2, none);
             lo[0] = hi[0] = 0;
@@ -647,6 +648,16 @@ struct Prover {
         sort_unique(r.passing);
         if (down_b.empty()) up_a.clear();
         if (down_a.empty()) up_b.clear();
+        join_facts(r, a, b, look, up_a, up_b, down_a, down_b);
+        for (u32 v : a.nonzero)
+            if (contains(b.nonzero, v)) r.nonzero.push_back(v);
+        r.spots = a.spots; // leaving one only loses facts, so one path's is as good as the other's
+        spots(r);
+        return r;
+    }
+    // r has its limits already. A row changes only for a variable of 'look', or for a pair of 'up' and 'down'.
+    void join_facts(Facts& r, const Facts& a, const Facts& b, const Vec<u32>& look, const Vec<u32>& up_a, const Vec<u32>& up_b, const Vec<u32>& down_a,
+                    const Vec<u32>& down_b) const {
         for (u32 v : look) {
             if (marks.size() <= v) marks.resize(known.size());
             marks[v] = 1;
@@ -707,11 +718,6 @@ struct Prover {
             r.facts.append(x, two && now != one && *now == rb ? two : now);
         }
         for (u32 v : look) marks[v] = 0;
-        for (u32 v : a.nonzero)
-            if (contains(b.nonzero, v)) r.nonzero.push_back(v);
-        r.spots = a.spots; // leaving one only loses facts, so one path's is as good as the other's
-        spots(r);
-        return r;
     }
     // The state at a loop head after one more round: only what was known before and still is.
     Facts widened(const Facts& old, const Facts& in) const {
