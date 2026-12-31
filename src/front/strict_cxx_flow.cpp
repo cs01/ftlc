@@ -1649,6 +1649,7 @@ struct CxxFlow {
         if (const Expr* o = cxx_owner_word(strip(e->a))) return owner_store(e, o);
         referring = refers(e->a->ty) || (e->a->kind == ExprKind::Var && (refers(e->a->var->ty) || (e->a->var->is_temp && e->a->var->ty->is_ptr() && strip(e->b)->kind == ExprKind::Member))) || (e->a->kind == ExprKind::Member && e->a->ty->is_ptr() && ty.cls(e->a->a->ty) && ty.cls(e->a->a->ty)->closure);
         CxxValue v = value(e->b);
+        if (e->a->kind == ExprKind::Var && e->a->var->is_temp) made_by[e->a->var] = e->b;
         // An element of a braced list, where the front end puts the start of the list.
         const SrcLoc at = !v.loans.empty() && v.loans.back().site.line && e->a->kind == ExprKind::Deref ? v.loans.back().site : e->loc;
         // std::swap of two containers: '*a = *b' through temporaries.
@@ -1790,6 +1791,8 @@ struct CxxFlow {
             taken_out(x);
             return x.a[x.self];
         }
+        if (c.ctor || c.sret > 0)
+            if (const Expr* o = strip(e->args()[c.ctor ? x.self : 0]); o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && o->a->var->is_temp) made_by[o->a->var] = e;
         changes(x);
         calls_back(x);
         fills_elements(x);

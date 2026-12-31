@@ -634,7 +634,7 @@ bool cxx_builtin_known(StringView cls, StringView member) {
     if (std::ranges::contains(reads_only, member)) return true;
     // Comparisons and arithmetic of two values. 'range | view' is no arithmetic, and nothing says what a view keeps.
     if ((cls.empty() || cls == "chrono" || cls == "filesystem") && member.starts_with("operator") && member != "operator|") return true;
-    if (cls.empty() && member.starts_with("__ranges_")) return cxx_lib_function_listed(member.substr(9));
+    if (cls.empty() && member.starts_with("__ranges_") && cxx_lib_function_listed(member = member.substr(9))) return true;
     if (cls.contains("iter") && !cls.contains("insert") && member.starts_with("operator")) return true;
     if (cls.contains("iter") && member == "base") return true;
     // A conversion to the type inside.

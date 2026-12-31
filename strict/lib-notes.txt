@@ -28,3 +28,8 @@ forward_list merge	nothing	keeps-elements	no rules for it yet, so the class is r
 path compare	nothing	allowed	no rule yet, so a call is refused
 move_only_function	owner	not said	both refuse the class; that it can hold a borrow is what makes a class with one of them hold it too
 in_place_type_t	nothing	owner	Safe C++ refuses std::in_place_type, which makes one (SCX0110)
+basic_ios flags	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
+basic_ios precision	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
+basic_ios setf	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
+basic_ios unsetf	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
+basic_ios width	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there

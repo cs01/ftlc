@@ -1,5 +1,6 @@
 // -std=c++23
 // What is not lent, freed or read past its end: a number given by value, an owner of values to a function that calls itself, and a write through a view that only reads.
+#include <algorithm>
 #include <cstdio>
 #include <expected>
 #include <functional>
@@ -67,3 +68,11 @@ void m2(std::vector<Part> &v, const Part &p) { Part c = p; for (int i = 0; i < 2
 void both(Part a, Part b) {}
 void m3(const Part &p) { Part c = p; both(std::move(c), c); } // refused
 void m4(const std::vector<std::string> &in, std::vector<std::string> &s) { for (const auto &x : in) { std::string o = x.substr(0, 1); if (o.size()) { s.push_back(std::move(o)); continue; } } } // accepted
+// Positions named by what they come from.
+void p1(std::unique_ptr<std::vector<int>> &g) { std::sort(g->begin(), g->end()); } // accepted
+void p0(std::vector<std::vector<int>> &g, size_t i) { std::sort(g[i].begin(), g[i].end()); } // refused
+void p2(std::vector<std::vector<int>> &g, size_t i) { std::sort(g[i].begin(), g[0].end()); } // refused
+void p3(std::vector<std::vector<int>> &g, size_t i) { std::sort(g[i++].begin(), g[i].end()); } // refused
+void p4(std::vector<int> &v) { v.insert(std::ranges::next(v.begin(), 1, v.end()), 5); } // accepted
+void p5(std::vector<int> &v, std::vector<int> &w) { v.insert(std::ranges::next(v.begin(), 1, w.end()), 5); } // refused
+void p6(std::vector<int> &v) { v.erase(std::ranges::next(v.begin(), 1, v.end())); } // refused
