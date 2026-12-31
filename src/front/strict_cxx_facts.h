@@ -138,6 +138,7 @@ enum class CxxAct : u8 {
     PointsAt,        // hands out a raw pointer to an object or a text, which is no position
     HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing
     Terminated,      // its result is text that ends in a zero
+    Lasting,         // ... and that nothing the program does with its objects frees
     Address,         // the address of its argument
     Makes,           // makes an object from its arguments
     Selects,         // hands out a part of a tuple or variant
@@ -146,6 +147,7 @@ enum class CxxAct : u8 {
     Writes,          // writes through an iterator or a reference it is given
     Calm,            // runs no code of the elements
     Folds,           // stores what the function returns, and gives it back to the function
+    ThroughPointer,  // calls what a function pointer is to
     StoresResult,    // puts what the function returns into the elements
     Each,            // calls the function with one element at a time
     Picks,           // gives back a reference to one of its arguments

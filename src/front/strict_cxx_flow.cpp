@@ -498,9 +498,16 @@ struct CxxTypes {
             if (const StructDef* sd = whole_object(arg, pointee(param)->sd)) return &cls(sd);
         return k;
     }
+    // A constant for the whole program that is, or points to, a string literal.
+    static bool constant_text(const Var* v) {
+        const Type* t = v->ty;
+        if (!v->global || !(is_const(t) || v->is_const || (v->cv & Var::obj_const) || (t->kind == TypeKind::Array && is_const(t->base)))) return false;
+        if (t->kind == TypeKind::Array) return bare(t->base)->kind == TypeKind::Char && !v->data().empty() && !v->data().back();
+        return t->is_ptr() && v->relocs().size() == 1 && v->relocs()[0].string_index >= 0 && !v->relocs()[0].addend;
+    }
     // Text the C library can read up to its terminator, which a view or an array of char need not have. Casts are already off a.
-    bool ends_in_zero(const Expr* a) {
-        return a->kind == ExprKind::Str || a->kind == ExprKind::Int || a->ty->nullp || (a->kind == ExprKind::Call && a->fn && callee(a->fn, a).does(CxxAct::Terminated));
+    bool ends_in_zero(const Expr* a, bool lasts = false) {
+        return a->kind == ExprKind::Str || a->kind == ExprKind::Int || a->ty->nullp || (a->kind == ExprKind::Var && constant_text(a->var)) || (a->kind == ExprKind::Call && a->fn && callee(a->fn, a).does(lasts ? CxxAct::Lasting : CxxAct::Terminated));
     }
     const CxxCallee& callee(const Func* f, const Expr* call = nullptr) {
         const StructDef* on = called_on(f, call);
@@ -1282,6 +1289,9 @@ struct CxxFlow {
         std::erase_if(st.moved, [&](auto& m) { return m.first.root == v; });
         if (l.empty()) st.held.erase(v);
         else st.held[v] = std::move(l);
+        if (const SrcLoc at = seen; v->global && st.held.contains(v))
+            for (const CxxHeld& h : CxxLoans(st.held[v]))
+                if (!h.loan.place.root->global) return report(at, 198, "a static variable outlives what it would borrow from here: keep a std::string, or a copy of the object");
     }
     void store(const Expr* to, const CxxLoans& l, SrcLoc at) {
         to = strip(to);
@@ -1324,23 +1334,36 @@ struct CxxFlow {
         st = keep;
         set_fill(l, k, s, to->loc, "assigning a value that may be null to");
     }
-    // printf's arguments go through temporaries, so whether text ends in a zero is noted where one is filled; every value it is given has to.
-    UnorderedMap<const Var*, bool> text_temps;
-    bool ends_in_zero(const Expr* e) {
+    // Whether the text a variable points to, or holds, ends in a zero: every value it is given has to. printf's arguments go through
+    // temporaries. Nothing follows whose text a pointer variable has, so that has to last.
+    UnorderedMap<const Var*, bool> texts;
+    void note_text(const Var* v, const Expr* from) {
+        const Type* t = CxxTypes::bare(v->ty);
+        if (!t->is_ptr() && !(t->kind == TypeKind::Array && (CxxTypes::is_const(t->base) || v->is_const || (v->cv & (Var::obj_const | Var::pointee_const))))) return;
+        const bool ends = ends_in_zero(from, !v->is_temp);
+        texts.try_emplace(v, true).first->second &= ends;
+    }
+    // One of the strings of main's argv.
+    bool main_argument(const Expr* e) {
+        if (e->kind != ExprKind::Deref || !e->ty->is_ptr() || interner().name(fn->name) != "main" || fn->params.size() < 2) return false;
+        e = strip(e->a);
+        if (e->kind == ExprKind::Add) e = strip(e->a);
+        return e->kind == ExprKind::Var && e->var == fn->params[1];
+    }
+    bool ends_in_zero(const Expr* e, bool lasts = false) {
         e = strip(e);
+        if (lasts && (e->ty->nullp || e->kind == ExprKind::Int)) return false;
         while (e->kind == ExprKind::Comma) e = strip(e->b);
-        if (e->kind == ExprKind::Cond) return ends_in_zero(e->b) && ends_in_zero(e->c);
+        if (e->kind == ExprKind::Cond) return ends_in_zero(e->b, lasts) && ends_in_zero(e->third(), lasts);
         if (e->kind == ExprKind::AddrOf) e = strip(e->a);
-        if (e->kind != ExprKind::Var) return ty.ends_in_zero(e);
-        auto it = text_temps.find(e->var);
-        return it != text_temps.end() && it->second;
+        if (e->kind == ExprKind::Assign) return ends_in_zero(e->b, lasts);
+        if (main_argument(e) || ty.ends_in_zero(e, lasts)) return true;
+        auto it = e->kind == ExprKind::Var && !(lasts && e->var->ty->kind == TypeKind::Array) ? texts.find(e->var) : texts.end();
+        return it != texts.end() && it->second;
     }
 
     CxxValue assign(const Expr* e) {
-        if (e->a->kind == ExprKind::Var && e->a->var->is_temp && e->a->ty->is_ptr()) {
-            const bool ends = ends_in_zero(e->b);
-            text_temps.try_emplace(e->a->var, true).first->second &= ends;
-        }
+        if (e->a->kind == ExprKind::Var) note_text(e->a->var, e->b);
         if (const Expr* o = cxx_owner_word(strip(e->a))) return owner_store(e, o);
         referring = refers(e->a->ty) || (e->a->kind == ExprKind::Var && (refers(e->a->var->ty) || (e->a->var->is_temp && e->a->var->ty->is_ptr() && strip(e->b)->kind == ExprKind::Member))) || (e->a->kind == ExprKind::Member && e->a->ty->is_ptr() && ty.cls(e->a->a->ty) && ty.cls(e->a->a->ty)->closure);
         CxxValue v = value(e->b);
@@ -2174,8 +2197,19 @@ struct CxxFlow {
         else any = (t->sd->dtor && !t->sd->dtor->implicit && !t->sd->dtor->defaulted) || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && ends_with_code(f.ty, depth + 1); });
         return any;
     }
+    // A string or view made from, or compared with, a pointer to text reads up to a zero.
+    void texts_end(const CxxSite& x) {
+        if (!x.c.std || !x.obj || !x.obj->is(CxxIs::Text, CxxIs::TextView) || !ty.built_in_call(x.f)) return;
+        for (usize i = x.first; i < x.n; ++i) {
+            const Type* t = CxxTypes::bare(x.f->ty->params[i]);
+            if (t->kind == TypeKind::Ref) t = CxxTypes::bare(t->base);
+            if ((!t->is_ptr() && t->kind != TypeKind::Array) || t->nullp || ends_in_zero(x.e->args()[i]) || (i + 1 < x.n && x.f->ty->params[i + 1]->is_integer())) continue;
+            return report(x.e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use a std::string_view");
+        }
+    }
     void checks_after(const CxxSite& x) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
+        texts_end(x);
         bool lost = false;
         if (c.dtor) lost = f->cls && ends_with_code(f->cls);
         else if (c.std && c.method) lost = smart(obj) && (c.op_assign || c.does(CxxAct::Resets)) && ends_with_code(CxxTypes::element_of(f, c));
@@ -2757,6 +2791,7 @@ struct CxxFlow {
         if (v->ty->is_scalar() && is_local(v) && !v->is_temp && v->name) st.unset[v] = {}; // 'int x = x;'
         if (v->ty->is_struct() && !v->is_temp && v->name && names_itself(v)) report(v->loc, 218, name(v) + " is named in its own initializer, where it is not built yet: use another name");
         CxxValue x = value(s->expr);
+        note_text(v, s->expr);
         if (const CxxClass* k = ty.cls(v->ty); k && !k->std && !k->closure && !v->is_temp && std::ranges::any_of(CxxTypes::bare(v->ty)->sd->fields, [](const Field& f) { return f.init || f.init_pos; })) forget_checks();
         lambda_kept(s, v, x.loans);
         const Expr* top = strip(s->expr);

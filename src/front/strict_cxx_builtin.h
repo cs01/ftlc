@@ -399,7 +399,7 @@
         const CxxClass* made = c.ctor ? ty.cls(f->cls) : nullptr;
         for (usize i = first; i < n; ++i) {
             // A container or span made from a pointer, for as many elements as it is told.
-            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i))
+            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && (n - first > 1 || !ends_in_zero(e->args()[i])))
                 return report(e->args()[i]->loc, 30, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
             const SrcLoc at = e->args()[i]->loc;
@@ -510,8 +510,9 @@
     // ---- Calls of the runtime
 
     // Text whose length is known: a literal, or what a string or view holds.
-    static bool sized_text(const Expr* e, const Expr* count) {
+    bool sized_text(const Expr* e, const Expr* count) {
         e = strip(e);
+        if (!count && ends_in_zero(e)) return true;
         if (e->kind == ExprKind::AddrOf && e->a->kind == ExprKind::Str) e = e->a;
         else if (e->kind == ExprKind::AddrOf) return false;
         if (e->kind == ExprKind::Call && !count) return false;
@@ -568,6 +569,12 @@
         }
         const Vec<Expr*>& args = e->args();
         const StringView rule = cxx_runtime_effects(name.substr(0, name.find('<')));
+        // Nothing says what the function behind a pointer keeps or gives back, so only numbers go through one.
+        if (c.does(CxxAct::ThroughPointer)) {
+            const auto carries = [&](const Type* t) { return t->kind == TypeKind::Ref && !t->copy_in ? !CxxTypes::pointee(t)->is_scalar() : ty.borrows(t); };
+            if (e->fn->ty->base->kind == TypeKind::Ref || ty.borrows(e->fn->ty->base) || std::ranges::any_of(e->fn->ty->params, carries))
+                report(e->loc, 152, "nothing says what the function behind this pointer keeps of a borrow, or gives back: pass values and numbers, or call the function by name");
+        }
         if (rule.empty()) {
             bool plain = !CxxTypes::bare(e->ty)->is_struct() && !ty.borrows(e->ty);
             for (const Expr* x : args) {
@@ -586,12 +593,21 @@
         Vec<CxxLoans> a(args.size());
         Vec<const Var*> via(args.size(), nullptr);
         CxxLoans read_from;
+        usize called = ~usize(0);
+        const usize stated = min(min(rule.find('*'), rule.find('>')), rule.size());
         auto does = [&](usize i) {
-            if (i >= rule.size() && rule.contains('*') && i < e->fn->ty->params.size() && ty.param_writes(e->fn, i)) return 'o';
-            return i < rule.size() && rule[i] != '>' ? rule[i] : rule.contains('*') ? 'r' : '.';
+            if (i < stated) return rule[i];
+            if (!rule.contains('*')) return '.';
+            return i < e->fn->ty->params.size() && ty.param_writes(e->fn, i) ? 'o' : 'r';
         };
         for (usize i = 0; i < args.size(); ++i) {
             const char d = does(i);
+            // The function object, by its first field.
+            if (const Expr* m = strip(args[i]); d == 'F') {
+                if (m->kind == ExprKind::Member) for (const CxxPlace& x : places(m->a)) a[i].push_back({{x, m->loc}});
+                called = i;
+                continue;
+            }
             // *it handed to a string operation, which reads the text there.
             referring = d != 'n' && d != 'f' && name.starts_with("__ftl_str");
             CxxValue v = d == 'n' || d == 'f' ? value_quiet(args[i]) : value(args[i]);
@@ -605,6 +621,10 @@
                 report(e->loc, 30, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
             for (const CxxHeld& h : a[i]) read(h.loan.place, args[i]->loc, true);
             if (d == 'r' || d == 't') cxx_add(read_from, content(a[i]));
+            // Code that runs from an object it can change could destroy itself.
+            for (const CxxHeld& x : called < i && d == 'o' ? a[called] : CxxLoans())
+                for (const CxxHeld& y : a[i])
+                    if (x.loan.place.maybe_within(y.loan.place)) report(args[i]->loc, 1, "this holds the function that is called, which could destroy itself through it: call a copy of the function");
             for (usize k = 0; k < i; ++k)
                 if (does(k) == 'o' || does(k) == 'n')
                     for (const CxxHeld& x : a[k])

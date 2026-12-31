@@ -233,7 +233,8 @@ void Parser::strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc) {
 void Parser::strict_cxx_binary(ExprKind op, const Expr* l, const Expr* r, SrcLoc loc) {
     if (!cxx_unit.signs.contains(CxxUnit::key(loc)) || !strict_refuses(loc) || unevaluated()) return;
     const Type *a = CxxTypes::bare(l->ty), *b = CxxTypes::bare(r->ty);
-    if ((op == ExprKind::Add || op == ExprKind::Sub) && (a->kind == TypeKind::Ptr || b->kind == TypeKind::Ptr) && !a->mem_of && !b->mem_of)
+    const auto points = [](const Type* t) { return t->kind == TypeKind::Ptr || t->kind == TypeKind::Array; };
+    if ((op == ExprKind::Add || op == ExprKind::Sub) && (points(a) || points(b)) && !a->mem_of && !b->mem_of && !a->is_struct() && !b->is_struct())
         cxx_error(loc, 55, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
 }
 
@@ -561,7 +562,8 @@ struct CxxRules {
             if (const Expr* m = counted ? strip(e->args()[count]) : nullptr; m && m->kind == ExprKind::Int && obj && obj->view && known_length(a) >= m->ival) continue;
             if (obj && a->kind != ExprKind::Int && obj->is(CxxIs::Smart)) return report(e->args()[i]->loc, 30, "nothing says that this raw pointer has no other owner, who would free it too: use std::make_unique or std::make_shared, or move the owner"), true;
             if (obj && !c.ctor && obj->is(CxxIs::Stream)) return report(e->args()[i]->loc, 30, "nothing checks how much memory there is at this raw pointer: use << with a std::string_view, or std::getline"), true;
-            if (text && (a->kind != ExprKind::Str || counted || c.does(CxxAct::Cuts)))
+            if (text && !counted && !c.does(CxxAct::Cuts)) continue; // the flow knows whether it ends (texts_end)
+            if (text)
                 return report(e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use a std::string_view"), true;
             if (obj && obj->is(CxxIs::Fallible) && obj->is(CxxIs::Single) && c.op_assign) return report(e->loc, 30, "std::optional would build its value from a raw pointer nothing follows: name the type, as in std::string(\"...\")"), true;
             if (builds(f, c, obj, first, n))
@@ -650,6 +652,9 @@ struct CxxRules {
         for (usize i = first; i < n; ++i) {
             const Type* pt = CxxTypes::pointee(f->ty->params[i]);
             const CxxClass* k = ty.cls(pt);
+            // The last owner, wherever it is, runs the deleter, and no owner's type names it.
+            if (obj && obj->is(CxxIs::Shared) && i > first && k && k->borrows && (c.ctor || c.does(CxxAct::Resets)))
+                return report(e->args()[i]->loc, 109, "a std::shared_ptr's deleter or allocator that holds a reference, view or iterator can outlive what it points to: hold values");
             const StructDef* sd = closure(e->args()[i], f->ty->params[i]);
             const Func* op = pt->is_struct() && pt->sd ? call_operator(pt->sd) : nullptr;
             const SrcLoc at = e->args()[i]->loc;
