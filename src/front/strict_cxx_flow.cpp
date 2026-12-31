@@ -1496,8 +1496,8 @@ struct CxxFlow {
                                                              : " is read before it is set: give it a value where it is declared"));
         }
         for (auto& [m, loc] : st.moved)
-            // What it held went along with it, and a reference into that is ended, not moved.
-            if ((m.path.empty() || captured_whole(m)) && std::ranges::any_of(x.path, CxxPlace::any_elem)) continue;
+            // What it held went along with it, and a reference into that is ended, not moved. A holder with its elements inside it still has them.
+            if ((m.path.empty() || captured_whole(m)) && !(m.path.empty() && ty.is(m.root->ty, CxxIs::Inline, CxxIs::Choice, CxxIs::Fallible)) && std::ranges::any_of(x.path, CxxPlace::any_elem)) continue;
             else if (x.within(m) || m.within(x)) {
                 // One std::move(x), written out as copies of the members: the name is there once.
                 if (std::ranges::contains(moves, CxxUnit::key(loc)) && (CxxUnit::key(loc) == CxxUnit::key(at) || (x.root->name && !x.from_caller() && p.toks_[cxx_token(p.toks_, p.user_start_, at)].kind != Tok::Ident))) return;
@@ -1991,6 +1991,9 @@ struct CxxFlow {
         }
         earlier.done();
         if (assigned) a[self] = value_quiet(e->args()[self]), direct[self] = a[self].loans;
+        // Only an assignment from the same class is known to give every member a value.
+        if (replaces && f->cls && !c.std && !c.ctor && !takes_own_class(f) && unchecked_member(f->cls))
+            for (const CxxHeld& h : direct[self]) read(h.loan.place, e->loc);
         for (usize i = self + replaces; i < a.size(); ++i) {
             const Type* pt = i < n ? f->ty->params[i] : nullptr;
             if (!pt) continue;
@@ -2565,18 +2568,31 @@ struct CxxFlow {
         if (what) *what = "reference parameter " + name(x.root);
         return !nullable_param(x.root);
     }
+    // Whether x is part of the object of a destructor, which also runs on one that a move has emptied.
+    bool may_be_emptied(const CxxPlace& x) const {
+        if (!fn->cls || fn->method != S_dtor || x.path.empty() || x.root != fn->params[0] || x.path[0] != CxxPlace::target) return false;
+        if (std::ranges::any_of(x.path, CxxPlace::any_elem) || std::ranges::contains(x.path.begin() + 1, x.path.end(), CxxPlace::target)) return false;
+        return true;
+    }
+    static bool takes_own_class(const Func* f) { return f->cls && f->ty->params.size() == usize(f->hidden) + 1 && CxxTypes::bare(CxxTypes::pointee(f->ty->params.back()))->sd == f->cls->sd; }
+    // Whether the body moves out what the lambda captured, so that a second call finds it empty. A coroutine runs once.
+    UnorderedMap<u32, bool> emptied_captures;
+    bool empties_capture(u32 at) {
+        auto [it, first] = emptied_captures.try_emplace(at, false);
+        if (first) cxx_each(whole, [&](const Expr* e) { if (e->kind == ExprKind::Member && u32(e->ival) == at && CxxTypes::moved_here(e)) if (const Expr* o = strip(e->a); o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && by_capture(strip(o->a)->var)) emptied_captures[at] = true; });
+        return emptied_captures[at];
+    }
     bool nullable_param(const Var* v) const { return CxxTypes::annotated(fn, v, &CxxFnFacts::nullable_params); }
     u8 fill(const CxxPlace& x, const CxxClass* k) {
         if (auto it = st.fill.find(x); it != st.fill.end()) return it->second;
         if (unasked(k)) return Maybe;
         // An earlier call of the lambda may have emptied what it captured.
-        if (captured_whole(x) && smart(k)) return Assumed;
+        if (captured_whole(x) && smart(k)) return !frame && fn->mutable_lambda && empties_capture(x.path[1]) ? Maybe : Assumed;
         if (const CxxFieldAt f = field_of(x)) {
             if (f.in->nullable(*f.f)) return Maybe;
             // The library makes empty ones without being asked, and nothing records which.
             if (f.in->std && smart(k)) return Maybe;
-            // A move may have emptied it before the destructor runs.
-            return fn->method == S_dtor && fn->cls && smart(k) && x.path.size() == 2 && x.root == fn->params[0] ? Maybe : Full;
+            return smart(k) && may_be_emptied(x) ? Maybe : Full;
         }
         if (x.path.empty() && copy_param(x.root) && smart(k)) return nullable_param(x.root) ? Maybe : Assumed;
         // The library calls a lambda with elements.
@@ -2742,7 +2758,19 @@ struct CxxFlow {
     bool unchecked_member(const Type* t) {
         t = CxxTypes::pointee(t);
         const CxxClass* k = ty.cls(t);
-        return k && !k->std && !k->closure && std::ranges::any_of(t->sd->fields, [&](const Field& f) { return smart(ty.cls(f.ty)) && !k->nullable(f); });
+        return k && !k->std && !k->closure && hollow({}, t->sd, true);
+    }
+    // Whether the object of class sd at x has such a pointer that may be empty, or, for any, has one at all.
+    bool hollow(const CxxPlace& x, const StructDef* sd, bool any = false) {
+        const CxxClass& k = ty.cls(sd);
+        if (k.std || k.closure) return false;
+        for (const Field& f : sd->fields) {
+            const CxxClass* q = ty.cls(f.ty);
+            if (!q || k.nullable(f) || !f.ty->is_struct()) continue;
+            const CxxPlace at = x.step(f.offset);
+            if (smart(q) ? any || fill(at, q) >= Maybe : hollow(at, f.ty->sd, any)) return true;
+        }
+        return std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && hollow(b.offset ? x.step(b.offset) : x, b.ty->sd, any); });
     }
     void whole_object(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
@@ -2754,7 +2782,7 @@ struct CxxFlow {
             for (const CxxHeld& h : direct[i]) {
                 const CxxPlace& x = h.loan.place;
                 if (x.root->is_temp) continue;
-                if (fn->method == S_dtor && x.path.size() == 1 && x.root == fn->params[0] && c.method && i == self)
+                if (may_be_emptied(x) && hollow(x, CxxTypes::pointee(pt)->sd))
                     report(e->loc, 216, "a move may have emptied this object's pointers before the destructor runs, and this function does not check them: check them first, here");
                 for (auto& [y, s] : st.fill)
                     if (s == Empty && y.path.size() == x.path.size() + 1 && y.within(x) && field_of(y).relied())
@@ -2874,9 +2902,9 @@ struct CxxFlow {
         } else if (c.std && mine && c.does(CxxAct::Fails)) {
             if (std::ranges::any_of(direct[self], [&](const CxxHeld& h) { return fill(h.loan.place, obj) != Empty; }))
                 report(e->loc, 216, "error() is read where this may hold a value instead: check it first (if (!e))");
-        } else if (c.does(CxxAct::Compacts)) {
+        } else if (c.does(CxxAct::Compacts) || (c.does(CxxAct::Moves) && n - first > 1)) {
             if (n > first && unchecked_member(CxxTypes::element_of(CxxTypes::pointee(f->ty->params[first]))))
-                report(e->loc, 216, "this leaves moved-from elements at the end, whose pointers are empty: use std::erase_if, or copy what stays");
+                report(e->loc, 216, "this leaves moved-from elements behind, whose pointers are empty: use std::erase_if, or move the whole container");
         } else if (!c.std) {
             whole_object(site);
             for (usize i = first; i < n; ++i) {

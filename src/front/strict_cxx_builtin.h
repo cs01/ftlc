@@ -536,8 +536,9 @@
         const bool text = CxxTypes::pointee(c.obj->ty)->is_string();
         auto reach = [&](const Expr* x) { return CxxTypes::bare(x->ty)->is_struct() || CxxTypes::bare(x->ty)->is_owning() ? borrow_quiet(x) : value_quiet(x).loans; };
         if (c.name == "=") {
-            // The parts are written one at a time, and none of them is read.
-            if (const Expr* o = strip(c.obj); e->is_lvalue() && (o->kind == ExprKind::Var || (o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && copy_param(strip(o->a)->var))))
+            // The parts are written one at a time, and none of them is read. evaluate() does this for the call of an operator.
+            const bool called = e->kind == ExprKind::Deref && strip(e->a)->kind == ExprKind::Call;
+            if (const Expr* o = strip(c.obj); !called && e->is_lvalue() && (o->kind == ExprKind::Var || (o->kind == ExprKind::Deref && strip(o->a)->kind == ExprKind::Var && copy_param(strip(o->a)->var))))
                 for (const CxxHeld& h : borrow_quiet(o)) std::erase_if(st.moved, [&](auto& m) { return m.first.within(h.loan.place); });
             if (!c.moved) return;
         }
