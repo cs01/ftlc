@@ -483,7 +483,7 @@ struct CxxTokens {
                 refuse(i, 220, "indexing a pack is not checked: use std::get on a tuple");
             if (k == Tok::RParen && n == Tok::LBrace) {
                 usize o = this->open(i);
-                if (const Tok b = o > from ? t[o - 1].kind : Tok::Semi; b == Tok::KwReturn || b == Tok::Assign)
+                if (const Tok b = o > from ? t[o - 1].kind : Tok::Semi; b == Tok::KwReturn || (b == Tok::Assign && !is(o - 2, "operator"))) // not the name 'operator='
                     if (kind(o + 1) != Tok::RParen && kind(o + 1) != Tok::LBrace) refuse(o, 220, "a compound literal is not checked: use a braced temporary, T{...}");
             }
             if (k == Tok::Dot && n == Tok::Ident && kind(i + 2) == Tok::Dot && (p == Tok::Comma || p == Tok::LBrace))
