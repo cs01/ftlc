@@ -141,6 +141,7 @@ struct StrictRaw {
     Vec<u32> post;   // records after the name, or before it but not on a '*'
     Vec<u32> spec;   // records among the specifiers
     usize from = 0;
+    SrcLoc at{};     // of the name
     const StrictType* base = nullptr; // from the typedef or typeof the specifiers name
     Type* base_ty = nullptr;
     u32 name = 0;
@@ -206,7 +207,7 @@ struct Parser::StrictScan {
             ++pos;
             boundary(r);
         } else if (kind() == Tok::Ident && !marker()) {
-            r.name = tok().sym;
+            r.name = tok().sym, r.at = tok().loc();
             ++pos;
             boundary(r);
         }
@@ -354,6 +355,7 @@ struct Parser::StrictScan {
                 for (usize k = 0; k < n; ++k) {
                     Var* v = named ? (*real)[k] : arena().make<Var>();
                     if (!named) v->name = st.params[k].name, v->ty = cur->params[k];
+                    if (!v->loc.line) v->loc = st.params[k].at;
                     fn->vars.push_back(v);
                     p.strict_.param_index[v] = i32(k);
                     if (!build(st.params[k], cur->params[k], true, fn->params[k], nullptr, nullptr)) return false;

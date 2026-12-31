@@ -696,7 +696,9 @@ void OwnFlow::store(u32 op) {
         if (static_base(bs) && !named_global(d))
             return fail(SafeC::SharedMutable,
                         "this writes static data through a pointer, which any thread may hold; write the global by its name, or copy it first");
-        if (r.has_owners(t)) fail(SafeC::CopiesOwner, "this copies a struct that owns memory; move its fields one by one");
+        // An element of a braced list that is all constants holds no owner.
+        if (r.has_owners(t) && !(is(v, OwnOp::Const) && constant_ok(ins(v), t.t) && into_local(d)))
+            fail(SafeC::CopiesOwner, "this copies a struct that owns memory; move its fields one by one");
         return;
     }
     if (OwnRules::fn_ptr(t) || marked_unchecked(d)) {
