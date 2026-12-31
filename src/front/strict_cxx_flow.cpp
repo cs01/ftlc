@@ -2055,6 +2055,8 @@ struct CxxFlow {
                 std::erase_if(st.fill, [&](auto& m) { return (m.first.path.size() > to.path.size() && m.first.within(to))
                         // Two objects of the caller's may be one.
                         || (!c.std && m.first.path.size() > 1 && m.first.from_caller() && to.from_caller() && m.first.root != to.root); });
+                // A function given one to write to may leave an error in it.
+                if (auto it = st.fill.find(to); !c.std && it != st.fill.end() && unasked(k)) it->second = Maybe;
                 if (moves && k && !k->plain && is_local(to.root) && !to.from_caller() && !std::ranges::any_of(to.path, CxxPlace::any_elem)) st.moved.try_emplace(to, e->args()[i]->loc);
             }
             if (!moves && !(me && c.std))
@@ -2532,6 +2534,8 @@ struct CxxFlow {
     enum : u8 { Full = 1, Assumed, Maybe, Empty };
     static bool smart(const CxxClass* k) { return k && k->is(CxxIs::Smart); }
     static bool fallible(const CxxClass* k) { return k && k->is(CxxIs::Fallible); }
+    // Whether a value is read from it with no check when there is none. The library checks a std::optional when the program runs.
+    static bool unasked(const CxxClass* k) { return fallible(k) && !k->is(CxxIs::Single); }
     // The class and field a place ends in.
     CxxFieldAt field_of(const CxxPlace& x) {
         const Type* t = CxxTypes::bare(x.root->ty);
@@ -2564,6 +2568,7 @@ struct CxxFlow {
     bool nullable_param(const Var* v) const { return CxxTypes::annotated(fn, v, &CxxFnFacts::nullable_params); }
     u8 fill(const CxxPlace& x, const CxxClass* k) {
         if (auto it = st.fill.find(x); it != st.fill.end()) return it->second;
+        if (unasked(k)) return Maybe;
         // An earlier call of the lambda may have emptied what it captured.
         if (captured_whole(x) && smart(k)) return Assumed;
         if (const CxxFieldAt f = field_of(x)) {
@@ -2594,13 +2599,24 @@ struct CxxFlow {
         if (!y || y.in->std || y.in->closure || !smart(ty.cls(y->ty)) || nullable != y.in->nullable(*y.f)) return false;
         return *what = "member '" + String(interner().name(y->name)) + "'", true;
     }
-    // Whether nothing says that what an element holds is there. The library checks a std::optional when it runs.
+    // Whether a call in e picks the object it stands for, which may be another one the next time: v[i] and v[j] are one place here.
+    bool picked(const Expr* e) {
+        bool any = false;
+        cxx_each(e, [&](const Expr* y) {
+            if (y->kind != ExprKind::Call || !y->fn) return;
+            const CxxCallee& q = ty.callee(y->fn, y);
+            any |= !(q.method && q.reaches());
+        });
+        return any;
+    }
+    // Whether nothing says that what an element holds is there.
     bool element_unknown(const CxxPlace& x, const CxxClass* k, const Expr* o) {
         String what;
+        if (unasked(k) && picked(o)) return true;
         if (!std::ranges::any_of(x.path, CxxPlace::any_elem)) return false;
         bool through = false;
         if (o) cxx_each(o, [&](const Expr* y) { through |= y->kind == ExprKind::Call; });
-        return ((through || !st.fill.contains(x)) && relied_member(x, o, &what, true)) || (!st.fill.contains(x) && k->is(CxxIs::Fallible) && !k->is(CxxIs::Single));
+        return (through || !st.fill.contains(x)) && relied_member(x, o, &what, true);
     }
     void set_fill(const CxxLoans& to, const CxxClass* k, u8 s, SrcLoc at, StringView doing, const Expr* o = nullptr) {
         for (const CxxHeld& h : to) {
@@ -2622,7 +2638,7 @@ struct CxxFlow {
         std::erase_if(st.fill, [&](auto& m) {
             if (m.second > Assumed || m.first.path.empty() || (m.first.path.size() == 1 && m.first.path[0] == CxxPlace::target)) return false;
             const CxxFieldAt f = field_of(m.first);
-            return !f || f.in->nullable(*f.f);
+            return !f || f.in->nullable(*f.f) || unasked(ty.cls(f->ty));
         });
     }
     // A string or view made from, or compared with, a pointer to text reads up to a zero.
@@ -2855,6 +2871,9 @@ struct CxxFlow {
                     report(e->loc, 216, "dereferencing " + name(h.loan.place.root) + ", which may be empty here: check it first (if (p)), or give it a value");
                     st.fill[h.loan.place] = Full;
                 }
+        } else if (c.std && mine && c.does(CxxAct::Fails)) {
+            if (std::ranges::any_of(direct[self], [&](const CxxHeld& h) { return fill(h.loan.place, obj) != Empty; }))
+                report(e->loc, 216, "error() is read where this may hold a value instead: check it first (if (!e))");
         } else if (c.does(CxxAct::Compacts)) {
             if (n > first && unchecked_member(CxxTypes::element_of(CxxTypes::pointee(f->ty->params[first]))))
                 report(e->loc, 216, "this leaves moved-from elements at the end, whose pointers are empty: use std::erase_if, or copy what stays");
@@ -2922,8 +2941,8 @@ struct CxxFlow {
         if (!eq && c.op != CxxOp::Bool && !c.does(CxxAct::HasValue)) return false;
         if (eq && (e->args().size() != self + 2 || !null_literal(e->args()[self + 1]))) return false;
         const Type* pt = e->fn->ty->params[self];
-        if (const CxxClass* k = ty.cls(CxxTypes::pointee(pt)); !smart(k) && !fallible(k)) return false;
-        // v[i] and v[j] are one place here: only an element with a name is known to be the same one later.
+        const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
+        if ((!smart(k) && !fallible(k)) || (unasked(k) && picked(e->args()[self]))) return false;
         bool indexed = false;
         cxx_each(e->args()[self], [&](const Expr* y) {
             if (y->kind != ExprKind::Call || !y->fn) return;

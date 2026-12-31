@@ -146,6 +146,7 @@ enum class CxxAct : u8 {
     Empties, Resets, Releases, // leaves it with nothing; with nothing or a new value; gives what it owned away
     Reaches,         // hands out what a smart pointer points to
     PointsAt,        // hands out a raw pointer to an object or a text, which is no position
+    Fails, // reads the error of an object that holds one instead of a value
     HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing
     Terminated,      // its result is text that ends in a zero
     Lasting,         // ... and that nothing the program does with its objects frees

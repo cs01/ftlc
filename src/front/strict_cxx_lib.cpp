@@ -319,6 +319,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Reaches, ".get"},
     {CxxAct::PointsAt, ".get .release .c_str .what .address"},
     {CxxAct::HasValue, ".has_value"},
+    {CxxAct::Fails, "expected.error"},
     {CxxAct::MayBeEmpty, ".lock dynamic_pointer_cast"},
     {CxxAct::Terminated, ".c_str __ftl_str_cstr .what .file_name .function_name getenv"},
     {CxxAct::Lasting, ".file_name .function_name getenv"},
