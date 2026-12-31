@@ -10,9 +10,6 @@ replay/cases/protobuf-move-extension/good.cpp the loop says != size() only, whic
 replay/cases/tensorflow-gif-color-map/good.cpp
 replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/bad/bounds-not-proven.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
-spike/bad/bounds-proven-deque.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
-spike/bad/bounds-proven-stack.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/trusted-r6-scalar-build.cpp the program is correct, as its first lines say: an int given by value is no borrow. Safe C++ refuses it since it dropped an exemption, and --strict accepts it
 spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
 spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use

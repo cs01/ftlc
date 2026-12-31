@@ -663,7 +663,7 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
 
 static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<Token>& t = lx.tokens;
-    if (strict_safe) ann_attributes(lx, from);
+    if (strict_safe || strict_cxx) ann_attributes(lx, from);
     strip_recs = &lx.attrs, strip_strict = &lx.strict_recs;
     u32 sym_ai = interner().intern("always_inline"), sym_ai2 = interner().intern("__always_inline__");
     u32 sym_nua = interner().intern("no_unique_address"), sym_nua_mark = interner().intern("__ftl_no_unique_address");

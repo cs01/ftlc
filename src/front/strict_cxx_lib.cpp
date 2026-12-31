@@ -341,7 +341,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Middle, "rotate rotate_copy nth_element partial_sort inplace_merge"},
     {CxxAct::SwapsAt, "iter_swap iter_move"},
     {CxxAct::At, ".at"},
-    {CxxAct::Ends, ".front .back"},
+    {CxxAct::Ends, ".front .back stack.top priority_queue.top"},
     {CxxAct::Data, ".data"},
     {CxxAct::Size, ".size .length size ssize"},
     {CxxAct::Empty, ".empty"},
