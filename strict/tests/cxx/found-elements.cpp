@@ -64,6 +64,12 @@ int e7() { Holder h(nullptr); return *h.p; } // refused
 int e8() { auto a = std::make_unique<Holder>(find(1)); return *a->p; } // refused
 int e9() { auto f = [](U p) { return *p; }; return f(nullptr); } // refused
 int e6() { return def(); } // accepted, since the declaration is what is refused
+void f3(std::vector<U> &v) { std::for_each(v.begin(), v.end(), [](U _Nullable &p) { p = nullptr; }); } // refused
+void f4(std::vector<U> &v) { std::for_each(v.begin(), v.end(), [](U &p) { p = nullptr; }); } // refused
+void f5(std::vector<U> &v) { std::for_each(v.begin(), v.end(), [](U &p) { p = mk(); }); } // accepted
+int f6() { auto t = std::make_shared<std::vector<U>>(3); return t->size(); } // refused
+int f7() { auto t = std::make_shared<std::vector<int>>(3); std::vector<std::vector<U>> w; w.emplace_back(); return t->size(); } // accepted
+int f8() { std::vector<std::vector<U>> w; w.emplace_back(2); return w.size(); } // refused
 U _Nullable &f1(std::vector<U> &v [[clang::lifetimebound]]) { return v[0]; } // refused
 U &f2(std::vector<U> &v [[clang::lifetimebound]]) { return v[0]; } // accepted
 int g1(const std::vector<U> &v) { int n = 0; for (const auto &p : v) n += *p; return n + (v.empty() ? 0 : *v[0] + peek(v[0])); } // accepted

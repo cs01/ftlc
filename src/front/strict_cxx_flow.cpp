@@ -2940,6 +2940,13 @@ struct CxxFlow {
         const CxxClass* k = ty.cls(t);
         return k && !k->std && !k->closure && std::ranges::any_of(t->sd->methods, [&](const Func* m) { return m && cxx_operator(interner().name(m->method)) == CxxOp::Call && relies(m->ty); });
     }
+    // Whether t is a lambda that may leave the pointer it is given empty.
+    bool may_empty_given(const Type* t) {
+        const CxxClass* k = ty.cls(CxxTypes::pointee(t));
+        return k && k->closure && std::ranges::any_of(CxxTypes::pointee(t)->sd->methods, [&](const Func* m) {
+            return m && cxx_operator(interner().name(m->method)) == CxxOp::Call && std::ranges::any_of(m->params, [&](const Var* v) { return v && v->ty->kind == TypeKind::Ref && ty.writes(v->ty) && smart(ty.cls(v->ty->base)) && CxxTypes::annotated(m, v, &CxxFnFacts::nullable_params); });
+        });
+    }
     static constexpr CxxSays stored_empty = {216, "this may store an empty pointer as an element, and code that reads elements does not check: check it first (if (p)), or hold std::optional elements"};
     // What the library keeps of its arguments becomes an element, or goes to code that is not seen here.
     void empty_stored(const CxxSite& site) {
@@ -2964,6 +2971,8 @@ struct CxxFlow {
         // The library may hand an element to any function it is given.
         for (usize i = first; c.std && i < n; ++i)
             if (takes_pointer(f->ty->params[i])) report(e->args()[i]->loc, 216, "the library may call this function with a pointer that is empty, and its parameter is not _Nullable: use a lambda that checks it");
+        for (usize i = first; c.std && !c.ctor && i < n; ++i)
+            if (may_empty_given(f->ty->params[i])) report(e->args()[i]->loc, 216, "the library may give this lambda an element, which it could leave empty, and code that reads elements does not check: take the pointer without _Nullable");
         empty_stored(site);
         const CxxLoans to = c.sret ? a[0].loans : CxxLoans();
         const CxxClass* made = c.sret ? ty.cls(CxxTypes::pointee(f->ty->params[0])) : nullptr;

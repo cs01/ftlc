@@ -606,6 +606,9 @@ struct CxxRules : CxxWritten {
             return x;
         }
         if (!made) return {};
+        // A container given a number makes that many elements.
+        if (const CxxClass* k = ty.cls(made); k && k->std && k->owner && !k->is(CxxIs::Single, CxxIs::MakesAll, CxxIs::MakesFirst))
+            return std::ranges::count_if(f->ty->params.begin() + self, f->ty->params.end(), [](const Type* t) { return CxxTypes::pointee(t)->is_integer(); }) == 1 ? left_empty(CxxTypes::element_of(made)) : Hollow();
         for (usize i = self; i < f->ty->params.size(); ++i)
             if (const Type* t = CxxTypes::pointee(f->ty->params[i]); CxxTypes::bare(t) == CxxTypes::bare(made) || (ty.is(made, CxxIs::Smart) && ty.is(t, CxxIs::Smart))) return {};
         return left_empty(made);
