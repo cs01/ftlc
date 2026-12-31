@@ -178,3 +178,16 @@ All 838 refused lines are matched since 2026-12-30. The suite only holds what so
   again (late-init.cpp 78, 81). The program is refused either way.
 - After a non-null member is given a value that may be null, reading through it is not a second error
   (smart-pointer-contracts.cpp 25). The program is refused either way.
+
+## Beyond the suites (2026-12-30)
+
+Whole programs from Safe C's and Safe C++'s other collections, judged by both compilers:
+
+| | Programs | Refused by both | Refused only by the reference | Refused only by `--strict` |
+|---|---:|---:|---:|---:|
+| C (`utils/safe-c`) | 1,957 | 1,626 | 52 | 19 |
+| C++, `spike/bad` | 2,556 | 2,123 | 432 | |
+| C++, `spike/good` and `trap` | 303 | | | 85 |
+| C++, `replay` | 472 | 137 | 7 | 78 |
+
+json11, ported to Safe C++, has 9 errors under `--strict` and none under Safe C++.
