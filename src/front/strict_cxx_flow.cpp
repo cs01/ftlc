@@ -320,9 +320,39 @@ struct CxxTypes {
         if (k->std || k->view || k->owner || k->unsafe || k->is(CxxIs::Movable)) return true;
         return std::ranges::all_of(t->sd->fields, [&](const Field& f) { return sendable(f.ty); }) && std::ranges::all_of(t->sd->bases, [&](const BaseSpec& b) { return !b.ty || sendable(b.ty); });
     }
+    bool mutex(const Type* t) { return t->kind != TypeKind::Ref && is(t, CxxIs::Mutex); }
+    // A class of the program that locks a mutex of its own in every method.
+    bool monitor(const StructDef* sd) {
+        if (!sd || sd->is_closure) return false;
+        const CxxClass& k = cls(sd);
+        if (k.std || k.unsafe || built_in(sd) || (sd->def_pos && diag_line_in_system_header(p.toks_[sd->def_pos].line))) return false;
+        return std::ranges::any_of(sd->fields, [&](const Field& f) { return mutex(f.ty); });
+    }
+    // Whether several owners or threads may change an object of this class: it sees to it that they take turns.
     bool shareable(const Type* t) {
-        const CxxClass* k = cls(pointee(t));
-        return k && k->facts && k->facts->shareable;
+        t = pointee(t);
+        const CxxClass* k = cls(t);
+        return k && ((k->facts && k->facts->shareable) || k->is(CxxIs::Atomic, CxxIs::TakesTurns) || monitor(t->sd));
+    }
+    // A method that only hands on what the method of the same name of one member returns: '{ return member.begin(); }'. That member's
+    // name, or 0. The body is read as written: a method in a class is walked after those that use the class.
+    u32 handed_on(const Func* m) {
+        const auto& t = p.toks_;
+        if (!m->cls || m->is_virtual || !std::ranges::contains(cxx_range_members, interner().name(m->method))) return 0;
+        usize i = cxx_token(t, p.user_start_, m->loc);
+        while (i && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi && t[i].kind != Tok::Eof) ++i;
+        if (!i || t[i].kind != Tok::LBrace || t[++i].kind != Tok::KwReturn) return 0;
+        if (t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_this) i += 2;
+        const u32 field = t[++i].kind == Tok::Ident ? t[i].sym : 0;
+        return t[i + 1].kind == Tok::Dot && t[i + 2].sym == m->method && t[i + 3].kind == Tok::LParen && t[i + 4].kind == Tok::RParen && t[i + 5].kind == Tok::Semi ? field : 0;
+    }
+    // One whose author, or the member it asks, says how much there is without changing the object.
+    bool range_access(const Func* m) {
+        if (!m->cls || m->ty->params.size() != m->hidden || !std::ranges::contains(cxx_range_members, interner().name(m->method))) return false;
+        if (const CxxFnFacts* f = cxx_unit.fn(m->loc); f && f->unsafe) return true;
+        const u32 name = handed_on(m);
+        const auto x = std::ranges::find_if(m->cls->sd->fields, [&](const Field& y) { return y.name == name; });
+        return name && x != m->cls->sd->fields.end() && cls(x->ty) && cls(x->ty)->std;
     }
     static const Type* element_of(const Type* t) {
         if (t->is_struct() && t->sd)
@@ -1370,6 +1400,21 @@ struct CxxFlow {
         const bool ends = ends_in_zero(from, !v->is_temp);
         texts.try_emplace(v, true).first->second &= ends;
     }
+    bool only_read(const Var* v) {
+        bool changed = false;
+        cxx_each(whole, [&](const Expr* e) {
+            const Expr* to = e->kind == ExprKind::AddrOf || e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc ? e->a : nullptr;
+            while (to && to->kind == ExprKind::Cast) to = to->a;
+            changed |= to && to->kind == ExprKind::Var && to->var == v;
+        });
+        return !changed;
+    }
+    // main's argv, for as many elements as there are.
+    bool main_arguments(const Expr* e, const Expr* count) {
+        e = strip(e), count = strip(count);
+        return CxxTypes::is_main(fn) && fn->params.size() == 2 && e->kind == ExprKind::Var && e->var == fn->params[1] && count->kind == ExprKind::Var && count->var == fn->params[0]
+            && only_read(e->var) && only_read(count->var);
+    }
     // One of the strings of main's argv.
     bool main_argument(const Expr* e) {
         if (e->kind != ExprKind::Deref || !e->ty->is_ptr() || !CxxTypes::is_main(fn) || fn->params.size() < 2) return false;
@@ -1480,7 +1525,7 @@ struct CxxFlow {
                 if (!result_writes) h.loan.writes = false;
                 if (obj && c.reaches() && result_writes) {
                     const CxxClass* made = ty.cls(CxxTypes::pointee(rt));
-                    if (obj->is(CxxIs::Shared) && !(made && made->facts && made->facts->shareable)) {
+                    if (obj->is(CxxIs::Shared) && !ty.shareable(CxxTypes::pointee(rt))) {
                         // Nothing follows what is done through a raw pointer to it, or to the whole object another owner may change.
                         const bool handed = c.does(CxxAct::Reaches), alone = !handed && sole_owner(e->args()[self]);
                         const bool whole = c.op == CxxOp::Arrow ? cxx_unit.writable.contains(CxxUnit::key(e->loc)) : !CxxTypes::pointee(rt)->is_scalar();
@@ -1678,7 +1723,7 @@ struct CxxFlow {
             return ty.param_writes(f, i) && (!c.std || moves || (!c.ctor && ((c.method && !made_from(x)) || c.op == CxxOp::In || c.does(CxxAct::Writes) || (c.ranges && k && k->owner))));
         if (f->const_method) return false;
         if (c.std || c.effect != CxxEffect::Unknown) return c.effect != CxxEffect::Reads && !(k && k->view);
-        return !(x.obj && x.obj->owner && c.system && CxxTypes::const_twin(f)) && !loop_end(x);
+        return !(x.obj && x.obj->owner && (c.system || (c.facts && c.facts->unsafe && c.facts->says_borrows())) && CxxTypes::const_twin(f)) && !ty.range_access(f);
     }
     // Whether the arguments go to a constructor of a library class, which writes to none that it does not take over.
     bool made_from(const CxxSite& x) {
@@ -1919,21 +1964,6 @@ struct CxxFlow {
             else if (is_local(h.loan.place.root) && h.loan.place.path.empty() && !h.loan.place.root->is_temp && !(copy_of_ref(h.loan.place.root) && !copy_param(h.loan.place.root)))
                 giving.push_back({h.loan.place, at});
     }
-    // The end() a range-for calls right after begin(), when all it does is ask a container of the library for its own.
-    bool loop_end(const CxxSite& x) {
-        const Func* f = x.f;
-        const Expr* o = strip(x.e->args()[x.self]);
-        if (x.c.member != cxx_range_end || !f->cls || o->kind != ExprKind::Var || !o->var->is_temp) return false;
-        // Methods written in the class are walked after its users, so the body is read as written: '{ return field.end(); }'.
-        const auto& t = p.toks_;
-        usize i = cxx_token(t, p.user_start_, f->loc);
-        while (i && i < t.size() && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi) ++i;
-        const Tok shape[] = {Tok::LBrace, Tok::KwReturn, Tok::Ident, Tok::Dot, Tok::Ident, Tok::LParen, Tok::RParen, Tok::Semi, Tok::RBrace};
-        if (!i || i + std::size(shape) > t.size()) return false;
-        for (usize k = 0; k < std::size(shape); ++k)
-            if (t[i + k].kind != shape[k]) return false;
-        return interner().name(t[i + 4].sym) == cxx_range_end && std::ranges::any_of(f->cls->sd->fields, [&](const Field& y) { const CxxClass* k = ty.cls(y.ty); return y.name == t[i + 2].sym && k && k->std && k->owner; });
-    }
     // 'std::move(x).f()' and '*std::move(x)': the tree has x as the object.
     static bool object_moved(const Expr* e) {
         e = strip(e);
@@ -1952,7 +1982,8 @@ struct CxxFlow {
     bool flows(const CxxSite& x, usize i) {
         const CxxCallee& c = x.c;
         const usize self = x.self, first = x.first;
-        if (!c.facts || !c.facts->says_borrows()) return !c.std || lib_flows(x, i);
+        // The author of an __unsafe function of a library says what its result borrows, or that it borrows nothing.
+        if (!c.facts || !c.facts->says_borrows()) return c.std ? lib_flows(x, i) : c.method || !(c.system && c.facts && c.facts->unsafe);
         return i >= self && c.facts->borrows_from(i < first ? 0 : i - first + 1);
     }
     // v takes on more borrows.
@@ -2241,6 +2272,10 @@ struct CxxFlow {
     }
     void checks_after(const CxxSite& x) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
+        if (c.does(CxxAct::Waits))
+            for (usize i = first + 1; i < n; ++i)
+                if (f->ty->params[i]->kind == TypeKind::Ref && !(x.cls(ty, i) && x.cls(ty, i)->closure) && std::ranges::any_of(direct[i], [](const CxxHeld& h) { return !h.loan.place.path.empty(); }))
+                    return report(e->args()[i]->loc, 165, "this is read again after another thread had the lock, and may be gone: copy it into a variable first");
         texts_end(x);
         bool lost = false;
         if (c.dtor) lost = f->cls && ty.ends_with_code(f->cls);

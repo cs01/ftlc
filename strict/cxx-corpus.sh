@@ -14,7 +14,7 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 export FTLC=${FTLC:-ftlc} T=${SAFE_C_SRC:-$HOME/git/safe-c}/clang/utils/safe-cxx STD=${SAFE_C_SRC:-$HOME/git/safe-c}/safe-cxx-std D=$top/build/cxx-corpus
 answers=$top/strict/baseline/cxx-corpus-safecxx.tsv known=$top/strict/baseline/cxx-corpus.txt mode=${1:-}
 [ -d "$T/spike/bad" ] || { echo "no programs in $T"; exit 1; }
-mkdir -p "$D"; rm -rf "$D/our"; mkdir "$D/our"; cd "$T" || exit 1
+mkdir -p "$D"; mkdir -p "$D/our"; find "$D/our" -type f -delete; cd "$T" || exit 1
 ls p4415/*.cpp ports/*/*.cpp replay/cases/*/*.cpp spike/{bad,good,trap}/*.cpp > "$D/files"
 
 if [ "$mode" = --judge ]; then

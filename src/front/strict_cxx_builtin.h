@@ -111,15 +111,8 @@
     void front_end_loop(const Expr* e) {
         if (!e) return;
         if (e->kind == ExprKind::Var && e->var->is_temp) loop_temps.insert(var_of(e));
-        // A temporary that is the range itself lives as long as the loop.
-        if (e->kind == ExprKind::Assign) {
-            const Expr* o = strip(e->b);
-            while (o->kind == ExprKind::Comma) o = strip(o->b);
-            if (const Expr* s = cxx_string_data(o)) o = s;
-            else if (const Expr* w = cxx_owner_word(o)) o = w;
-            else if (o->kind == ExprKind::AddrOf) o = strip(o->a);
-            if (o->kind == ExprKind::Var && o->var->is_temp) kept.insert(var_of(o));
-        }
+        // The temporaries in the range live as long as the loop, as C++23 says and this compiler does for every version.
+        if (e->kind == ExprKind::Var && e->var->is_temp) kept.insert(var_of(e));
         front_end_loop(e->a), front_end_loop(e->b);
         for (const Expr* x : e->args()) front_end_loop(x);
     }
@@ -173,7 +166,7 @@
         if (e->kind == ExprKind::Var) return iterators.contains(e->var);
         if (e->kind != ExprKind::Call || !e->fn || e->fn->ty->base->kind != TypeKind::Ptr) return false;
         const CxxCallee& c = ty.callee(e->fn, e);
-        return c.std && c.system && ty.built_in_call(e->fn) && c.op != CxxOp::Arrow && !c.does(CxxAct::PointsAt);
+        return c.std && c.system && ty.built_in_call(e->fn) && c.op != CxxOp::Arrow && !c.does(CxxAct::PointsAt, CxxAct::Terminated, CxxAct::Lasting);
     }
     bool library_iterator(const Type* t) {
         const CxxClass* k = ty.cls(CxxTypes::pointee(t));
@@ -401,7 +394,8 @@
         const CxxClass* made = c.ctor ? ty.cls(f->cls) : nullptr;
         for (usize i = first; i < n; ++i) {
             // A container or span made from a pointer, for as many elements as it is told.
-            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && (n - first > 1 || !ends_in_zero(e->args()[i])))
+            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && ((i + 1 < n && f->ty->params[i + 1]->is_integer()) || !ends_in_zero(e->args()[i]))
+                && !(i + 1 < n && main_arguments(e->args()[i], e->args()[i + 1])))
                 return report(e->args()[i]->loc, 30, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
             const SrcLoc at = e->args()[i]->loc;

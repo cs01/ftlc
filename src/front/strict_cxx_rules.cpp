@@ -246,6 +246,21 @@ struct CxxRules {
     CxxTypes& ty;
     UnorderedSet<u32> reported;
 
+    // The class or base class that declares the field at an offset.
+    static const StructDef* declares(const StructDef* sd, u32 at) {
+        for (const BaseSpec& b : sd->bases)
+            if (b.ty && b.ty->sd && at >= b.offset && at < b.offset + b.ty->size && !b.ty->sd->fields.empty()) return declares(b.ty->sd, at - b.offset);
+        return sd;
+    }
+    // Whether the function is one of the class's own, or stands between its braces: a friend, or a lambda in a method.
+    bool written_in(const StructDef* sd) const {
+        if (!fn || (fn->cls && fn->cls->sd == sd)) return true;
+        usize i = sd->def_pos;
+        while (p.toks_[i].kind != Tok::LBrace && p.toks_[i].kind != Tok::Eof) ++i;
+        const u64 at = CxxUnit::key(fn->loc);
+        return at > CxxUnit::key(p.toks_[i].loc()) && at < CxxUnit::key(p.toks_[p.closer(i)].loc());
+    }
+
     SrcLoc now{};
     void report(SrcLoc at, const CxxSays& s) { report(at, s.code, s.text); }
     void report(SrcLoc at, int code, const String& text) {
@@ -430,6 +445,7 @@ struct CxxRules {
                     return report(e->loc, 143, "the exception can outlive what this points to: put a value in it");
                 const Type* own = f->ty->params[i]->kind == TypeKind::Ref ? CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) : CxxTypes::bare(f->ty->params[i]);
                 if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && !literal(e->args()[i]) && !own_position(e->args()[i])
+                    && !(CxxTypes::bare(own->base)->kind == TypeKind::Char && !(i + 1 < n && f->ty->params[i + 1]->is_integer()) && ty.ends_in_zero(strip(e->args()[i])))
                     && !(own->kind == TypeKind::Array && c.does(CxxAct::Moves)) && !c.does(CxxAct::Size) && !(c.does(CxxAct::Makes) && ty.is(CxxTypes::result(f, c), CxxIs::Smart)))
                     return report(e->args()[i]->loc, 30, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
             }
@@ -598,7 +614,10 @@ struct CxxRules {
                 const char k = c.does(CxxAct::First) ? 'b' : c.does(CxxAct::Last) ? 'e' : '?';
                 if (k != '?' && x->args().size() > usize(max(c.sret, 0))) {
                     const Expr* o = strip(x->args()[usize(max(c.sret, 0))]);
-                    while (o->a && (o->kind == ExprKind::AddrOf || o->kind == ExprKind::Member || o->kind == ExprKind::Deref || o->kind == ExprKind::Cast)) o = o->a;
+                    for (;;)
+                        if (o->a && (o->kind == ExprKind::AddrOf || o->kind == ExprKind::Member || o->kind == ExprKind::Deref || o->kind == ExprKind::Cast)) o = o->a;
+                        else if (o->kind == ExprKind::Call && o->fn && ty.is(o->fn->cls, CxxIs::Smart) && ty.callee(o->fn, o).op == CxxOp::Arrow) o = strip(o->args()[0]);
+                        else break;
                     if (o->kind == ExprKind::Var) r = {o->var, k};
                     return;
                 }
@@ -622,7 +641,10 @@ struct CxxRules {
             const auto x = origin(e->args()[i]);
             if (i + 1 < n && iter(i + 1)) {
                 const auto y = origin(e->args()[i + 1]);
-                if ((x.second == 'b' && y.second == 'e' && x.first != y.first) || x.second == 'e' || (x.second == 'b' && y.second == 'b' && !c.method))
+                // A position between the two, as std::rotate takes.
+                const auto z = i + 2 < n && iter(i + 2) ? origin(e->args()[i + 2]) : Pair<const Var*, char>{nullptr, '?'};
+                const bool middle = y.second == 'b' && z.second == 'e' && x.first && x.first == y.first && y.first == z.first;
+                if ((x.second == 'b' && y.second == 'e' && x.first != y.first) || x.second == 'e' || (x.second == 'b' && y.second == 'b' && !c.method && !middle))
                     return report(e->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
                 if (x.second == 'b' && y.second == 'e') ++i;
                 continue;
@@ -761,7 +783,7 @@ struct CxxRules {
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* t = fn->ty->params[i];
             const SrcLoc at = ty.param_loc(fn, facts, i - fn->hidden);
-            if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.shareable(t)))
+            if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.cls(t->base) && ty.cls(t->base)->facts && ty.cls(t->base)->facts->shareable))
                 report(at, 223, "the coroutine could write through this later, while its caller has a reference to the same object: take it by value or by const reference");
             else if (task && !ty.sendable(t))
                 report(at, 223, "the task may run on another thread, which would share this without a lock: take it by value");
@@ -805,6 +827,8 @@ struct CxxRules {
                 //@end
                 break;
             case ExprKind::Member:
+                if (const StructDef* of = CxxTypes::pointee(e->a->ty)->sd; of && (of = declares(of, u32(e->ival))) && ty.cls(of).facts && ty.cls(of).facts->owner && !written_in(of))
+                    report(e->loc, 94, "the class's __unsafe methods rely on what its own methods keep true of this field: use a method of the class");
                 // The borrow in 'm.insert(k).first' is in a class that could not be a variable either.
                 if (const Expr* o = strip(e->a); o->kind == ExprKind::Var && o->var->is_temp && ty.borrows(e->ty) && !ty.followed(o->ty)) report(e->loc, CxxTypes::not_followed);
                 break;
@@ -1013,7 +1037,7 @@ static bool cxx_const_table(const Var* v, int depth = 0) {
 // The field a begin() or end() takes its iterator from: its place, or -1 when it is not plain to see.
 // Whether all that says how much there is in this class asks one member of it: each is '{ return member.begin(); }' with its
 // own name. A class that says none of it is the range its library base is.
-static bool cxx_one_container(const Vec<Token>& t, usize from, CxxTypes& ty, const StructDef* sd, const Vec<const Func*>& all) {
+static bool cxx_one_container(CxxTypes& ty, const StructDef* sd, const Vec<const Func*>& all) {
     std::function<bool(const StructDef*)> silent = [&](const StructDef* d) {
         return ty.in_library(d) || ty.built_in(d)
             || (std::ranges::none_of(all, [&](const Func* m) { return m->cls ? m->cls->sd == d : CxxTypes::pointee(m->ty->params.back())->sd == d; })
@@ -1028,13 +1052,10 @@ static bool cxx_one_container(const Vec<Token>& t, usize from, CxxTypes& ty, con
             continue;
         }
         if (m->cls->sd != sd) continue;
-        usize i = m->is_virtual ? 0 : cxx_token(t, from, m->loc);
-        while (i && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi && t[i].kind != Tok::Eof) ++i;
-        if (!i || t[i].kind != Tok::LBrace || t[++i].kind != Tok::KwReturn) return false;
-        if (t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_this) i += 2;
-        if (t[++i].kind != Tok::Ident || (field && t[i].sym != field)) return false;
-        field = t[i].sym;
-        if (t[i + 1].kind != Tok::Dot || t[i + 2].sym != m->method || t[i + 3].kind != Tok::LParen || t[i + 4].kind != Tok::RParen || t[i + 5].kind != Tok::Semi) return false;
+        if (const CxxFnFacts* f = cxx_unit.fn(m->loc); f && f->unsafe && !m->is_virtual) continue; // its author answers for it
+        const u32 name = ty.handed_on(m);
+        if (!name || (field && name != field)) return false;
+        field = name;
     }
     return true;
 }
@@ -1059,7 +1080,7 @@ void Parser::strict_cxx_globals() {
                 if (b.ty && b.ty->sd) add(b.ty->sd);
         };
         add(r.sd);
-        if (!cxx_unit.sites.contains(CxxUnit::key(r.at)) || cxx_unit.in_unsafe(r.at) || cxx_one_container(toks_, user_start_, ty, r.sd, ranged)) continue;
+        if (!cxx_unit.sites.contains(CxxUnit::key(r.at)) || cxx_unit.in_unsafe(r.at) || cxx_one_container(ty, r.sd, ranged)) continue;
         if (told.insert(CxxUnit::key(r.at)).second)
             cxx_error(r.at, 37, "begin() and end() of this class could come from different containers, and a loop between them runs off the first: have each return that of one member, or use the member");
     }

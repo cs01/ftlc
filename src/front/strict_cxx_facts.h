@@ -202,6 +202,7 @@ enum class CxxIs : u8 {
     Tag,           // says which constructor is meant
     NullValue,     // stands for no value
     Lock, HandedOn, // a lock on a mutex; one that can be handed on
+    TakesTurns,    // locks itself for each use
     Mutex, Condition, Thread, Atomic,
     Stream, Allocator, Resource, Arena, // Arena: a memory resource that frees everything at once
     CoroutineHandle, Task, Fixed, // Fixed: its members' results borrow nothing

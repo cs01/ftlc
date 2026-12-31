@@ -15,7 +15,7 @@ void b4(std::istream &i) { char b[4]; i.read(b, 9); } // refused
 void b5(std::istream &i) { char b[4]; i.getline(b, 9); } // refused
 void b6(std::istream &i) { S s(4, 'x'); i.read(&s[0], 9); } // refused
 void b7(std::ostream &o, const S &s) { o << s.data(); } // refused
-void b8(std::ostream &o, const S &s) { o << s.c_str(); } // refused, stricter than Safe C++
+void b8(std::ostream &o, const S &s) { o << s.c_str(); } // accepted
 void b9(std::ostream &o, const char *p) { o << p; } // refused
 void b10(std::ostream &o, const std::string_view p) { o << p.data(); } // refused
 void b11(std::ostream &o) { o << "abc" << 'c' << S("x") << std::string_view("y"); } // accepted
@@ -26,5 +26,5 @@ bool b15(const S &s) { char b[3] = {'a', 'b', 'c'}; return s == b; } // refused
 S b16(const S &s) { char b[3] = {'a', 'b', 'c'}; return s + b; } // refused
 S b17(const S &s) { return s + s.c_str(); } // accepted
 bool b18(const S &s) { return s.find(s.data()) == 0; } // refused
-void b19(const std::filesystem::path &p) { for (const auto &e : std::filesystem::directory_iterator(p)) (void)e.path(); } // refused, stricter than Safe C++
-void b20(const std::filesystem::path &p) { std::filesystem::directory_iterator d(p); for (const auto &e : d) (void)e.path(); } // refused, stricter than Safe C++
+void b19(const std::filesystem::path &p) { for (const auto &e : std::filesystem::directory_iterator(p)) (void)e.path(); } // accepted
+void b20(const std::filesystem::path &p) { std::filesystem::directory_iterator d(p); for (const auto &e : d) (void)e.path(); } // accepted
