@@ -1,9 +1,7 @@
-// Safe C's annotations, spelled the way this compiler reads them: under
-// --strict each is a token the parser keeps for the checkers
-// (src/front/strict_ann.h lists them). Without --strict they expand to
-// nothing and the code compiles as ordinary C.
-// The guard is the one of Safe C's own header, so a project's copy of that header is empty after this one and its
-// definitions never count.
+// Safe C's annotations, as tokens the parser keeps for the checkers under --strict (src/front/strict_ann.h lists
+// them). Without --strict they expand to nothing and the code compiles as ordinary C. The guard is the one of
+// Safe C's own header, so a project's copy of that header is empty after this one and its definitions never count.
+// Safe C and Safe C++ share it.
 #ifndef __SAFEC_H
 #define __SAFEC_H
 #define __SAFE_C__ 1

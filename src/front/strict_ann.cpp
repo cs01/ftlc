@@ -310,15 +310,17 @@ struct Parser::StrictScan {
         }
     }
 
-    // typeof(p) of an annotated variable, or of an annotated type, is annotated
+    // typeof(p) of an annotated variable, function or type is annotated
     // the same way. typeof of a longer expression is not followed.
     void typeof_base(StrictRaw& r) {
         usize k = pos + 2;
         if (auto it = p.strict_.type_names.find(k); it != p.strict_.type_names.end()) return void(r.base = &it->second->type);
         while (p.toks_[k].kind == Tok::LParen) ++k;
         if (p.toks_[k].kind != Tok::Ident || p.toks_[k + 1].kind != Tok::RParen) return;
-        if (const Entry* e = p.lookup(p.toks_[k].sym); e && e->kind == EntryKind::Var)
-            if (const StrictDecl* v = p.strict_ann(static_cast<Var*>(e->p))) r.base = &v->type;
+        const Entry* e = p.lookup(p.toks_[k].sym);
+        const StrictDecl* d = !e ? nullptr : e->kind == EntryKind::Var ? p.strict_ann(static_cast<Var*>(e->p))
+            : e->kind == EntryKind::Func ? p.strict_ann(static_cast<Func*>(e->p)) : nullptr;
+        if (d) r.base = &d->type;
     }
 
     // Matches the steps against the type the parser made of the same tokens.
@@ -373,6 +375,7 @@ struct Parser::StrictScan {
             if (leaf && leaf->kind == TypeKind::Func) s->fn = r.base->fn;
             if (cur->kind == TypeKind::Array) s->array = r.base->array;
         }
+        if (!n && r.base_ty && r.base_ty->kind == TypeKind::Char && !s->levels.empty()) s->levels.back().renamed_char = true;
         StrictLevel* base_level = n ? &s->levels[at] : nullptr;
 
         bool is_fn = out.levels.empty() && out.fn;
@@ -629,7 +632,8 @@ struct StrictMerge {
         for (StrictNote* n : from.notes) {
             u64 bit = ann_bit(n->kind), group = bit & null_kinds ? null_kinds : bit & bounds_kinds ? bounds_kinds : bit;
             if (u64 other = had & group) {
-                if (!(other & bit)) conflict(to, *n, group);
+                // Bounds that differ are an error already (strict_redeclared).
+                if (!(other & bit) && group != bounds_kinds) conflict(to, *n, group);
                 continue;
             }
             auto* c = arena().make<StrictNote>(*n);
@@ -668,7 +672,7 @@ struct StrictMerge {
     }
 };
 
-void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* params) {
+void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* params, SrcLoc loc) {
     StrictDecl* d = strict_.pending;
     if (kind == EntryKind::Func) {
         auto* f = static_cast<Func*>(p);
@@ -679,19 +683,20 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
         if (!d && !slot && was && was != f && was->name == f->name)
             if (auto it = strict_.funcs.find(was); it != strict_.funcs.end()) slot = it->second;
         if (!d) {
-            if (!slot) return strict_.plain_funcs.insert(f), void(strict_.funcs.erase(f));
+            if (!slot) return strict_.plain.try_emplace(f, loc), void(strict_.funcs.erase(f));
             d = arena().make<StrictDecl>();
-            d->name = f->name, d->loc = f->loc;
+            d->name = f->name, d->loc = loc;
             d->type.fn = arena().make<StrictFn>();
             for (usize i = 0; params && i < params->size(); ++i) d->type.fn->vars.push_back((*params)[i]);
         }
         strict_use(*d);
-        strict_bounds_declared(f, *d, slot);
-        if (slot && slot != d) StrictMerge().decl(*d, *slot);
-        slot = d;
         StrictFn* fn = d->type.fn;
+        for (usize i = 0; fn && i < fn->vars.size(); ++i) strict_.param_index[fn->vars[i]] = i32(i);
+        strict_bounds_declared(f, *d, slot);
+        strict_redeclared(f, f->ty, *d, slot, loc);
+        if (slot && slot != d) StrictMerge().decl(*d, *slot);
+        slot = d, fn = d->type.fn;
         for (usize i = 0; fn && i < fn->vars.size() && i < fn->params.size(); ++i) {
-            strict_.param_index[fn->vars[i]] = i32(i);
             if (fn->params[i].empty()) continue;
             auto* pd = arena().make<StrictDecl>();
             pd->type = fn->params[i], pd->name = fn->vars[i]->name, pd->loc = d->loc;
@@ -704,6 +709,8 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
     if (kind == EntryKind::Var) {
         strict_bounds_declared(nullptr, *d, nullptr);
         StrictDecl*& slot = strict_.vars[static_cast<Var*>(p)];
+        strict_redeclared(p, static_cast<Var*>(p)->ty, *d, slot, d->loc);
+        strict_.annotated = static_cast<Var*>(p);
         if (slot && slot != d) StrictMerge().decl(*d, *slot);
         slot = d;
         strict_.new_vars.push_back(d);
@@ -719,6 +726,14 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
     }
     strict_use(*d);
     strict_.pending = nullptr;
+}
+
+void Parser::strict_global_declared(const Var* g, SrcLoc loc) {
+    if (exchange(strict_.annotated, nullptr) != g) {
+        strict_redeclared(g, g->ty, {}, strict_ann(g), loc);
+        strict_.plain.try_emplace(g, loc);
+    }
+    strict_own_global(g, loc);
 }
 
 // ---- Structs

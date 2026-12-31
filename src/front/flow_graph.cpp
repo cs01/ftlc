@@ -95,6 +95,11 @@ class Annotations {
     const StrictType* param(const Ftl::Func* f, usize i) const { return p_.strict_param(f, i); }
     const StrictDecl* cast(const Ftl::Expr* e) const { return p_.strict_cast_ann(e); }
     bool forged(const Ftl::Expr* e) const { return p_.strict_forge(e); }
+    // '__unsafe' code says what this points to.
+    bool vouched(const Ftl::Expr* e) const {
+        const StrictNote* n = p_.strict_forge(e);
+        return n && (n->kind == Ann::ForgeSingle || n->kind == Ann::ForgeBidi || n->kind == Ann::ForgeTerminated);
+    }
     bool trusted(const Ftl::Stmt* s) const { return p_.strict_in_unsafe(s); }
     // A braced list in which nobody wrote a null pointer.
     bool plain_zeros(const Ftl::Expr* list) const { return p_.strict_.zero_lists.contains(list); }

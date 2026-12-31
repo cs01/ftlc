@@ -1591,6 +1591,47 @@ struct PreAtom {
 
 }
 
+// Uses go by the declaration above them, so each declaration of a function or global says the same of every pointer's bounds.
+void Parser::strict_redeclared(const void* p, const Type* t, const StrictDecl& now, const StrictDecl* before, SrcLoc loc) {
+    const auto plain = strict_.plain.find(p);
+    if (soft_depth || in_runtime() || (!before && plain == strict_.plain.end())) return;
+    // What the C library's headers leave out, a program may add.
+    if (diag_line_in_system_header((before ? before->loc : plain->second).line) || diag_line_in_system_header(loc.line)) return;
+    // Counts are the same if they are written alike; parameters go by their place.
+    auto alike = [&](auto& self, const Expr* a, const Expr* b) -> bool {
+        if (!a || !b) return a == b;
+        a = bare(a), b = bare(b);
+        if (a->kind != b->kind) return false;
+        if (a->kind == ExprKind::Int) return a->ival == b->ival;
+        if (a->kind == ExprKind::Var) return a->var == b->var || (strict_param_index(a->var) >= 0 && strict_param_index(a->var) == strict_param_index(b->var));
+        return self(self, a->a, b->a) && self(self, a->b, b->b) && !a->third() && !b->third() && a->args().empty() && b->args().empty();
+    };
+    const StrictNote* odd = nullptr;
+    const StrictFn* fn = now.type.fn;
+    auto same = [&](auto& self, const Type* t, const StrictType* a, const StrictType* b) -> bool {
+        for (int k = 0; t->is_ptr(); ++k, t = t->base) {
+            const Said x = BoundsBase::said(a, k, t), y = BoundsBase::said(b, k, t);
+            if (x.kind != y.kind || !x.note != !y.note) return odd = x.note ? x.note : y.note, false;
+            if (x.note && (x.note->kind != y.note->kind || x.note->exprs.size() != y.note->exprs.size())) return odd = x.note, false;
+            for (usize i = 0; x.note && i < x.note->exprs.size(); ++i)
+                if (!alike(alike, x.note->exprs[i], y.note->exprs[i])) return odd = x.note, false;
+        }
+        if (t->kind != TypeKind::Func) return true;
+        const StrictFn *f = a ? a->fn : nullptr, *g = b ? b->fn : nullptr;
+        if (!self(self, t->base, f ? &f->ret : nullptr, g ? &g->ret : nullptr)) return false;
+        for (usize i = 0; i < t->params.size(); ++i)
+            if (!self(self, t->params[i], f && i < f->params.size() ? &f->params[i] : nullptr, g && i < g->params.size() ? &g->params[i] : nullptr)) {
+                if (f && f == fn && i < fn->vars.size() && fn->vars[i]->loc.line) loc = fn->vars[i]->loc;
+                return false;
+            }
+        return true;
+    };
+    if (!same(same, t, &now.type, before ? &before->type : nullptr))
+        strict_error(loc, SafeC::LengthUnknown,
+                     "this differs from the declaration above in {}, and what is between them went by that one: write the same annotations on both",
+                     odd ? "'" + String(ann_info(odd->kind).text) + "'" : String("which pointers are strings"));
+}
+
 void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before) {
     if (soft_depth > 0 || in_runtime()) return;
     const StrictNote* pre = d.own.get(Ann::Pre);
@@ -1663,7 +1704,7 @@ void Parser::strict_bounds_declared(const Func* f, const StrictDecl& d, const St
         return why ? Vec<PreAtom>() : out;
     };
     const Vec<PreAtom> now = atoms(d, *pre, true);
-    if (now.empty() || (!before && !strict_.plain_funcs.contains(f))) return;
+    if (now.empty() || (!before && !strict_.plain.contains(f))) return;
     const StrictNote* first = before ? before->own.get(Ann::Pre) : nullptr;
     if (!first || atoms(*before, *first, false) != now)
         strict_error(pre->loc, SafeC::NotProven,

@@ -9,7 +9,7 @@
 11: function last_error: returns {[0] _Until_next_call}
 12: function get: __bounds_proven _Pre(0 <= i && i < n) -> param 2, param 1; param 0 p {[0] __counted_by(n) -> param 1}
 13: function get2: _Pre(0 <= i) -> param 2 _Pre(i < n) -> param 2, param 1
-12: function get: __bounds_proven _Pre(0 <= i && i < n) -> param 2, param 1; param 0 q {[0] __counted_by(n) -> param 1}
+15: function get: __bounds_proven _Pre(0 <= i && i < n) -> param 2, param 1; param 0 q {[0] __counted_by(len) -> param 1}
 16: function slow: __bounds_unproven
 17: function end: param 0 b {[0] __ended_by(e) -> param 1}
 18: function take: param 0 p {[0] _Owned _Send}

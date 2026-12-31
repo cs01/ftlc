@@ -6764,7 +6764,7 @@ void Parser::top_level() {
                 strict_.pending = const_cast<StrictDecl*>(noted);
             }
             if (strict_rules) [[unlikely]] strict_function(f, ds.from);
-            if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, f, nullptr, &params);
+            if (strict_.on) [[unlikely]] strict_declared(EntryKind::Func, f, nullptr, &params, dloc);
             if (last_contracts_) [[unlikely]]
                 declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
             decl_internal_ = decl_inline_ = false;
@@ -6902,7 +6902,7 @@ void Parser::top_level() {
                         && !declared_extern()));
             global_var(name, ty, ds, dloc);
             if (strict_.on) [[unlikely]]
-                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g), strict_own_global(g, dloc);
+                if (Var* g = global_named(name)) strict_declared(EntryKind::Var, g), strict_global_declared(g, dloc);
             decl_internal_ = false;
             if (const Entry* e = lookup(name); gcv && cxx() && e && e->kind == EntryKind::Var)
                 static_cast<Var*>(e->p)->cv = gcv;

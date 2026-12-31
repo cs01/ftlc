@@ -583,11 +583,11 @@ struct NullFlow {
         if (e->ty->is_integer() && e->spelled) v.yes.clear(), v.no.clear(), v.place = 0, v.can_true = v.can_false = true;
         // Cutting bits off can turn a nonzero value into zero.
         if (e->ty->is_integer() && e->ty->size < e->a->ty->size && !v.boolean) v.no.clear(), v.can_false = true;
-        if (const StrictDecl* d = notes.cast(e); d && e->ty->is_ptr()) {
-            // The cast is taken at its word here; what it is stored in goes by its own type.
-            if (wrote_nonnull(&d->type) && !v.zero) v.assumed |= v.null != NonNull, v.null = NonNull;
-            check_function_type(e->a, &d->type, e->ty, e->loc);
-        }
+        const StrictDecl* d = e->ty->is_ptr() ? notes.cast(e) : nullptr;
+        // Such a cast is taken at its word here; what it is stored in goes by its own type.
+        const StrictType* says = d ? &d->type : nullptr;
+        if ((wrote_nonnull(says) || (notes.vouched(e) && written(says, 0) == NonNull)) && !v.zero) v.assumed |= v.null != NonNull, v.null = NonNull;
+        if (d) check_function_type(e->a, says, e->ty, e->loc);
         return v;
     }
 

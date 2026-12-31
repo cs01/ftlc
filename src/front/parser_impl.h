@@ -2229,6 +2229,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_array_param(const Var* v, const Type* t, SrcLoc loc);
     void strict_bounds_static(const Type* t, const Expr* init, const StrictType* ann, SrcLoc loc);
     void strict_bounds_declared(const Func* f, const StrictDecl& d, const StrictDecl* before);
+    void strict_redeclared(const void* p, const Type* t, const StrictDecl& now, const StrictDecl* before, SrcLoc loc);
+    void strict_global_declared(const Var* g, SrcLoc loc);
     void strict_own_function(Func* f, Stmt* body);
     // What the C library does behind a call (strict_lib.cpp).
     void strict_library_function(Func* f, Stmt* body);
@@ -2350,7 +2352,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void strict_resolve(StrictDecl& d);
     template <class F>
     void strict_in_scope(const Vec<Pair<u32, Var*>>& names, F f);
-    void strict_declared(EntryKind kind, void* p, i64* value = nullptr, Vec<Var*>* params = nullptr);
+    void strict_declared(EntryKind kind, void* p, i64* value = nullptr, Vec<Var*>* params = nullptr, SrcLoc loc = {});
     void strict_struct_notes(Type* st, usize from, usize to);
     void strict_field(StructDef* sd, u32 name, Type* t);
     void strict_struct_end(Type* st, bool anon);

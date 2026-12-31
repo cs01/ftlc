@@ -113,13 +113,15 @@ struct StrictNote {
 struct StrictLevel {
     u64 set = 0;
     Vec<StrictNote*> notes;
+    // The pointee is 'char' by a typedef's name. As in Safe C, only a 'const char *' written as such is a string by default.
+    bool renamed_char = false;
     bool has(Ann a) const { return set >> u32(a) & 1; }
     const StrictNote* get(Ann a) const {
         for (const StrictNote* n : notes)
             if (n->kind == a) return n;
         return nullptr;
     }
-    bool empty() const { return !set; }
+    bool empty() const { return !set && !renamed_char; }
     void add(StrictNote* n) { set |= u64{1} << u32(n->kind), notes.push_back(n); }
 };
 
@@ -192,7 +194,8 @@ struct StrictTables {
     UnorderedMap<const Var*, const Expr*> array_params; // the length of a parameter written as an array
     u32 last_line = 0; // the end of the file being compiled: library code is parsed after it on demand
     const Func* last_func = nullptr;
-    UnorderedSet<const Func*> plain_funcs; // declared so far with no annotation
+    UnorderedMap<const void*, SrcLoc> plain; // functions and globals declared so far with no annotation, and where first
+    const Var* annotated = nullptr;          // the variable of the declaration being read, if that has annotations
     // What a body does with a string parameter: whether anything may keep it once
     // the call is over, and the parameters it is passed on to.
     UnorderedSet<const Expr*> star_texts, va_moves; // printed by '%.*s', so read for as long as a number says

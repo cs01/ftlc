@@ -112,11 +112,13 @@ struct Frozen {
 // What a declaration says of a pointer.
 struct Said {
     const Expr* count = nullptr;
+    const StrictNote* note = nullptr; // where a length or another terminator than 0 is written
     i64 unit = 1;
     Ptr::Kind kind = Ptr::None;
     bool unknown = false;  // a length we can't read
     bool or_null = false;
     bool single_written = false;
+    bool by_default = false; // nothing written says its bounds
     const StrictType* type = nullptr; // where it was said, for what the levels inside say
     int level = -1;
 };
@@ -469,14 +471,14 @@ struct Parser::BoundsBase : Prover {
             case Ann::CountedByOrNull:
             case Ann::SizedBy:
             case Ann::SizedByOrNull:
-                s.kind = Ptr::Wide, s.count = n->exprs.empty() ? nullptr : n->exprs[0], s.unknown = !s.count;
+                s.kind = Ptr::Wide, s.note = n, s.count = n->exprs.empty() ? nullptr : n->exprs[0], s.unknown = !s.count;
                 s.or_null |= n->kind == Ann::CountedByOrNull || n->kind == Ann::SizedByOrNull;
                 s.unit = n->kind == Ann::CountedBy || n->kind == Ann::CountedByOrNull ? unit_of(ptr) : 1;
                 break;
             case Ann::Nullable: s.or_null = true; break;
-            case Ann::EndedBy: s.kind = Ptr::Wide, s.unknown = true; break;
-            case Ann::NullTerminated:
-            case Ann::TerminatedBy: s.kind = Ptr::Terminated; break;
+            case Ann::EndedBy: s.kind = Ptr::Wide, s.note = n, s.unknown = true; break;
+            case Ann::NullTerminated: s.kind = Ptr::Terminated; break;
+            case Ann::TerminatedBy: s.kind = Ptr::Terminated, s.note = n; break;
             case Ann::Single: s.kind = Ptr::Single, s.single_written = true; break;
             case Ann::Indexable:
             case Ann::BidiIndexable: s.kind = Ptr::Wide; break;
@@ -492,19 +494,22 @@ struct Parser::BoundsBase : Prover {
                 return n;
         return nullptr;
     }
-    // local: the outermost level of a local variable, which keeps the bounds of what it is given.
-    Said said(const StrictType* t, int level, const Type* ptr, const Var* local = nullptr) const {
-        Said s;
-        if (!ptr->is_ptr() || ptr->base->kind == TypeKind::Func) return s;
-        if (t && level >= 0 && usize(level) < t->levels.size()) s = read(t->levels[usize(level)], ptr);
+    static Said said(const StrictType* t, int level, const Type* ptr) {
+        static const StrictLevel none;
+        if (!ptr->is_ptr() || ptr->base->kind == TypeKind::Func) return {};
+        const StrictLevel& l = t && level >= 0 && usize(level) < t->levels.size() ? t->levels[usize(level)] : none;
+        Said s = read(l, ptr);
         s.type = t, s.level = level;
-        if (s.kind != Ptr::None) return s;
-        if (local) {
-            auto it = var_kinds.find(local);
-            s.kind = opaque(ptr->base) ? Ptr::Single : it == var_kinds.end() ? Ptr::Wide : Ptr::Kind(it->second);
-            return s;
-        }
-        s.kind = holds_text(ptr) ? Ptr::Terminated : Ptr::Single;
+        s.by_default = s.kind == Ptr::None;
+        if (s.by_default) s.kind = holds_text(ptr) && !l.renamed_char ? Ptr::Terminated : Ptr::Single;
+        return s;
+    }
+    // A local variable keeps the bounds of what it is given.
+    Said said_local(const StrictType* t, const Type* ptr, const Var* v) const {
+        Said s = said(t, 0, ptr);
+        if (!s.by_default) return s;
+        const auto it = var_kinds.find(v);
+        s.kind = opaque(ptr->base) ? Ptr::Single : it == var_kinds.end() ? Ptr::Wide : Ptr::Kind(it->second);
         return s;
     }
     bool is_param(const Var* v) const { return contains(f->params, v); }
@@ -524,7 +529,7 @@ struct Parser::BoundsBase : Prover {
                     return s;
                 }
             } else if (!x.var->global) {
-                return said(x.type, 0, x.ty, x.var);
+                return said_local(x.type, x.ty, x.var);
             }
         }
         Said s = said(x.type, x.level, x.ty);

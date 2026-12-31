@@ -11,8 +11,8 @@ char *_Nullable _In_pool _Zeroed grab(struct s *pool, size_t n) __attribute__((m
 const char *last_error(void) _Until_next_call;
 __bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);
 int get2(const int *p, int n, int i) _Pre(0 <= i) _Pre(i < n) { return i; }
-// The definition writes nothing: it keeps the prototype's, on its own parameters.
-int get(const int *q, int len, int at) { return at < len ? 1 : 0; }
+// The definition says the same of its own parameters, and keeps the prototype's other annotations.
+int get(const int *__counted_by(len) q, int len, int at) { return at < len ? 1 : 0; }
 static __bounds_unproven int slow(void) { return 0; }
 void end(char *__ended_by(e) b, char *e);
 void take(struct s *_Owned _Send p);
