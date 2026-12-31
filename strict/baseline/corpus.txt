@@ -38,3 +38,4 @@ races/blind7/p/x89_NSGetArgc_write.c not-compared crt_externs.h is macOS's
 races/blind7/p/x90_vm_page_size_write.c not-compared mach/vm_page_size.h is macOS's
 races/blind7/p/x92_getfsent_iterator.c not-compared FTLC's library has no fstab.h
 races/blind8/p/y67_getttyent_iterator.c not-compared FTLC's library has no ttyent.h
+holes/round10/m61_memcpy_overlap_struct.c only-strict stricter on purpose: the two ranges overlap, which memcpy does not allow
