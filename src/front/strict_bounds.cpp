@@ -378,7 +378,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             case ExprKind::Member: {
                 const StructDef* sd = e->a->ty->sd;
                 l = take(on[0]).at;
-                l.type = nullptr, l.level = 0;
+                l.type = nullptr, l.level = 0, l.in_string = false;
                 l.sd = sd && !sd->is_union ? sd : nullptr, l.field = field_key(e);
                 l.at = l.at && sd ? child(l.at, Cell::Field, field_key(e), sd, e->ty) : 0;
                 if (l.at) l.type = places[l.at].type;
@@ -396,7 +396,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
                 if (q.kind == Ptr::Wide ? is_const(q.off, 0) || moved_to_object(q) : true) l.at = q.obj;
                 l.local = q.local, l.from_mem = q.mem, l.from = q.from;
                 l.sd = q.sd, l.field = q.field;
-                l.type = q.type, l.level = q.level + 1;
+                l.type = q.type, l.level = q.level + 1, l.in_string = q.kind == Ptr::Terminated;
                 if (e->ty->size == 1 && q.kind == Ptr::Wide && q.known && q.base && !impure(e->a)) {
                     Test t;
                     t.base = q.base, t.off = q.off;
@@ -984,6 +984,9 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
     }
     void store(const Expr* e, const Expr* lv, const Lv& l, Val& v) {
         const Type* t = lv->ty;
+        if (proven && l.in_string)
+            unproven(e->loc, SafeC::NotProven,
+                     "'{}' is part of a string, and this may overwrite its terminator; write through a pointer with a length", text(lv));
         if (t->is_ptr()) {
             const Var* var = lv->kind == ExprKind::Var ? lv->var : nullptr;
             const Said s = l.at ? said_place(l.at) : said(l.type, l.level, t);
@@ -1011,17 +1014,10 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         }
         if (!t->is_integer()) return store_through(l, t, 0);
         if (const u32 up = l.at ? places[l.at].up : 0; up && is_wide(places[up].ty)) kill(whole(up));
-        if (proven && l.type && l.level > 0 && is_text_store(l, lv))
-            unproven(e->loc, SafeC::NotProven,
-                     "'{}' is part of a string, and this may overwrite its terminator; write through a pointer with a length", text(lv));
         if (!followed(l.at) || places[l.at].kind == Cell::Deref) return store_through(l, t, 0);
         const bool plain = places[l.at].kind == Cell::Root && !escapes.contains(places[l.at].var);
         if (!plain) v.n = held(v.n, now, Copy), store_through(l, t, l.at);
         if (!wide_int(t)) set_number(l.at, v.n);
-    }
-    bool is_text_store(const Lv& l, const Expr* lv) const {
-        if (lv->kind != ExprKind::Deref) return false;
-        return said(l.type, l.level - 1, lv->a->ty).kind == Ptr::Terminated && l.type && usize(l.level - 1) < l.type->levels.size();
     }
 
     // '++' and '--'
@@ -1047,7 +1043,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             return out.p.obj = 0, out;
         }
         if (!t->is_integer()) return store_through(l, t, 0), end(e), out;
-        if (e->a->kind == ExprKind::Deref && is_text_store(l, e->a))
+        if (l.in_string)
             made_up(e->loc, SafeC::Terminator,
                     "'{}' is part of a string, and counting it up or down may end the string early or remove its end; assign a character", text(e->a));
         const Lin next = plus(v.n, e->ival);

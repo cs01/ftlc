@@ -77,6 +77,7 @@ struct Lv {
     u32 from = 0;
     int level = 0;
     Mem from_mem = Mem::Any;
+    bool in_string = false; // reached through a string, whose terminator a store could be over
     bool operator==(const Lv&) const = default;
 };
 
