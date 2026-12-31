@@ -18,6 +18,8 @@ for (const line of text.match(/cxx_lib_table = R"\(([^]*?)\)"/)![1].trim().split
   ours.set(name, kinds[kind] ?? `kind ${kind}`);
   for (const g of groups) for (const m of g.slice(2).split(",")) ours.set(`${name} ${m}`, effects[g[0]] ?? `effect ${g[0]}`);
 }
+// A listed class with no line of its own owns what it holds.
+for (const name of text.match(/cxx_lib_types = R"\(([^]*?)\)"/)![1].trim().split(/\s+/)) if (!name.endsWith("?") && !ours.has(name)) ours.set(name, kinds.o);
 
 // Which threads may have one is a trait there.
 const threads: Record<string, string> = { OneThread: "one_thread", Shared: "shared_owner", Weak: "shared_owner", Atomic: "shareable", Movable: "movable" };

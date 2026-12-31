@@ -13,11 +13,9 @@ static constexpr StringView cxx_lib_table = R"(
 function o b:target
 move_only_function o
 any o a:has_value,reset b:emplace
-exception_ptr o
 shared_ptr o r:operator*,operator->,operator[] i:operator=,reset a:get,use_count
 weak_ptr o a:expired,lock,use_count
 enable_shared_from_this o a:shared_from_this,weak_from_this
-atomic o
 lock_guard v
 unique_lock v a:owns_lock b:lock,unlock,try_lock,release,mutex
 scoped_lock v
@@ -62,29 +60,13 @@ __set_node_handle_specifics ? r:value
 __basic_node_handle o a:empty
 __map_node_handle_specifics ? a:mapped
 stack o a:size,empty,top,pop,emplace i:push
-pair o
-tuple o
 variant o a:emplace,index,valueless_by_exception
-unexpected o
 __optional_destruct_base o a:reset
 __optional_storage_base o a:has_value
-in_place_t o
-in_place_index_t o
-nullopt_t o
-strong_ordering o
-weak_ordering o
-integral_constant o
 __bind o
 exception o a:what
 logic_error o a:what
 runtime_error o a:what
-invalid_argument o
-out_of_range o
-length_error o
-range_error o
-bad_cast o
-bad_any_cast o
-bad_optional_access o
 error_category o a:message
 error_code w a:message,value
 error_condition w a:message,value
@@ -147,32 +129,7 @@ bernoulli_distribution o
 basic_regex o
 match_results n
 sub_match n
-bad_function_call o
-bad_expected_access o
-domain_error o
-overflow_error o
-underflow_error o
-bad_alloc o
-bad_weak_ptr o
-bad_variant_access o
 basic_iostream o b:swap
-partial_ordering o
-allocator o
-default_delete o
-less o
-greater o
-less_equal o
-greater_equal o
-equal_to o
-not_equal_to o
-hash o
-plus o
-minus o
-multiplies o
-identity o
-ratio o
-monostate o
-unexpect_t o
 default_sentinel_t o
 unreachable_sentinel_t o
 path o r:begin,end i:operator=,operator/=,assign a:empty,extension,filename,native,parent_path,string,stem,has_root_name,has_root_directory,has_root_path,has_relative_path,has_parent_path,has_filename,has_stem,has_extension,is_absolute,is_relative,root_name,root_directory,root_path,relative_path,lexically_normal,lexically_relative,lexically_proximate,generic_string,wstring,u8string,u16string,u32string,generic_wstring,generic_u8string,generic_u16string,generic_u32string
@@ -181,7 +138,6 @@ directory_iterator o r:operator*,operator-> i:operator++
 recursive_directory_iterator o r:operator*,operator-> i:operator++
 directory_entry o a:path,is_regular_file,is_directory,is_symlink,exists,file_size,status,symlink_status,is_block_file,is_character_file,is_fifo,is_socket,is_other,hard_link_count,last_write_time
 file_status o a:type,permissions
-space_info o
 filesystem_error w
 transform_view ? r:begin,end
 __iterator ? r:operator* i:operator++
@@ -190,7 +146,6 @@ in_fun_result o
 in_in_result o
 in_out_result o
 __pipeable o
-memory_resource o
 polymorphic_allocator v
 monotonic_buffer_resource v i:release
 unsynchronized_pool_resource v i:release
@@ -211,6 +166,7 @@ guarded ?
 task ?
 )";
 
+// The classes a program may use. One with no line above owns what it holds, and with '?' after it nothing is known of that.
 static constexpr StringView cxx_lib_types = R"(
 function enable_shared_from_this bad_function_call any bad_any_cast jthread stop_token mutex scoped_lock 
 lock_guard unique_lock atomic condition_variable condition_variable_any basic_string basic_string_view 
@@ -225,10 +181,10 @@ bad_cast failure exception_ptr basic_ostream basic_istream basic_iostream basic_
 basic_istringstream basic_stringstream basic_ifstream basic_ofstream basic_fstream path directory_entry 
 file_status space_info filesystem_error error_code error_condition error_category system_error basic_ios 
 ios_base locale duration time_point year month day year_month month_day year_month_day steady_clock 
-system_clock high_resolution_clock ratio numeric_limits initializer_list bitset complex 
+system_clock high_resolution_clock? ratio numeric_limits initializer_list bitset complex 
 mersenne_twister_engine uniform_int_distribution uniform_real_distribution normal_distribution random_device 
-in_place_t in_place_index_t id file_clock integral_constant reverse_iterator move_iterator 
-back_insert_iterator ostream_iterator directory_iterator recursive_directory_iterator insert_return_type 
+in_place_t in_place_index_t id? file_clock? integral_constant reverse_iterator move_iterator? 
+back_insert_iterator? ostream_iterator? directory_iterator recursive_directory_iterator insert_return_type? 
 strong_ordering weak_ordering partial_ordering
 )";
 
@@ -291,13 +247,18 @@ static StringMap<CxxLibClass> cxx_read_classes() {
             for (StringView m = cxx_word(g, ","); !m.empty(); m = cxx_word(g, ",")) c.members[interner().intern(m)] = e;
         }
     }
+    StringView listed = cxx_lib_types;
+    for (StringView n = cxx_word(listed, " \n"); !n.empty(); n = cxx_word(listed, " \n"))
+        if (!n.ends_with('?')) out.try_emplace(String(n), CxxLibClass{'o', {}});
     return out;
 }
 
-static UnorderedSet<u32> cxx_read_names(StringView list) {
-    UnorderedSet<u32> out;
-    for (StringView n = cxx_word(list, " \n"); !n.empty(); n = cxx_word(list, " \n")) out.insert(interner().intern(n));
-    return out;
+// Whether a list of this file, or of the refused words, has the name.
+static bool cxx_in_list(StringView list, StringView name) {
+    static thread_local UnorderedMap<const char*, UnorderedSet<u32>> read;
+    auto [it, first] = read.try_emplace(list.data());
+    for (StringView n = first ? cxx_word(list, " \n?") : StringView(); !n.empty(); n = cxx_word(list, " \n?")) it->second.insert(interner().intern(n));
+    return it->second.contains(interner().intern(name));
 }
 
 const CxxLibClass* cxx_lib_class(StringView name) {
@@ -306,20 +267,9 @@ const CxxLibClass* cxx_lib_class(StringView name) {
     return it == table.end() ? nullptr : &it->second;
 }
 
-bool cxx_lib_writable_form(StringView member) {
-    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_writable_forms);
-    return names.contains(interner().intern(member));
-}
-
-bool cxx_lib_type_listed(StringView name) {
-    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_types);
-    return cxx_reserved(name) || names.contains(interner().intern(name));
-}
-
-bool cxx_lib_function_listed(StringView name) {
-    static thread_local const UnorderedSet<u32> names = cxx_read_names(cxx_lib_functions);
-    return names.contains(interner().intern(name));
-}
+bool cxx_lib_writable_form(StringView member) { return cxx_in_list(cxx_lib_writable_forms, member); }
+bool cxx_lib_type_listed(StringView name) { return cxx_reserved(name) || cxx_in_list(cxx_lib_types, name); }
+bool cxx_lib_function_listed(StringView name) { return cxx_in_list(cxx_lib_functions, name); }
 
 // ---- What calls do and classes are
 //

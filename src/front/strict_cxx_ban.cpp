@@ -374,34 +374,27 @@ struct CxxTokens {
     // ---- Constructs refused wherever they stand
 
     static CxxSays word_banned(StringView n) {
-        static constexpr struct { StringView name; CxxSays says; } table[] = {
+        static constexpr struct { StringView names; CxxSays says; } table[] = {
             {"__builtin_assume", {225, "'assume' can make the compiler leave out a check: remove it, or keep it in code annotated __unsafe"}},
             {"goto", {220, "'goto' is not checked: use a loop with break or continue, or return"}},
             {"_Generic", {220, "'_Generic' is not checked: use overloads or 'if constexpr'"}},
             {"__builtin_choose_expr", {220, "'__builtin_choose_expr' is not checked: use 'if constexpr'"}},
             {"typeid", {220, "'typeid' is not checked: use a virtual function"}},
-            {"__builtin_offsetof", {220, "'offsetof' is not checked: name the member"}},
-            {"offsetof", {220, "'offsetof' is not checked: name the member"}},
+            {"__builtin_offsetof offsetof", {220, "'offsetof' is not checked: name the member"}},
             {"__array_rank", {220, "this trait is not checked: use std::rank"}},
             {"__array_extent", {220, "this trait is not checked: use std::extent"}},
-            {"__is_lvalue_expr", {220, "this trait is not checked: remove it"}},
-            {"__is_rvalue_expr", {220, "this trait is not checked: remove it"}},
-            {"__builtin_LINE", {220, "a source location builtin is not checked: use std::source_location"}},
-            {"__builtin_COLUMN", {220, "a source location builtin is not checked: use std::source_location"}},
-            {"__builtin_FILE", {220, "a source location builtin is not checked: use std::source_location"}},
-            {"__builtin_FUNCTION", {220, "a source location builtin is not checked: use std::source_location"}},
-            {"__builtin_shufflevector", {220, "vector builtins are not checked: use std::array"}},
-            {"__builtin_convertvector", {220, "vector builtins are not checked: use std::array"}},
-            {"__builtin_va_arg", {68, "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"}},
-            {"va_arg", {68, "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"}},
+            {"__is_lvalue_expr __is_rvalue_expr", {220, "this trait is not checked: remove it"}},
+            {"__builtin_LINE __builtin_COLUMN __builtin_FILE __builtin_FUNCTION", {220, "a source location builtin is not checked: use std::source_location"}},
+            {"__builtin_shufflevector __builtin_convertvector", {220, "vector builtins are not checked: use std::array"}},
+            {"__builtin_va_arg va_arg", {68, "nothing checks the type or number of arguments 'va_arg' reads: use a parameter pack or std::format"}},
             {"reinterpret_cast", {50, "'reinterpret_cast' reads memory as a type it does not hold: use std::bit_cast on values"}},
             {"const_cast", {51, "'const_cast' lets code write an object others hold as const: pass a non-const reference instead"}},
             {"new", {48, "a pointer from 'new' could be freed twice or used after it is freed: use std::make_unique, or a container"}},
             {"delete", {49, "'delete' could free an object twice or while it is in use: keep it in a std::unique_ptr"}},
             {"union", {186, "nothing records which member of a union is live: use std::variant"}},
         };
-        for (auto& [name, says] : table)
-            if (n == name) return says;
+        for (auto& [names, says] : table)
+            if (cxx_in_list(names, n)) return says;
         if (n.starts_with("__atomic_") || n.starts_with("__c11_atomic_") || n.starts_with("__sync_"))
             return {220, "atomic builtins are not checked: use std::atomic"};
         if (n.starts_with("__builtin_") && !cxx_lib_function_listed(n.substr(10)) && n != "__builtin_trap" && n != "__builtin_unreachable" && n != "__builtin_expect" && n != "__builtin_is_constant_evaluated")
@@ -422,11 +415,7 @@ struct CxxTokens {
     bool owned_storage(usize i) const {
         while (i > from && t[i].kind != Tok::LBrace) {
             --i;
-            for (int depth = t[i].kind == Tok::RBrace || t[i].kind == Tok::RParen; depth && i > from;) {
-                --i;
-                depth += t[i].kind == Tok::RBrace || t[i].kind == Tok::RParen;
-                depth -= t[i].kind == Tok::LBrace || t[i].kind == Tok::LParen;
-            }
+            if (t[i].kind == Tok::RBrace || t[i].kind == Tok::RParen) i = open(i);
         }
         while (i > from && t[i].kind != Tok::Semi && t[i].kind != Tok::RBrace && t[i].kind != Tok::KwClass && t[i].kind != Tok::KwStruct) --i;
         while (t[i].kind != Tok::Ident && t[i].kind != Tok::LBrace && t[i].kind != Tok::Eof) ++i;
