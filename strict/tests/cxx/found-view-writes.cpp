@@ -74,3 +74,40 @@ int r19(int c) { std::vector<std::string_view> o(1), p(1); { std::string s; std:
 int r20(int c) { std::vector<std::string_view> o(1), p(1); { std::string s; std::vector<std::string_view> *r = &o; r = &p; (*r).push_back(s); } return p[0].size(); } // refused
 int r21() { std::optional<std::string_view> o; { std::string s; auto f = [&] { o = s; }; f(); } return o->size(); } // refused
 int r22() { std::vector<std::string_view> o; { std::string s; auto f = [&o](const std::string &x) { o.push_back(x); }; f(s); } return o[0].size(); } // refused
+struct [[gsl::Pointer]] Grower {
+    std::vector<int>& v;
+    Grower(std::vector<int>& x) : v(x) {}
+    int& first() const { return v.front(); }
+    std::vector<int>& all() const { return v; }
+    void grow() const { v.push_back(1); }
+    int size() const { return int(v.size()); }
+};
+int grown_through_another() {
+    std::vector<int> v(1, 7);
+    Grower g(v);
+    const int& r = v.front(); // refused
+    g.grow();
+    return r;
+}
+int grown_through_itself() {
+    std::vector<int> v(1, 7);
+    Grower g(v); // refused
+    int& r = g.first();
+    g.grow();
+    return r;
+}
+int grown_through_result() {
+    std::vector<int> v(1, 7);
+    Grower g(v); // refused
+    std::vector<int>& all = g.all();
+    int& r = g.first();
+    all.push_back(1);
+    return r;
+}
+int grower_lives_on() {
+    std::vector<int> v(1, 7);
+    Grower g(v);
+    g.grow(); // accepted
+    g.grow();
+    return g.size();
+}

@@ -389,6 +389,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Calm, R"(move forward as_const make_unique make_shared make_optional make_pair make_tuple tie swap exchange to_string get get_if
         holds_alternative static_pointer_cast dynamic_pointer_cast getline abs sqrt isnan stoi ssize size print println format)"},
     {CxxAct::Folds, "accumulate reduce fold_left inner_product transform_reduce"},
+    {CxxAct::StoresResult, "generate generate_n transform"},
     {CxxAct::Each, "for_each for_each_n"},
     {CxxAct::Picks, "max min clamp"},
     {CxxAct::Binds, "bind bind_front bind_back"},
@@ -445,6 +446,7 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Storage, "variant function expected optional array"},
     {CxxIs::OpenFields, R"(pair tuple array complex exception_ptr variant function expected optional atomic basic_istream basic_ostream
         basic_iostream basic_ios ios_base __ftl_co_* *_result *div_t)"},
+    {CxxIs::Tag, "in_place_t in_place_type_t in_place_index_t unexpect_t allocator_arg_t piecewise_construct_t"},
     {CxxIs::NullValue, "nullopt_t"},
     {CxxIs::Lock, "unique_lock lock_guard scoped_lock shared_lock"},
     {CxxIs::HandedOn, "unique_lock"},
