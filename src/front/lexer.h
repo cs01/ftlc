@@ -365,6 +365,7 @@ struct LexOptions {
     bool optimize_size = false;
     bool cxx26 = false;
     bool hardened = false;
+    bool zeroed_heap = false; // malloc and realloc return no byte an earlier block left, and none of them frees by a size of 0
     bool spellings = false;
     bool plugin_trace = false;
     const Vec<u8>* unit_langs = nullptr;

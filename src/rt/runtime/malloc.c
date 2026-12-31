@@ -546,7 +546,17 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
   if (c > __FTL_HL_MAX) *(long*)(p - 8) = __FTL_TAG(p);
   return p;
 }
+unsigned long malloc_usable_size(void* p);
+char* __ftl_alloc(long n);
+// The whole block, since realloc hands out the rest of it without asking for another.
+__attribute__((noinline)) void* __ftl_malloc_zeroed(unsigned long n) {
+  char* p = (char*)__ftl_malloc_slow(n);
+  if (!p || __ftl_last_block_zeroed) return p;
+  unsigned long all = malloc_usable_size(p);
+  return memset(p, 0, all < __FTL_BIG_KEEP ? all : __FTL_BIG_KEEP);
+}
 void* malloc(unsigned long n) {
+  if (__builtin_ftl_zeroed_heap()) return n <= 1024 && __ftl_free_lists[(n + 15) >> 4] ? __ftl_alloc((long)n) : __ftl_malloc_zeroed(n);
   if (n <= 1024) {
     long c = (long)((n + 15) >> 4);
     char* p = __ftl_free_lists[c];
@@ -816,6 +826,8 @@ char* __ftl_um_alloc_exc(long n) {
 void* memcpy(void* d, const void* s, unsigned long n);
 void* realloc(void* p, unsigned long n) {
   if (!p) return malloc(n);
+  // Null is a failure that leaves p to its owner, so it can't also say that p was freed.
+  if (__builtin_ftl_zeroed_heap() && !n) n = 1;
   if (!n) {
     free(p);
     return 0;
@@ -838,7 +850,10 @@ void* realloc(void* p, unsigned long n) {
   if ((w >> 48) == 254) old = __FTL_SIZE(*(long*)(c - old - 16)) - old;
   long cls = w >> 48;
   if ((long)n <= old && (cls == 254 || (long)n >= old / (cls >= __FTL_PURGE_CLASS && cls != 255 ? 4 : 2))) return p;
-  if ((long)n > old && cls < 105 && __ftl_grow_in_place(c, w, n)) return p;
+  if ((long)n > old && cls < 105 && __ftl_grow_in_place(c, w, n)) {
+    if (__builtin_ftl_zeroed_heap()) memset(c + old, 0, malloc_usable_size(p) - (unsigned long)old);
+    return p;
+  }
   if (cls == 255 && n > 1048576) {
     if ((long)n <= old && ((long)n >= old / 2 || old - (long)n <= 8388608)) return p;
     long pm = (long)__FTL_PAGE_MASK;

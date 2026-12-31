@@ -160,7 +160,7 @@ Program Parser::run() {
         finish_exceptions();
     }
     exc_current_body();
-    if (sanitize.checks) {
+    if (sanitize.checks || (strict_safe && !strict_check_only)) { // the driver turns on --strict's trap after this
         prog_.ubsan = rt(HookId::rt_ubsan);
         drain_lazy();
     }

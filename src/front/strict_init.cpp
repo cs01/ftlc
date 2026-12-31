@@ -37,7 +37,7 @@ struct Parser::StrictInit {
     int quiet = 0;
     u32 depth = 0;
     int switch_depth = 0;
-    Vec<Known> skippable, given_one; // declared with a value
+    Vec<Known> skippable, declared; // locals whose declaration a 'case' may pass by, and the others
 
     static bool tracked(const Var* v) {
         return v && v->name && !v->global && !v->tls && !v->is_temp && v->ty->is_arith() && !v->ty->vol && !interner().name(v->name).starts_with("__");
@@ -275,7 +275,7 @@ struct Parser::StrictInit {
         if (s->kind == StmtKind::Label) all_labels.push_back(s->label);
         if (s->kind == StmtKind::Decl && tracked(s->var)) {
             any |= !s->expr;
-            if (s->expr) (switch_depth ? skippable : given_one).push_back({s->var});
+            (switch_depth ? skippable : declared).push_back({s->var});
         }
         switch_depth += s->kind == StmtKind::Switch;
         look_in(s->expr), look_in(s->step_expr());
@@ -291,8 +291,8 @@ struct Parser::StrictInit {
     }
     void function(const Stmt* body) {
         look(body);
-        // A 'goto' or a 'case' may jump into the scope of a variable past its '= value', so these have none until then.
-        if (!all_labels.empty()) skippable.insert(skippable.end(), given_one.begin(), given_one.end());
+        // A 'goto' or a 'case' may jump into the scope of a variable past its declaration, so these have no value until it.
+        if (!all_labels.empty()) skippable.insert(skippable.end(), declared.begin(), declared.end());
         if (!any && skippable.empty()) return;
         State start;
         start.vars = std::move(skippable);
