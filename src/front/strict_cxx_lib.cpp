@@ -93,7 +93,6 @@ mutex o b:lock,unlock,try_lock,native_handle
 shared_mutex o
 condition_variable o a:notify_one,notify_all,wait,wait_for,wait_until
 condition_variable_any o a:notify_one,notify_all,wait,wait_for,wait_until
-id o
 thread o a:joinable b:join,detach
 jthread o a:join,joinable,get_id,hardware_concurrency,swap b:detach,native_handle
 __thread_id o
@@ -198,7 +197,6 @@ unsynchronized_pool_resource v i:release
 synchronized_pool_resource v i:release
 duration o a:count,zero,min,max
 time_point o a:time_since_epoch,min,max
-file_clock ? a:now
 steady_clock ? a:now
 system_clock ? a:now,to_time_t
 year o a:is_leap,ok,min,max
@@ -229,7 +227,7 @@ file_status space_info filesystem_error error_code error_condition error_categor
 ios_base locale duration time_point year month day year_month month_day year_month_day steady_clock 
 system_clock high_resolution_clock ratio numeric_limits initializer_list bitset complex 
 mersenne_twister_engine uniform_int_distribution uniform_real_distribution normal_distribution random_device 
-in_place_t in_place_index_t integral_constant reverse_iterator move_iterator 
+in_place_t in_place_index_t id file_clock integral_constant reverse_iterator move_iterator 
 back_insert_iterator ostream_iterator directory_iterator recursive_directory_iterator insert_return_type 
 strong_ordering weak_ordering partial_ordering
 )";
@@ -452,7 +450,7 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Refused, "*reference_wrapper"},
     {CxxIs::Unset, "chrono::duration chrono::time_point chrono::year chrono::month chrono::day chrono::year_month_day chrono::year_month chrono::month_day"},
     {CxxIs::Storage, "variant function expected optional array"},
-    {CxxIs::OpenFields, R"(pair tuple array complex exception_ptr variant function expected optional atomic basic_istream basic_ostream
+    {CxxIs::OpenFields, R"(filesystem::path filesystem::space_info basic_stringstream pair tuple array complex exception_ptr variant function expected optional atomic basic_istream basic_ostream
         basic_iostream basic_ios ios_base __ftl_co_* *_result *div_t)"},
     {CxxIs::Tag, "in_place_t in_place_index_t unexpect_t allocator_arg_t piecewise_construct_t"},
     {CxxIs::NullValue, "nullopt_t"},

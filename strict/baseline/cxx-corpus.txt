@@ -1,6 +1,5 @@
 # Programs of Safe C++'s collections that --strict judges wrongly (strict/cxx-corpus.sh). 'file reason' for one that stays so.
 ports/argparse/main.cpp
-ports/json11/json11.cpp
 replay/cases/clickhouse-substrait-stack/good.cpp
 replay/cases/electron-guest-destroy/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/llvm-globalisel-matcher-moved/good.cpp an element of a container is not known to be non-null: write if (p) at the use
@@ -103,15 +102,8 @@ spike/good/g70-insert-clamped-next.cpp
 spike/good/g72-jthread-containers.cpp
 spike/good/g79-named-lambda-algorithm.cpp
 spike/good/io-args-span.cpp
-spike/good/io-dir.cpp
-spike/good/io-kinds.cpp
-spike/good/io-path-parts.cpp
 spike/good/io-roundtrip.cpp a pointer and a count: write o << v
-spike/good/io-status.cpp
 spike/good/io-wc.cpp
-spike/good/lib-filesystem-queries.cpp
-spike/good/lib-this-thread-get-id.cpp
-spike/good/locale-classic-imbue.cpp
 spike/good/lp-entry.cpp
 spike/good/lp-swap.cpp
 spike/good/pair-view-halves.cpp

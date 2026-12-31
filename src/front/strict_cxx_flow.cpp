@@ -311,12 +311,16 @@ struct CxxTypes {
         const CxxClass* k = cls(t);
         return !k || look_into(t, true, [&] { return parts_sendable(t, k); });
     }
+    // An owner of this class may hold any class made from it, whose fields the owner's type does not show.
+    bool may_be_derived(const Type* t) {
+        t = bare(t);
+        return t->is_struct() && t->sd && t->sd->polymorphic && !t->sd->is_final && !cls(t)->std;
+    }
     bool parts_sendable(const Type* t, const CxxClass* k) {
         if (k->facts && k->facts->one_thread) return false;
         bool ok = !k->is(CxxIs::OneThread);
         each_bound(t->sd, [&](const Type* a) {
-            // An owner may hold any class made from this one, whose fields its type does not show.
-            if (const Type* b = bare(a); k->is(CxxIs::Smart, CxxIs::Shared, CxxIs::Weak) && b->is_struct() && b->sd && b->sd->polymorphic && !b->sd->is_final && !cls(b)->std) ok = false;
+            if (k->is(CxxIs::Smart, CxxIs::Shared, CxxIs::Weak) && may_be_derived(a)) ok = false;
             if ((k->is(CxxIs::Shared, CxxIs::Weak) && !is_const(a) && !shareable(a)) || ((k->std || k->view || k->owner || k->is(CxxIs::Movable)) && !sendable(a))) ok = false;
         });
         if (!ok) return false;
@@ -1783,7 +1787,12 @@ struct CxxFlow {
     void runs_lambda(const CxxSite& x, usize i) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
         for (const CxxHeld& h : inner[i])
-            if (h.loan.writes) change(h.loan.place, e->loc, true, {a[i].via, &direct[i]});
+            if (h.loan.writes) {
+                change(h.loan.place, e->loc, true, {a[i].via, &direct[i]});
+                // What it changes it can also empty.
+                for (auto& [y, fill] : st.fill)
+                    if (y == h.loan.place || y.within(h.loan.place)) fill = max(fill, u8(Maybe));
+            }
         // A mutable one changes its own copies each time.
         if (c.method && i == self && f->mutable_lambda)
             for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc);
