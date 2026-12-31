@@ -335,6 +335,9 @@ struct CxxRules {
     void call(const Expr* e) {
         const Func* f = e->fn;
         const CxxCallee& c = ty.callee(f, e);
+        if (!c.std && CxxTypes::is_main(fn) && fn->params.size() > 1)
+            for (const Expr* x : e->args())
+                if (strip(x)->kind == ExprKind::Var && strip(x)->var == fn->params[1]) return report(e->loc, 44, "argv is a raw array, and nothing checks an index into it elsewhere: use argv[i] here, or pass a std::vector<std::string>");
         // Helpers of the built-in library: the flow walk has a rule for each, or refuses it.
         if (!f->cls && !c.std && interner().name(f->name).starts_with("__ftl_")) return;
         if (const Field* x = made_inside(e, f, c); x && (c.member == "__ctor_array_fwd" || ty.built_in_call(f)))
@@ -364,7 +367,7 @@ struct CxxRules {
             for (usize i = first; i < n; ++i) argument(e->args()[i]);
             // Those after '...' are stored one by one, in an argument of their own.
             if (f->ty->variadic && e->args().size() > n)
-                CxxFlow::cxx_each(e->args().back(), [&](const Expr* x) { if (x->kind == ExprKind::Assign && x->a->kind == ExprKind::Deref) argument(x->b); });
+                cxx_each(e->args().back(), [&](const Expr* x) { if (x->kind == ExprKind::Assign && x->a->kind == ExprKind::Deref) argument(x->b); });
             if (!only->allows(given) || (only->alone && alone != e)) return report(e->loc, only->says);
         }
         const bool described = c.facts && (c.facts->trusted || c.effect != CxxEffect::Unknown), built_in = ty.built_in_call(f);
@@ -781,17 +784,8 @@ struct CxxRules {
     }
 
     static const Expr* find_call(const Stmt* s, StringView prefix) {
-        if (!s) return nullptr;
         const Expr* found = nullptr;
-        std::function<void(const Expr*)> in = [&](const Expr* e) {
-            if (!e || found) return;
-            if (e->kind == ExprKind::Call && e->fn && interner().name(e->fn->name).starts_with(prefix)) return void(found = e);
-            in(e->a), in(e->b), in(e->third());
-            for (const Expr* x : e->args()) in(x);
-        };
-        in(s->expr);
-        for (const Stmt* x : s->list())
-            if (!found) found = find_call(x, prefix);
+        cxx_each(s, [&](const Expr* e) { if (!found && e->kind == ExprKind::Call && e->fn && interner().name(e->fn->name).starts_with(prefix)) found = e; });
         return found;
     }
     bool written_here(const Type* t) {
@@ -925,18 +919,9 @@ struct CxxRules {
         if (cxx_unit.sites.contains(CxxUnit::key(s->loc))) now = s->loc;
         if (s->kind == StmtKind::For && s->init) {
             const Expr* b = nullptr;
-            std::function<void(const Expr*)> in = [&](const Expr* x) {
-                if (!x || b) return;
-                if (x->kind == ExprKind::Call && x->fn && x->fn->cls && !x->args().empty() && (ty.callee(x->fn).member == cxx_range_begin || ty.callee(x->fn).member == cxx_range_end) && !diag_line_in_system_header(x->fn->loc.line)) return void(b = x);
-                in(x->a), in(x->b);
-                for (const Expr* y : x->args()) in(y);
-            };
-            std::function<void(const Stmt*)> each = [&](const Stmt* x) {
-                if (!x) return;
-                in(x->expr);
-                for (const Stmt* y : x->list()) each(y);
-            };
-            each(s->init);
+            cxx_each(s->init, [&](const Expr* x) {
+                if (!b && x->kind == ExprKind::Call && x->fn && x->fn->cls && !x->args().empty() && (ty.callee(x->fn).member == cxx_range_begin || ty.callee(x->fn).member == cxx_range_end) && !diag_line_in_system_header(x->fn->loc.line)) b = x;
+            });
             // An iterator that checks its own bounds stops a loop that runs from one container into another.
             if (const Type* it = b ? CxxTypes::result(b->fn, ty.callee(b->fn)) : nullptr; it && (it->kind == TypeKind::Ptr || ty.is(it, CxxIs::Unchecked) || !it->is_struct()))
                 cxx_unit.ranges.push_back({b->loc, CxxTypes::bare(b->fn->cls)->sd});
@@ -954,8 +939,7 @@ struct CxxRules {
         const Var* v = i < fn->params.size() ? fn->params[i] : nullptr;
         if (v && in_pack(v)) return true; // it is there to be passed on
         bool found = false;
-        std::function<void(const Expr*)> in = [&](const Expr* x) {
-            if (!x || found) return;
+        cxx_each(body, [&](const Expr* x) {
             if (x->kind == ExprKind::Call && x->fn && x->args().size() == 1 && ty.callee(x->fn).does(CxxAct::Moves) && strip(x->args()[0])->kind == ExprKind::Var
                 && strip(x->args()[0])->var == v)
                 found = true;
@@ -964,15 +948,7 @@ struct CxxRules {
             if (x->kind == ExprKind::Call && x->fn)
                 for (usize j = 0; j < min(x->args().size(), x->fn->ty->params.size()); ++j)
                     if (const Type* to = x->fn->ty->params[j]; to->kind == TypeKind::Ref && to->rref && !to->copy_in && strip(x->args()[j])->kind == ExprKind::Var && strip(x->args()[j])->var == v) found = true;
-            in(x->a), in(x->b);
-            for (const Expr* y : x->args()) in(y);
-        };
-        std::function<void(const Stmt*)> each = [&](const Stmt* s) {
-            if (!s) return;
-            in(s->expr), each(s->init), each(s->body), each(s->else_stmt());
-            for (const Stmt* x : s->list()) each(x);
-        };
-        each(body);
+        });
         return found || !v;
     }
     // What callers are checked against holds for an __unsafe function too.
@@ -1018,7 +994,7 @@ struct CxxRules {
             if (!fn->defaults[k] || to->copy_in || !ty.borrows(to)) continue;
             const Expr* d = strip(p.default_arg(const_cast<Func*>(fn), fn->defaults[k], fn->loc));
             bool made = to->kind == TypeKind::Ref && (!d->is_lvalue() || d->kind == ExprKind::Str || CxxTypes::pointee(d->ty)->is_struct() != CxxTypes::pointee(to)->is_struct());
-            CxxFlow::cxx_each(d, [&](const Expr* x) { made |= x->kind == ExprKind::Var && x->var->is_temp && ty.owns(x->ty); });
+            cxx_each(d, [&](const Expr* x) { made |= x->kind == ExprKind::Var && x->var->is_temp && ty.owns(x->ty); });
             if (made) report(ty.param_loc(fn, cxx_unit.fn(fn->loc), k), 179, "this default is a temporary, which is gone when the call returns while the result may refer to it: write an overload without the parameter");
         }
     }
@@ -1183,16 +1159,13 @@ void Parser::strict_cxx_globals() {
     if (global_init_ && global_init_->body)
         for (const Stmt* s : global_init_->body->list()) {
             const Var* first = nullptr;
-            std::function<void(const Expr*)> in = [&](const Expr* e) {
-                if (!e || first) return;
+            cxx_each(s, [&](const Expr* e) {
+                if (first) return;
                 const Expr* to = e->kind == ExprKind::Assign ? e->a : nullptr;
                 if (e->kind == ExprKind::Call && !e->args().empty()) to = CxxClassRules::bare_expr(e->args()[0]);
                 while (to && to->a && (to->kind == ExprKind::Member || to->kind == ExprKind::Cast || to->kind == ExprKind::Deref || to->kind == ExprKind::AddrOf || to->kind == ExprKind::Add)) to = to->a;
-                if (to && to->kind == ExprKind::Var && to->var->global && !interner().name(to->var->name).starts_with("__")) return void(first = to->var);
-                in(e->a), in(e->b), in(e->third());
-                for (const Expr* x : e->args()) in(x);
-            };
-            if (s) in(s->expr);
+                if (to && to->kind == ExprKind::Var && to->var->global && !interner().name(to->var->name).starts_with("__")) first = to->var;
+            });
             if (first) built.insert(first);
         }
     for (const Var* v : prog_.globals) {

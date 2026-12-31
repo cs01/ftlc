@@ -116,19 +116,6 @@
         front_end_loop(e->a), front_end_loop(e->b);
         for (const Expr* x : e->args()) front_end_loop(x);
     }
-    template <typename F> static void cxx_each(const Expr* e, const F& f) {
-        if (!e) return;
-        f(e);
-        cxx_each(e->a, f), cxx_each(e->b, f), cxx_each(e->third(), f);
-        for (const Expr* x : e->args()) cxx_each(x, f);
-        cxx_each(e->body_stmt(), f);
-    }
-    template <typename F> static void cxx_each(const Stmt* s, const F& f) {
-        if (!s) return;
-        cxx_each(s->expr, f), cxx_each(s->init, f), cxx_each(s->body, f), cxx_each(s->else_stmt(), f), cxx_each(s->step_expr(), f);
-        for (const Stmt* x : s->list()) cxx_each(x, f);
-    }
-
     const Stmt* whole = nullptr; // the function's body
     UnorderedMap<const Var*, bool> sole;
     // A std::shared_ptr made here that nothing in the function copies, moves or hands on has no other owners.
@@ -149,14 +136,10 @@
             reads += a->kind == ExprKind::AddrOf && a->a->kind == ExprKind::Var && a->a->var == v;
         });
         bool here = false;
-        std::function<void(const Stmt*)> decl = [&](const Stmt* s) {
-            if (!s || here) return;
+        cxx_each_stmt(whole, [&](const Stmt* s) {
             if (s->kind == StmtKind::Decl && s->var == v)
                 cxx_each(s->expr, [&](const Expr* x) { here |= x->kind == ExprKind::Call && x->fn && ty.callee(x->fn, x).does(CxxAct::Makes) && ty.is(CxxTypes::result(x->fn, ty.callee(x->fn, x)), CxxIs::Shared); });
-            decl(s->init), decl(s->body), decl(s->else_stmt());
-            for (const Stmt* x : s->list()) decl(x);
-        };
-        decl(whole);
+        });
         return sole[v] = here && uses == reads;
     }
 

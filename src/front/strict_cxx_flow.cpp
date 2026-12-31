@@ -73,6 +73,25 @@ struct CxxCallee {
     bool reaches() const { return std && (op == CxxOp::Star || op == CxxOp::Arrow || does(CxxAct::Reaches)); }
 };
 
+// Every expression in one, or in a statement, the outer before the inner, and every statement in one.
+template <class F> static void cxx_each_stmt(const Stmt* s, const F& f) {
+    if (!s) return;
+    f(s);
+    cxx_each_stmt(s->init, f), cxx_each_stmt(s->body, f), cxx_each_stmt(s->else_stmt(), f);
+    for (const Stmt* x : s->list()) cxx_each_stmt(x, f);
+}
+template <class F> static void cxx_each(const Stmt* s, const F& f);
+template <class F> static void cxx_each(const Expr* e, const F& f) {
+    if (!e) return;
+    f(e);
+    cxx_each(e->a, f), cxx_each(e->b, f), cxx_each(e->third(), f);
+    for (const Expr* x : e->args()) cxx_each(x, f);
+    cxx_each(e->body_stmt(), f);
+}
+template <class F> static void cxx_each(const Stmt* s, const F& f) {
+    cxx_each_stmt(s, [&](const Stmt* x) { cxx_each(x->expr, f), cxx_each(x->step_expr(), f); });
+}
+
 struct CxxTypes {
     const Parser& p;
     UnorderedMap<const StructDef*, CxxClass> classes;
@@ -1407,10 +1426,13 @@ struct CxxFlow {
             case ExprKind::InitList:
                 for (const Expr* x : e->args()) cxx_add(r.loans, value(x).loans);
                 return r;
-            case ExprKind::Syscall: // inline assembly: an operand given by address is an output
-                for (const Expr* x : e->args())
-                    if (const Expr* o = strip(x); o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var) st.unset.erase(o->a->var);
-                    else value(x);
+            case ExprKind::Syscall: // inline assembly: an operand given by address is an output, and one with '+' is read first
+                for (const Expr* x : e->args()) {
+                    const Expr* o = strip(x);
+                    const usize at = o->kind == ExprKind::AddrOf ? cxx_token(p.toks_, p.user_start_, o->a->loc) : 0;
+                    if (!at || (p.toks_[at - 2].kind == Tok::StrLit && p.lx_.strings[p.toks_[at - 2].str].contains('+'))) value(at ? o->a : x);
+                    if (at && o->a->kind == ExprKind::Var) st.unset.erase(o->a->var);
+                }
                 return r;
             default:
                 if (e->a) value(e->a);
