@@ -243,25 +243,6 @@ void Parser::strict_cxx_binary(ExprKind op, const Expr* l, const Expr* r, SrcLoc
 
 // ---- A finished function
 
-// What the walks share that read a body once, in the order it is written.
-struct CxxWritten {
-    bool by_line; // one error a line, or one a place
-    SrcLoc now{};
-    UnorderedSet<u64> told{};
-    // The first error at a place. 'covered' says that __unsafe holds there and does not matter.
-    void report(SrcLoc at, int code, const String& text, bool covered = false) {
-        if (!cxx_unit.sites.contains(CxxUnit::key(at)) && !covered) at = now; // code the front end made has no place of its own
-        if (!cxx_unit.sites.contains(CxxUnit::key(at)) || (!covered && cxx_unit.in_unsafe(at)) || diag_line_in_system_header(at.line) || !told.insert(by_line ? at.line : CxxUnit::key(at)).second) return;
-        cxx_error(at, code, text);
-    }
-    void report(SrcLoc at, const CxxSays& s) { report(at, s.code, s.text); }
-    static const Expr* strip(const Expr* e) {
-        while ((e->kind == ExprKind::Cast && e->a) || (e->kind == ExprKind::Comma && e->b)) e = e->kind == ExprKind::Cast ? e->a : e->b;
-        return e;
-    }
-    static const Expr* object(const Expr* e) { return e = strip(e), e->kind == ExprKind::AddrOf ? strip(e->a) : e; }
-};
-
 struct CxxRules : CxxWritten {
     Parser& p;
     const Func* fn;
@@ -471,7 +452,7 @@ struct CxxRules : CxxWritten {
         views_handed_on(e, f, c, first, n);
         if (c.std) iterators(e, f, c, first, n);
         if (obj ? obj->is(CxxIs::CoroutineHandle) : cxx_lib_traits(c.cls).any(CxxIs::CoroutineHandle)) return report(e->loc, 28, "nothing follows what a coroutine handle refers to: await the task, or use a generator");
-        if (c.std && ((!c.method && !f->cls && !cxx_reserved(c.member)) || (c.op == CxxOp::Call && c.ranges))) {
+        if (c.std && ((!c.method && !f->cls && !cxx_reserved(c.member)) || (c.op == CxxOp::Call && c.ranges)))
             for (usize i = first; i < n; ++i) {
                 const Type* pt = CxxTypes::pointee(f->ty->params[i]);
                 if (c.does(CxxAct::Throws) && ty.borrows(pt))
@@ -482,7 +463,6 @@ struct CxxRules : CxxWritten {
                     && !(own->kind == TypeKind::Array && c.does(CxxAct::Moves)) && !c.does(CxxAct::Size) && !(c.does(CxxAct::Makes) && ty.is(CxxTypes::result(f, c), CxxIs::Smart)))
                     return report(e->args()[i]->loc, 30, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
             }
-        }
         if ((c.ranges || (c.std && (!f->cls || (c.ctor && obj && obj->view)))) && !c.does(CxxAct::Selects, CxxAct::Moves, CxxAct::Swaps, CxxAct::Exchanges))
             for (usize i = first; i < n; ++i)
                 if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); pt->is_struct() && pt->sd && pt->sd->def_pos >= p.user_start_ && !ty.in_library(pt->sd) && !pt->sd->is_closure)

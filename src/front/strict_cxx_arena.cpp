@@ -226,9 +226,8 @@ struct CxxArena : CxxWritten {
             // An element is made aside, then put in the place the library gives for it.
             if (a->kind == ExprKind::Deref && container(e->a->ty) && !of(e->b).on.empty())
                 if (auto it = slot.find(root(a)); it != slot.end() && it->second && !container(it->second->ty)) held(it->second, now);
-            if (a->kind == ExprKind::Var && (a->var->is_temp || declared.contains(a->var))) {
+            if (a->kind == ExprKind::Var && (a->var->is_temp || declared.contains(a->var)))
                 if (Origin o = of(e->b); !o.plain()) made[a->var] = std::move(o);
-            }
         }
     }
     void stmt(const Stmt* s) {

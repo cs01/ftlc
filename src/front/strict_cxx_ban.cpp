@@ -31,6 +31,7 @@ struct CxxTokens {
 
     bool is(usize i, StringView s) const { return i < t.size() && t[i].kind == Tok::Ident && interner().name(t[i].sym) == s; }
     Tok kind(usize i) const { return i < t.size() ? t[i].kind : Tok::Eof; }
+    bool has(usize from, usize to, Tok k) const { return std::ranges::contains(t.begin() + isize(from), t.begin() + isize(max(from, to)), k, &Token::kind); }
     bool class_key(usize i) const { return kind(i) == Tok::KwStruct || kind(i) == Tok::KwClass || is(i, "union"); }
 
     usize close(usize open) const {
@@ -441,9 +442,7 @@ struct CxxTokens {
             // These run nothing.
             if (n == Tok::LParen && (k == Tok::KwSizeof || k == Tok::KwNoexcept || is(i, "decltype") || is(i, "alignof"))) {
                 usize e = close(i + 1);
-                bool body = false;
-                for (usize j = i + 2; j < e; ++j) body |= t[j].kind == Tok::LBrace;
-                if (!body) i = e;
+                if (!has(i + 2, e, Tok::LBrace)) i = e;
                 continue;
             }
             if (k == Tok::Ident && t[i].sym == S_requires) {
@@ -467,12 +466,8 @@ struct CxxTokens {
                     refuse(i, 220, "a label is not checked: use a loop with break or continue, or return");
                 if (t[i].sym == S_mutable && p != Tok::RParen)
                     refuse(i, 188, "code that shares the object as const could see a 'mutable' field change: make the method non-const, or use std::atomic");
-                if (t[i].sym == S_catch && n == Tok::LParen) {
-                    usize e = close(i + 1);
-                    bool cst = false, ref = false;
-                    for (usize j = i + 2; j < e; ++j) cst |= t[j].kind == Tok::KwConst, ref |= t[j].kind == Tok::Amp;
-                    if (ref && !cst) refuse(i + 2, 65, "the exception may still be held elsewhere: catch it by const reference");
-                }
+                if (t[i].sym == S_catch && n == Tok::LParen && has(i + 2, close(i + 1), Tok::Amp) && !has(i + 2, close(i + 1), Tok::KwConst))
+                    refuse(i + 2, 65, "the exception may still be held elsewhere: catch it by const reference");
                 if (n == Tok::LParen && is(i, "getenv")) environment(i, refuse);
                 if (is(i, "cin") && p == Tok::ColonColon && i > from + 2 && is(i - 2, "std") && !console(i, n)) refuse(i, 45, "every thread shares this stream's settings unlocked: only read a number with >>, or a line with std::getline");
                 if (cxx_plain_name(String(interner().name(t[i].sym))) == "std" && n == Tok::ColonColon && p != Tok::ColonColon) library_name(i, refuse);
@@ -758,15 +753,13 @@ struct CxxNotes {
         if (i < -1) return refuse(p, "this parameter has no 'Position': 0 is the first, and -1 the object");
         const u64 bit = u64{1} << min(i + 1, 63);
         for (const Node& x : p.in) {
-            bool yes = false;
+            bool bound = false, nullable = false;
             if (x.key == "Position") continue;
-            if (x.key == "Lifetimebound") {
-                one_of(x, {{"true", &yes}, {"false", nullptr}});
-                if (yes) f.bound |= bit;
-            } else if (x.key == "Nullability" && i >= 0) {
-                one_of(x, {{"O", &yes}, {"Optional", &yes}, {"N", nullptr}, {"Nonnull", nullptr}});
-                if (yes) f.nullable_params |= bit;
-            } else section(x, {});
+            if (x.key == "Lifetimebound") one_of(x, {{"true", &bound}, {"false", nullptr}});
+            else if (x.key == "Nullability" && i >= 0) one_of(x, {{"O", &nullable}, {"Optional", &nullable}, {"N", nullptr}, {"Nonnull", nullptr}});
+            else section(x, {});
+            if (bound) f.bound |= bit;
+            if (nullable) f.nullable_params |= bit;
         }
     }
     void one_of(const Node& x, InitList<Pair<StringView, bool*>> values) {

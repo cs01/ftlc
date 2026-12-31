@@ -1752,7 +1752,6 @@ struct CxxFlow {
             for (CxxHeld& h : in) {
                 if (!result_writes) h.loan.writes = false;
                 if (obj && c.reaches() && result_writes) {
-                    const CxxClass* made = ty.cls(CxxTypes::pointee(rt));
                     if (obj->is(CxxIs::Shared) && !ty.shareable(CxxTypes::pointee(rt))) {
                         // Nothing follows what is done through a raw pointer to it, or to the whole object another owner may change.
                         const bool handed = c.does(CxxAct::Reaches), alone = !handed && sole_owner(e->args()[self]);
@@ -2048,12 +2047,11 @@ struct CxxFlow {
         }
     }
     void null_arguments(const CxxSite& x) {
-        auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
-        if (c.method && n > self)
-            if (const Expr* o = strip(e->args()[self]); o->kind == ExprKind::Var && !by_capture(o->var)) pointer_read(o, e->loc);
+        if (x.c.method && x.n > x.self)
+            if (const Expr* o = strip(x.e->args()[x.self]); o->kind == ExprKind::Var && !by_capture(o->var)) pointer_read(o, x.e->loc);
         // f(*p) with a reference parameter is f(p) in the tree.
-        for (usize i = f->hidden; i < n; ++i)
-            if (f->ty->params[i]->kind == TypeKind::Ref) reference_from(e->args()[i]);
+        for (usize i = x.f->hidden; i < x.n; ++i)
+            if (x.f->ty->params[i]->kind == TypeKind::Ref) reference_from(x.e->args()[i]);
         taken_out(x);
     }
     // Whoever takes the value out of what a const owner holds changes it.
@@ -2136,7 +2134,7 @@ struct CxxFlow {
             if (!k || !k->keeps_all || (c.method && i == self ? f->const_method : pt->kind != TypeKind::Ref || pt->copy_in || pt->rref || !ty.param_writes(f, i))) continue;
             for (usize j = self; j < n; ++j) {
                 if (j == i || (c.ctor && j == self)) continue;
-                const CxxLoans in = gives(x, j, f->ty->params[i]->kind == TypeKind::Ref || f->ty->params[i]->kind == TypeKind::Ptr ? CxxTypes::pointee(f->ty->params[i]) : f->ty->params[i]);
+                const CxxLoans in = gives(x, j, pt->kind == TypeKind::Ref || pt->kind == TypeKind::Ptr ? CxxTypes::pointee(pt) : pt);
                 for (const CxxHeld& h : direct[i]) holds_too(h.loan.place.root, in);
             }
         }
@@ -2185,14 +2183,10 @@ struct CxxFlow {
     // The object has a new value, which borrows what 'out' says.
     CxxValue replace(const CxxSite& x, CxxLoans out) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
-        if (c.op_assign) {
-            out.clear();
-            for (usize i = first; i < n; ++i) {
-                // std::optional<std::string_view> takes a string and keeps a view of it.
-                cxx_add(out, gives(x, i, c.std && !obj->view ? CxxTypes::element_of(CxxTypes::bare(f->cls)) : CxxTypes::bare(f->cls)));
-            }
-        }
-        if (!obj || !obj->borrows) out.clear();
+        if (c.op_assign || !obj || !obj->borrows) out.clear();
+        // std::optional<std::string_view> takes a string and keeps a view of it.
+        for (usize i = first; c.op_assign && obj && obj->borrows && i < n; ++i)
+            cxx_add(out, gives(x, i, c.std && !obj->view ? CxxTypes::element_of(CxxTypes::bare(f->cls)) : CxxTypes::bare(f->cls)));
         for (const CxxHeld& h : direct[self]) {
             if (h.loan.place.path.empty()) set(h.loan.place.root, out);
             else {
