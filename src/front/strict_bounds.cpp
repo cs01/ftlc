@@ -1320,11 +1320,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
                     c.vals[i].p.known = false;
                     break;
                 }
-        if (c.pointer) {
-            if (const Ptr& fp = c.vals[fn->fp_id].p; fp.type) c.type = fp.type->fn;
-        } else if (const StrictDecl* d = p.strict_ann(fn)) {
-            c.type = d->type.fn;
-        }
+        c.type = p.strict_called(e);
         for (usize k = fn->hidden; k < args.size(); ++k)
             if (!(c.pointer && k == fn->fp_id)) c.numbers.push_back(c.vals[k].n), c.where.push_back(u32(k));
         may_call(c);

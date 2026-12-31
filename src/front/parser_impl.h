@@ -2289,6 +2289,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     };
     StrictPlace strict_place(const Expr* e) const;
     bool strict_single(const Expr* e) const;
+    void strict_temp(const Var* t, const Expr* from);     // t holds from's value, so its type says what from's does
+    const StrictFn* strict_called(const Expr* call) const; // what the called function's type says, or the pointer's
     const Func* strict_named(const Expr* e) const; // the function whose address e is
     void strict_fn_convert(const StrictType* to, const Expr* e);
     void strict_refuse(SrcLoc loc, SafeC code, const char* text) const; // unless inside __unsafe

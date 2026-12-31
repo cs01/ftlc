@@ -1228,12 +1228,31 @@ Parser::StrictPlace Parser::strict_place(const Expr* e) const {
                     return {};
                 e = e->a;
                 continue;
-            case ExprKind::Comma:
-            case ExprKind::Cond: e = e->b; continue;
+            // The second side of a conditional has to say what the first says: check() compares them.
+            case ExprKind::Cond: e = null_ptr_const(e->b) ? e->c : e->b; continue;
+            case ExprKind::Comma: e = e->b; continue;
+            case ExprKind::StmtExpr: e = e->a; continue;
             default: break;
         }
         return {t, shift};
     }
+}
+void Parser::strict_temp(const Var* t, const Expr* from) {
+    const StrictPlace p = strict_place(from);
+    if (!p.t || p.level < 0 || usize(p.level) > p.t->levels.size()) return;
+    auto* d = arena().make<StrictDecl>();
+    d->type = *p.t, d->name = t->name, d->loc = t->loc;
+    d->type.levels.erase(d->type.levels.begin(), d->type.levels.begin() + p.level);
+    strict_.vars[t] = d;
+}
+const StrictFn* Parser::strict_called(const Expr* call) const {
+    if (!call->fn) return nullptr;
+    if (call->fn->dispatcher) {
+        const StrictPlace p = strict_place(call->args()[call->fn->fp_id]);
+        return p.t ? p.t->fn : nullptr;
+    }
+    const StrictDecl* d = strict_ann(call->fn);
+    return d ? d->type.fn : nullptr;
 }
 
 // Whether this pointer is only known to point at one element: a parameter, field, global or result with no bounds written.
@@ -2363,6 +2382,11 @@ struct Parser::StrictBody {
                 }
                 break;
             }
+            case ExprKind::Cond:
+                // The result has one type, and what is called through it goes by that of the first side.
+                if (e->ty->is_ptr() && e->ty->base->kind == TypeKind::Func && !Parser::null_ptr_const(e->b) && !Parser::null_ptr_const(e->c))
+                    p.strict_fn_convert(p.strict_place(e->b).t, e->c);
+                break;
             case ExprKind::Member: member(e); break;
             case ExprKind::Div:
             case ExprKind::Rem:

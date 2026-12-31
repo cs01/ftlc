@@ -994,6 +994,7 @@ Expr* Parser::call_dispatcher(Func* d, Expr* fp, Vec<Expr*> a, SrcLoc loc) {
     Expr* pre = nullptr;
     if (d->fp_id > d->hidden && fn_ && (has_effects(fp) || any_of(a, &Parser::has_effects))) {
         Var* t = new_temp(Types::unqual(fp->ty), loc);
+        if (strict_safe) strict_temp(t, fp);
         pre = assign(var_ref(t, loc), fp);
         fp = var_ref(t, loc);
     }
