@@ -851,6 +851,7 @@ struct CxxTypes {
         if (t->kind != TypeKind::Ref && t->kind != TypeKind::Ptr) return writes(t);
         if (t->copy_in) return writes(t->base);
         const u8 cv = f->param_cv.size() == f->ty->params.size() ? f->param_cv[i] : 0;
+        if (const CxxCallee& c = callee(f); c.std && c.op_assign && i && !t->rref) return false; // o = x copies x, also as an 'U&&'
         if (is_const(t->base) || (t->pcv & 1) || t->const_pointee || (cv & (t->kind == TypeKind::Ref ? Var::obj_const : Var::pointee_const))) return false;
         return true;
     }
@@ -1708,7 +1709,7 @@ struct CxxFlow {
             // 'return *this' of a view gives the view itself.
             if (ref_result && k && k->view && CxxTypes::pointee(rt)->is_struct() && CxxTypes::pointee(rt)->sd == CxxTypes::pointee(pt)->sd && !pt->copy_in) cxx_add(in, direct[i]);
             // A reference to a view gives what the view points to, and the view itself only when the result refers to it.
-            if (!built && !(k && k->view) && !(c.ctor && CxxTypes::pointee(pt)->is_arith() && ty.of_values(f->cls)) && (!(k && k->borrows) || ref_result || k->owner || (k->facts && k->facts->noted) || (k->closure && i == self)) && !(c.ctor && (k == obj || (smart(k) && smart(obj)))))
+            if (!built && !(k && k->view) && !(c.ctor && CxxTypes::pointee(pt)->is_arith() && ty.of_values(f->cls)) && (!(k && k->borrows) || ref_result || (k->owner && !(c.ctor && c.std && !obj->view && k->is(CxxIs::BuildsPart))) || (k->facts && k->facts->noted) || (k->closure && i == self)) && !(c.ctor && (k == obj || (smart(k) && smart(obj)))))
                 for (CxxHeld h : direct[i]) {
                     if (k && k->closure && h.loan.place.root->ty->is_struct() && h.loan.place.root->ty->sd->fields.empty()) continue;
                     h.loan.place = h.loan.place.step(c.std || c.system ? CxxPlace::elem : CxxPlace::inside); // the library hands out its elements, another function anything

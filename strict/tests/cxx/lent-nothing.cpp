@@ -45,3 +45,8 @@ void v3(std::vector<Fd> &v) { for (int i = 0; i < 4; ++i) v.push_back(std::move(
 int g1(int n) { auto il = {n, n, n}; int t = 0; for (int x : il) t += x; return t; } // accepted
 int g2(int n) { std::initializer_list<int> il; il = {n, n, n}; return int(il.size()); } // refused
 int g3(int n) { std::initializer_list<int> il; { std::initializer_list<int> in = {n, n}; il = in; } return int(il.size()); } // refused
+std::unexpected<std::string_view> why(const std::string &s);
+std::expected<int, std::string_view> u1(const std::string &s) { return why(s); } // accepted
+std::expected<int, std::string_view> u2() { std::string s = "a"; return why(s); } // refused
+size_t w1(std::string s) { std::string_view a = s; std::optional<std::string_view> o; o = s; return a.size() + o->size(); } // accepted
+size_t w2(std::string s) { std::string_view a = s; std::optional<std::string> o; o = std::move(s); return a.size() + o->size(); } // refused
