@@ -24,12 +24,10 @@ spike/good/g10-virtual.cpp an element of a container is not known to be non-null
 spike/good/g50-list-pop.cpp
 spike/good/g70-insert-clamped-next.cpp
 spike/good/g72-jthread-containers.cpp
-spike/good/g79-named-lambda-algorithm.cpp
 spike/good/io-args-span.cpp
 spike/good/io-roundtrip.cpp a pointer and a count: write o << v
 spike/good/io-wc.cpp
 spike/good/lp-entry.cpp
-spike/good/lp-swap.cpp
 spike/good/pair-view-halves.cpp
 spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
 spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for

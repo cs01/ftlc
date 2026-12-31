@@ -767,7 +767,7 @@ struct CxxRules {
                 && ty.generic_writes(sd, std::ranges::any_of(f->ty->params, [&](const Type* q) { q = CxxTypes::element_of(CxxTypes::pointee(q)); return q && ty.type_writes(q); })))
                 report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
             if (!op) continue;
-            if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure))
+            if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure) && !(c.facts && c.facts->noescape >> min(i - first, usize(63)) & 1))
                 report(at, 215, "a lambda that captures by reference may be kept past the end of this function: capture by value, or loop here");
             if (c.std && !c.unsafe && sd && k && k->closure && k->borrows && !c.does(CxxAct::UsesOnce))
                 report(at, 215, "std::" + c.member + " may keep this lambda, and nothing follows what it refers to: capture by value, or write a loop");

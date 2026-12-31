@@ -813,6 +813,12 @@ struct CxxTypes {
             return x->kind == TypeKind::Ref && !x->copy_in && bare(x->base) != bare(from) && bare(x->base)->sd != bare(to)->sd && !(pointee(x)->is_struct() && bare(from)->is_struct());
         });
     }
+    // Whether a reference to a 'to' can refer to a part of this. What a pointer or view in it is to is not a part.
+    bool leads_to(const Type* t, const Type* to) {
+        const Type* one = pointee(to);
+        if (to->kind != TypeKind::Ref || !one->is_struct() || pointee(t)->sd == one->sd || !cls(t) || borrows(pointee(t)) || cls(one)->borrows) return true;
+        return any_part(pointee(t), [&](const Type* p, const CxxClass& k) { return p->sd == one->sd || k.unsafe || k.is(CxxIs::Erased, CxxIs::Function) ? Yes : Look; });
+    }
     // Moving such an element over another leaves two that can write to, and free, the same memory.
     bool writes_to_owner(const Type* t) { return is(t, CxxIs::Span) && writes(t) && owns(element_of(t)); }
     // The function that runs when the library calls this argument, if it is one.
@@ -1729,13 +1735,21 @@ struct CxxFlow {
                     if (!obj->is(CxxIs::Shared) && obj->is(CxxIs::Smart) && is_const_object(e->args()[self])) h.loan.frozen = 1;
                 }
                 if (!ref_result) h.site = e->loc;
-                if (!ref_result && c.facts)
-                    for (auto& [l, from] : c.facts->binds)
-                        if (i >= first && i - first < c.facts->params.size() && c.facts->params[i - first] == from) h.lifetime = l;
+                const u32 had = h.lifetime;
+                for (auto& [l, from] : c.facts ? c.facts->binds : Vec<Pair<u32, u32>>())
+                    if (i < first ? had ? had == from : c.facts->of_class(from) : i - first < c.facts->params.size() && c.facts->params[i - first] == from) h.lifetime = i < first && !had ? from : ref_result ? 0 : l;
             }
+            // Of what the object borrows, the result gets what is borrowed for the lifetimes it names.
+            if (i < first && c.facts && !c.facts->binds.empty())
+                std::erase_if(in, [&](const CxxHeld& h) { return ruled_out(*c.facts, inner[i], h); });
             cxx_add(out, in);
         }
         return out;
+    }
+
+    static bool ruled_out(const CxxFnFacts& facts, const CxxLoans& object, const CxxHeld& h) {
+        const auto was = std::ranges::find_if(object, [&](const CxxHeld& o) { return o.loan.place == h.loan.place && o.lifetime; });
+        return was != object.end() && std::ranges::none_of(facts.binds, [&](auto& b) { return b.second == S_this || b.second == was->lifetime; });
     }
 
     // ---- Calls
@@ -2206,6 +2220,8 @@ struct CxxFlow {
         if (c.std) return lib_flows(x, i);
         // The body, where it has been walked, says it best.
         if (auto it = cxx_unit.returned.find(x.f); it != cxx_unit.returned.end() && !x.f->is_virtual) return i < self || it->second >> min(i - self, usize(63)) & 1;
+        // A function that calls itself is still being walked.
+        if (x.f == fn && !ty.leads_to(x.f->ty->params[i], x.f->ty->base)) return false;
         // Without annotations a method's result borrows from its object, which lent() holds the body to, and from the views it is given.
         if (c.method && !c.ctor && !c.unsafe && !c.system && c.op != CxxOp::Call && !(x.obj && x.obj->closure)) return i <= self || ty.borrows(CxxTypes::pointee(x.f->ty->params[i]));
         // The author of an __unsafe function of a library says what its result borrows, or that it borrows nothing.
@@ -2784,7 +2800,7 @@ struct CxxFlow {
         if (e->kind != ExprKind::Call || !e->fn) return false;
         const CxxCallee& c = ty.callee(e->fn, e);
         const usize self = usize(max(c.sret, 0));
-        if (!c.std || e->args().size() <= self) return false;
+        if (e->args().size() <= self) return false;
         const bool eq = c.op == CxxOp::Equal || c.op == CxxOp::Unequal;
         if (!eq && c.op != CxxOp::Bool && !c.does(CxxAct::HasValue)) return false;
         if (eq && (e->args().size() != self + 2 || !null_literal(e->args()[self + 1]))) return false;
@@ -3442,6 +3458,20 @@ struct CxxFlow {
         else if (fn->ty->base->kind != TypeKind::Ref && std::ranges::find(x.path.begin() + 1, x.path.end(), u32(CxxPlace::target)) == x.path.end())
             report(at, 5, "this points into the view object itself, which may end before what it refers to: return the value");
     }
+    // A method says for which of its class's lifetimes each borrow in the result is: the field it is read from has one, and a call
+    // to such a method gives one. Anything else is the whole object, whose lifetimes keep their names.
+    void for_lifetime(const CxxHeld& h, SrcLoc at) {
+        const CxxFnFacts* said = cxx_unit.fn(fn->loc);
+        if (!said || std::ranges::none_of(said->binds, [&](auto& b) { return said->of_class(b.second); })) return;
+        const CxxClass* in = nullptr;
+        CxxPlace own = h.loan.place;
+        own.path.resize(min(own.path.size(), usize(2)));
+        const Field* f = own.path.size() > 1 ? field_of(own, &in) : nullptr;
+        const auto of = f && in->facts ? in->facts->field_lifetime.find(f->name) : UnorderedMap<u32, u32>::const_iterator();
+        const bool field = f && in->facts && of != in->facts->field_lifetime.end();
+        if (std::ranges::none_of(said->binds, [&](auto& b) { return field ? b.second == of->second && (!h.lifetime || b.first == h.lifetime) : h.lifetime ? b.second == h.lifetime : b.first == b.second; }))
+            report(at, 9, "the function's [[clang::lifetimes]] does not say that the result borrows this, so callers would not keep it alive: name the lifetime it has");
+    }
     void returns(const CxxLoans& l, SrcLoc at) {
         use(l);
         for (const CxxHeld& h : l) {
@@ -3449,6 +3479,7 @@ struct CxxFlow {
             for (usize i = 0, at = 0; i < fn->params.size(); ++i)
                 if (fn->params[i] != ret) given_back |= u64(fn->params[i] == v) << min(at++, usize(63));
             if (h.end == CxxEnd::Live && h.loan.place.from_caller()) of_view(h.loan.place, at);
+            if (v && v->name == S_this) for_lifetime(h, at);
             if (h.end == CxxEnd::Live && h.loan.place.from_caller() && !lent(v)) report(at, 215, "callers do not know that the result borrows from " + name(v) + ": annotate that parameter [[clang::lifetimebound]]");
             if (h.end == CxxEnd::Live && is_local(v) && !h.loan.place.from_caller())
                 report(h.loan.at.line ? h.loan.at : at, 215, "this returns a borrow of " + name(v) + ", which is destroyed when the function returns: return the value itself");

@@ -27,6 +27,7 @@ struct CxxFnFacts {
     u64 bound = 0;              // [[clang::lifetimebound]]: bit 0 is 'this', bit i + 1 parameter i
     u64 nullable_params = 0;    // bit i + 1: parameter i is _Nullable
     Vec<Pair<u32, u32>> binds;  // [[clang::lifetimes(name = parameter)]], as symbols
+    u64 noescape = 0;           // bit i: parameter i is [[clang::noescape]]
     Vec<Pair<int, u32>> stores; // parameter i, [[clang::lifetime_capture_by(name)]]; S_this for ..._by_this
     Vec<u32> params;            // the parameters' names
     Vec<SrcLoc> param_locs;
@@ -34,8 +35,11 @@ struct CxxFnFacts {
     bool says_borrows() const { return bound || !binds.empty(); }
     bool borrows_from(usize i) const {
         const u32 name = !i ? u32(S_this) : i <= params.size() ? params[i - 1] : 0;
+        if (!i && std::ranges::any_of(binds, [&](auto& b) { return of_class(b.second); })) return true;
         return (bound >> min(i, usize(63)) & 1) || (name && std::ranges::any_of(binds, [&](auto& b) { return b.second == name; }));
     }
+    // Whether a name in 'binds' is a lifetime of the method's class, for what its object borrows for it.
+    bool of_class(u32 name) const { return name != S_this && !std::ranges::contains(params, name); }
     // Takes on what API notes say as well.
     void add(const CxxFnFacts& n) {
         nullable |= n.nullable, nonnull |= n.nonnull, buffer |= n.buffer, trusted |= n.trusted;
