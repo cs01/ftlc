@@ -217,7 +217,7 @@ void Parser::strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc) {
     const Expr* v = e;
     while (v->kind == ExprKind::Cast || v->kind == ExprKind::AddrOf || (v->kind == ExprKind::Comma && v->b)) v = v->kind == ExprKind::Comma ? v->b : v->a;
     if (t->kind != TypeKind::Array && t->kind != TypeKind::Ptr) return;
-    const bool main_args = t->kind == TypeKind::Ptr && v->kind == ExprKind::Var && fn_ && name_of(fn_) == "main" && v->var->ty->kind == TypeKind::Ptr
+    const bool main_args = t->kind == TypeKind::Ptr && v->kind == ExprKind::Var && fn_ && CxxTypes::is_main(fn_) && v->var->ty->kind == TypeKind::Ptr
         && v->var->ty->base->kind == TypeKind::Ptr;
     if (main_args) return;
     const Type* a = v->ty;
@@ -258,13 +258,20 @@ struct CxxRules {
         return e;
     }
     // A value of this type may be any bit pattern.
-    bool any_bits(const Type* t) {
+    // 'classes' also takes a class of the program in which every byte belongs to such a field.
+    bool any_bits(const Type* t, bool classes = false) {
         t = CxxTypes::bare(t->kind == TypeKind::Ref ? t->base : t);
         while (t->kind == TypeKind::Array) t = CxxTypes::bare(t->base);
         if (const CxxClass* k = ty.cls(t)) {
+            if (classes && !k->std) {
+                i64 used = 0;
+                for (const Field& x : t->sd->fields)
+                    if (used += x.ty->size; !any_bits(x.ty, true)) return false;
+                return used == t->size && t->sd->bases.empty();
+            }
             if (!k->is(CxxIs::Array)) return false;
             for (auto& [n, a] : t->sd->bindings)
-                if (a.ty) return any_bits(a.ty);
+                if (a.ty) return any_bits(a.ty, classes);
             return !t->sd->fields.empty() && any_bits(t->sd->fields[0].ty);
         }
         if (t->is_enum) return Types::display(t).ends_with("std::byte") || Types::display(t).ends_with("byte");
@@ -291,7 +298,7 @@ struct CxxRules {
     bool vouched(const Func* f, const CxxCallee& c) {
         if (f->implicit || f->defaulted || f->runtime || c.dtor || cxx_lib_acts(c.member).any(CxxAct::Coroutine) || cxx_reserved(c.member)) return true;
         if (c.facts && (c.facts->unsafe || c.facts->trusted || c.facts->effect != CxxEffect::Unknown)) return true;
-        if (c.cls == "safe" || c.cls.starts_with("safe::")) return true;
+        if (cxx_vouched_namespace(c.cls)) return true;
         if (f->cls) {
             for (const Type* t = f->cls; t && t->is_struct() && t->sd; t = t->sd->outer)
                 if (vouched(t)) return true;
@@ -323,7 +330,7 @@ struct CxxRules {
         if (c.member == "yield_value" && !f->ty->params.empty() && ty.borrows(CxxTypes::pointee(f->ty->params.back()))) return report(e->args().back()->loc, 222, "this could point into the coroutine's own frame: yield a value");
         const usize n = min(e->args().size(), f->ty->params.size()), self = usize(max(c.sret, 0)), first = self + c.method;
         if (c.facts && c.facts->buffer) report(e->loc, 30, "'" + c.member + "' is annotated [[clang::unsafe_buffer_usage]]: call a function whose bounds are checked");
-        if (!f->cls && c.member == "main" && c.cls.empty()) report(e->loc, 153, "calling 'main' again would break what is assumed of its arguments: call another function");
+        if (CxxTypes::is_main(f)) report(e->loc, 153, "calling 'main' again would break what is assumed of its arguments: call another function");
         // Built-in == uses the addresses up; a class's own is a function that could keep one.
         for (usize i = f->hidden; !c.std && (c.op == CxxOp::Equal || c.op == CxxOp::Unequal) && i < n; ++i)
             if (const Expr* a = strip(e->args()[i]); f->ty->params[i]->kind == TypeKind::Ptr && ((a->kind == ExprKind::AddrOf && a->a->kind != ExprKind::FuncRef) || (a->kind == ExprKind::Var && a->var->ty->kind == TypeKind::Ref)))
@@ -353,6 +360,11 @@ struct CxxRules {
                     if (f->ty->params[i]->kind == TypeKind::Ptr && strip(e->args()[i])->kind != ExprKind::Int)
                         return report(e->loc, 29, "'" + c.member + "' reads or writes through a raw pointer with nothing checking its bounds: use the safe:: function of that name from <safe/fd.hpp>");
         }
+        if (c.does(CxxAct::SetsLoad) && !f->const_method) return report(e->loc, 28, "a factor that is infinite or no number leaves the table without buckets: call reserve");
+        if (c.does(CxxAct::AsBytes))
+            for (usize i = first; i < n; ++i)
+                if (const Type* el = CxxTypes::element_of(CxxTypes::pointee(f->ty->params[i])); !el || !CxxTypes::is_const(el) || !any_bits(el, true))
+                    return report(e->loc, 122, "bytes written here, or between the fields, could be no value of the elements: view a std::span<const T> of integers, floating-point numbers or std::byte");
         if (c.does(CxxAct::BitCast)) {
             bool ok = any_bits(c.sret ? CxxTypes::pointee(f->ty->params[0]) : f->ty->base);
             for (usize i = first; i < n; ++i) ok &= any_bits(f->ty->params[i]);
@@ -403,6 +415,10 @@ struct CxxRules {
         if (c.std && !c.ctor && !c.does(CxxAct::UsesOnce))
             for (usize i = first; i < n; ++i)
                 if (ty.lock(f->ty->params[i])) return report(e->args()[i]->loc, CxxTypes::lock_taken);
+        if (c.std && ((made && ty.erases(made)) || (obj && ty.erases(f->cls))))
+            for (usize i = first; i < n; ++i)
+                if (const Type* pt = f->ty->params[i]; ty.borrows(pt->kind == TypeKind::Ref ? pt->base : pt) && !literal(e->args()[i]))
+                    return report(e->args()[i]->loc, 109, "nothing would know that the std::any holds something that points elsewhere: put a value in it");
         callables(e, f, c, obj, self, first, n);
         views_handed_on(e, f, c, first, n);
         if (c.std) iterators(e, f, c, first, n);
@@ -418,10 +434,10 @@ struct CxxRules {
                     return report(e->args()[i]->loc, 30, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
             }
         }
-        if (c.std && (c.op == CxxOp::Call || !f->cls) && !c.does(CxxAct::Selects))
+        if ((c.ranges || (c.std && (!f->cls || (c.ctor && obj && obj->view)))) && !c.does(CxxAct::Selects, CxxAct::Moves, CxxAct::Swaps, CxxAct::Exchanges))
             for (usize i = first; i < n; ++i)
                 if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); pt->is_struct() && pt->sd && pt->sd->def_pos >= p.user_start_ && !ty.in_library(pt->sd) && !pt->sd->is_closure)
-                    cxx_unit.ranges.push_back({e->loc, pt->sd, false});
+                    cxx_unit.ranges.push_back({e->loc, pt->sd});
         if (made && !c.ctor)
             if (const CxxClass* k = ty.cls(made))
                 if (k->facts && k->facts->noted && k->borrows && n > first) return report(e->loc, 109, "the object may keep a pointer to an argument, and nothing follows it inside a library object: build it in a variable of its own");
@@ -664,7 +680,8 @@ struct CxxRules {
                     report(at, 188, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
                 continue;
             }
-            const bool folds = c.does(CxxAct::Folds);
+            const Func* maker = ty.called(e->args()[i], f->ty->params[i]);
+            const bool folds = c.does(CxxAct::Folds) || (c.does(CxxAct::StoresResult) && n > first + 2 && !(maker && maker->ty->params.size() == maker->hidden));
             const Expr* plain = strip(e->args()[i]);
             if (plain->kind == ExprKind::AddrOf) plain = strip(plain->a);
             if (c.std && folds && plain->kind == ExprKind::FuncRef && ty.borrows(plain->fn->ty->base) && ty.cls(CxxTypes::pointee(plain->fn->ty->base)))
@@ -793,7 +810,7 @@ struct CxxRules {
                 break;
             case ExprKind::Assign:
                 stored_callable(e);
-                if (interner().name(fn->name) == "main" && e->a->kind == ExprKind::Deref && e->a->ty->kind == TypeKind::Ptr)
+                if (CxxTypes::is_main(fn) && e->a->kind == ExprKind::Deref && e->a->ty->kind == TypeKind::Ptr)
                     report(e->loc, 57, "argv's strings are raw memory that is read for the whole program: read argv[i] into a std::string and change that");
                 break;
             case ExprKind::Div: case ExprKind::Rem:
@@ -840,7 +857,9 @@ struct CxxRules {
                 for (const Stmt* y : x->list()) each(y);
             };
             each(s->init);
-            if (b) cxx_unit.ranges.push_back({b->loc, CxxTypes::bare(b->fn->cls)->sd, true});
+            // An iterator that checks its own bounds stops a loop that runs from one container into another.
+            if (const Type* it = b ? CxxTypes::result(b->fn, ty.callee(b->fn)) : nullptr; it && (it->kind == TypeKind::Ptr || ty.is(it, CxxIs::Unchecked) || !it->is_struct()))
+                cxx_unit.ranges.push_back({b->loc, CxxTypes::bare(b->fn->cls)->sd});
         }
         if (s->expr && cxx_unit.letters.contains(s->expr)) report(s->expr->loc, letter_text);
         expr(s->expr), expr(s->step_expr());
@@ -952,7 +971,7 @@ struct CxxRules {
         for (const Var* v : fn->params) coroutine |= v && interner().name(v->name) == "__ftl_pr";
         if (coroutine) return;
         if ((fn->attrs & FnAttr::NoReturn) && falls) report(end, 227, "this function says it never returns and can: call a function that never returns on every path");
-        else if (r->kind != TypeKind::Void && !fn->is_ctor && n != "main" && falls && !fn->body_errors)
+        else if (r->kind != TypeKind::Void && !fn->is_ctor && !CxxTypes::is_main(fn) && falls && !fn->body_errors)
             report(end, 227, "this function can reach its end without returning a value: return a value on every path");
         // Library code compares objects it may hold as const, or compare with themselves.
         if (const CxxOp op = ty.callee(fn).op; op == CxxOp::Equal || op == CxxOp::Unequal || op == CxxOp::Order) {
@@ -992,26 +1011,32 @@ static bool cxx_const_table(const Var* v, int depth = 0) {
 }
 
 // The field a begin() or end() takes its iterator from: its place, or -1 when it is not plain to see.
-static i64 cxx_range_field(const Func* f, CxxTypes& ty, bool* checks) {
-    const Expr* c = nullptr;
-    std::function<void(const Expr*)> in = [&](const Expr* x) {
-        if (!x || c) return;
-        if (x->kind == ExprKind::Call && x->fn && (ty.callee(x->fn).member == cxx_range_begin || ty.callee(x->fn).member == cxx_range_end)) return void(c = x);
-        in(x->a), in(x->b);
-        for (const Expr* y : x->args()) in(y);
+// Whether all that says how much there is in this class asks one member of it: each is '{ return member.begin(); }' with its
+// own name. A class that says none of it is the range its library base is.
+static bool cxx_one_container(const Vec<Token>& t, usize from, CxxTypes& ty, const StructDef* sd, const Vec<const Func*>& all) {
+    std::function<bool(const StructDef*)> silent = [&](const StructDef* d) {
+        return ty.in_library(d) || ty.built_in(d)
+            || (std::ranges::none_of(all, [&](const Func* m) { return m->cls ? m->cls->sd == d : CxxTypes::pointee(m->ty->params.back())->sd == d; })
+                && std::ranges::all_of(d->bases, [&](const BaseSpec& b) { return !b.ty || !b.ty->sd || silent(b.ty->sd); }));
     };
-    std::function<void(const Stmt*)> each = [&](const Stmt* s) {
-        if (!s) return;
-        in(s->expr);
-        for (const Stmt* x : s->list()) each(x);
-    };
-    each(f->body);
-    if (!c) return -1;
-    *checks = c->fn->cls && ty.is(c->fn->cls, CxxIs::Counted, CxxIs::Array);
-    const Expr* o = c->args()[usize(max(ty.callee(c->fn).sret, 0))];
-    while (o->kind == ExprKind::Cast && o->a) o = o->a;
-    if (o->kind == ExprKind::AddrOf) o = o->a;
-    return o->kind == ExprKind::Member ? o->ival : -1;
+    if (silent(sd)) return true;
+    if (!sd->bases.empty()) return false;
+    u32 field = 0;
+    for (const Func* m : all) {
+        if (!m->cls) {
+            if (CxxTypes::pointee(m->ty->params.back())->sd == sd) return false;
+            continue;
+        }
+        if (m->cls->sd != sd) continue;
+        usize i = m->is_virtual ? 0 : cxx_token(t, from, m->loc);
+        while (i && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi && t[i].kind != Tok::Eof) ++i;
+        if (!i || t[i].kind != Tok::LBrace || t[++i].kind != Tok::KwReturn) return false;
+        if (t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_this) i += 2;
+        if (t[++i].kind != Tok::Ident || (field && t[i].sym != field)) return false;
+        field = t[i].sym;
+        if (t[i + 1].kind != Tok::Dot || t[i + 2].sym != m->method || t[i + 3].kind != Tok::LParen || t[i + 4].kind != Tok::RParen || t[i + 5].kind != Tok::Semi) return false;
+    }
+    return true;
 }
 
 void Parser::strict_cxx_globals() {
@@ -1021,25 +1046,22 @@ void Parser::strict_cxx_globals() {
         if (!f->body && cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && told.insert(CxxUnit::key(at)).second)
             cxx_error(at, 43, "two views in this container could point to the same memory, and changing it through one can free what the other points to: hold "
                       "read-only views, or indices");
-    for (const CxxUnit::Range& r : cxx_unit.ranges) {
-        const Func *b[2] = {}, *e[2] = {};
-        auto take = [&](const Func* m, StringView n, bool constant) {
-            if (n == cxx_range_begin) b[constant] = m;
-            if (n == cxx_range_end) e[constant] = m;
-        };
-        for (const Func* m : r.sd->methods) take(m, interner().name(m->method), m->const_method);
+    Vec<const Func*> ranged;
+    const auto counts = [](StringView n) { return std::ranges::contains(cxx_range_members, n); };
+    if (!cxx_unit.ranges.empty())
         for (const Func* m : prog_.funcs)
-            if (m && !m->cls && m->body && m->ty->params.size() == usize(m->hidden) + 1 && CxxTypes::pointee(m->ty->params.back())->is_struct() && CxxTypes::pointee(m->ty->params.back())->sd == r.sd)
-                take(m, ty.callee(m).member, CxxTypes::is_const(m->ty->params.back()->base));
-        for (int k = 0; k < 2; ++k) {
-            if (!b[k] && !e[k]) continue;
-            bool checks = false;
-            const i64 x = b[k] && b[k]->body ? cxx_range_field(b[k], ty, &checks) : -1, y = e[k] && e[k]->body ? cxx_range_field(e[k], ty, &checks) : -1;
-            // Iterators that check their own bounds stop a loop that runs from one container into another.
-            if (r.loop && checks) continue;
-            if ((!b[k] != !e[k] || (x >= 0 && y >= 0 && x != y)) && cxx_unit.sites.contains(CxxUnit::key(r.at)) && !cxx_unit.in_unsafe(r.at) && told.insert(CxxUnit::key(r.at)).second)
-                cxx_error(r.at, 37, "begin() and end() of this class come from different containers, and a loop between them runs off the first: take both from one");
-        }
+            if (m && !m->cls && !m->ty->params.empty() && m->ty->params.size() == usize(m->hidden) + 1 && CxxTypes::pointee(m->ty->params.back())->is_struct() && !ty.built_in(m) && counts(ty.callee(m).member)) ranged.push_back(m);
+    for (const CxxUnit::Range& r : cxx_unit.ranges) {
+        std::function<void(const StructDef*)> add = [&](const StructDef* sd) {
+            for (const Func* m : sd->methods)
+                if (counts(interner().name(m->method)) && !std::ranges::contains(ranged, m)) ranged.push_back(m);
+            for (const BaseSpec& b : sd->bases)
+                if (b.ty && b.ty->sd) add(b.ty->sd);
+        };
+        add(r.sd);
+        if (!cxx_unit.sites.contains(CxxUnit::key(r.at)) || cxx_unit.in_unsafe(r.at) || cxx_one_container(toks_, user_start_, ty, r.sd, ranged)) continue;
+        if (told.insert(CxxUnit::key(r.at)).second)
+            cxx_error(r.at, 37, "begin() and end() of this class could come from different containers, and a loop between them runs off the first: have each return that of one member, or use the member");
     }
     auto say = [&](SrcLoc at, int code, const char* text) {
         if (cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && !diag_line_in_system_header(at.line)) cxx_error(at, code, text);
@@ -1090,7 +1112,7 @@ void Parser::strict_cxx_globals() {
             say(vloc, 198, "this points to something that is not a constant table, which could change or end: point only to constants, or store an index");
         if (!fixed && !(v->tls && !v->undefined && t->is_arith()) && !(k && !v->undefined && k->is(CxxIs::Atomic)))
             say(vloc, 24, "any function could change this while another has a reference into it: pass it as a parameter, make it const, or use std::atomic for a number");
-        if (k && !k->std && !k->unsafe && t->sd->dtor && !t->sd->dtor->defaulted && !t->sd->dtor->implicit)
+        if (k && !k->unsafe && ty.ends_with_code(t, true))
             say(vloc, 25, "statics are destroyed in an order nothing checks, and this destructor could read one that is gone: make it a local of main");
     }
     for (const Func* f : prog_.funcs) {

@@ -97,8 +97,10 @@
             if (x->kind == ExprKind::Assign && x->a->kind == ExprKind::Var && address->kind == ExprKind::Var && x->a->var == address->var) assign(x);
         const CxxState keep = st;
         const CxxLoans l = value_quiet(address).loans;
-        for (const CxxHeld& h : l)
+        for (const CxxHeld& h : l) {
+            if (const Expr* o = strip(address); o->ty->is_ptr()) runs_destructor(o->ty->base, h.loan.place.root, e->loc);
             end([&](const CxxLoan& x) { return x.place.held_by(h.loan.place); }, h.loan.place.path.empty() && !h.loan.place.root->is_temp ? CxxEnd::Scope : CxxEnd::Changed, e->loc);
+        }
     }
 
     // ---- Iterators, which nothing checks at run time: one is read only where it was compared with its end

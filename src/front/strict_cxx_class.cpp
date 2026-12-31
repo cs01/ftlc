@@ -101,17 +101,25 @@ struct CxxClassRules {
         }
         if (!sd->bases.empty()) plain(p.toks_[sd->def_pos].loc(), "a base class");
     }
+    static bool has_field(const StructDef* sd, u32 name, int depth = 0) {
+        return std::ranges::any_of(sd->fields, [&](const Field& f) { return f.name == name; })
+            || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_field(b.ty->sd, name, depth + 1); }));
+    }
     static bool has_method(const StructDef* sd, u32 name, int depth = 0) {
         return std::ranges::any_of(sd->methods, [&](const Func* m) { return m->method == name && !m->is_static && !m->is_ctor; })
             || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_method(b.ty->sd, name, depth + 1); }));
     }
     // What a member's initializer, at tokens b to e, uses of the object: the members are built in the order they are declared.
-    void unbuilt(const StructDef* sd, usize own, usize b, usize e, const UnorderedSet<u32>& hidden) {
+    // The fields from 'own' on and the bases from 'base' on are not built.
+    void unbuilt(const StructDef* sd, usize own, usize base, usize b, usize e, const UnorderedSet<u32>& hidden) {
         const auto& t = p.toks_;
         for (usize k = b; k < e; ++k) {
             if (t[k].kind != Tok::Ident) continue;
             const bool mine = k > b + 1 && t[k - 1].kind == Tok::Arrow && t[k - 2].kind == Tok::Ident && t[k - 2].sym == S_this;
             if (!mine && (hidden.contains(t[k].sym) || t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow || t[k - 1].kind == Tok::ColonColon || t[k + 1].kind == Tok::ColonColon)) continue;
+            for (usize b = base; b < sd->bases.size(); ++b)
+                if (const Type* of = sd->bases[b].ty; of && of->sd && has_field(of->sd, t[k].sym))
+                    return say(t[k].loc(), 156, "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter");
             if (t[k + 1].kind == Tok::LParen && has_method(sd, t[k].sym)) return say(t[k].loc(), 155, "the members after this one are not built yet, and this method could read them: call it in the constructor's body");
             for (usize i = own; i < sd->fields.size(); ++i)
                 if (sd->fields[i].name == t[k].sym) return say(t[k].loc(), 156, "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter, or declare it first");
@@ -144,18 +152,25 @@ struct CxxClassRules {
                     set.insert(last);
                     usize own = 0;
                     while (own < sd->fields.size() && sd->fields[own].name != last) ++own;
-                    if (own < sd->fields.size()) {
+                    {
+                        usize base = 0;
+                        if (own < sd->fields.size()) base = sd->bases.size();
+                        else if (own = 0; last != sd->name)
+                            while (base < sd->bases.size() && !(sd->bases[base].ty && sd->bases[base].ty->sd && sd->bases[base].ty->sd->name == last)) ++base;
                         UnorderedSet<u32> params;
                         for (const Var* v : m->params)
                             if (v) params.insert(v->name);
-                        unbuilt(sd, own, i + 1, p.closer(i), params);
+                        unbuilt(sd, own, base, i + 1, p.closer(i), params);
                     }
                     i = p.closer(i) + 1;
                     while (i < t.size() && t[i].kind == Tok::Ellipsis) ++i;
                     if (i >= t.size() || t[i].kind != Tok::Comma) break;
                     ++i;
                 }
-            if (set.contains(sd->name)) continue; // another constructor does the work
+            if (set.contains(sd->name)) { // another constructor does the work
+                if (const CxxClass& k = ty.cls(sd); k.facts && !k.facts->lifetimes.empty()) say(m->loc, 8, "what this constructor's parameters are to the class's lifetimes is not followed into another constructor: set the fields here");
+                continue;
+            }
             for (const Field& x : sd->fields)
                 if (x.name && CxxTypes::bare(x.ty)->is_scalar() && !x.init && !x.init_pos && !set.contains(x.name) && !cxx_unit.in_unsafe(field_at(sd, x.name))) {
                     say(m->loc, 16, "this constructor leaves '" + String(interner().name(x.name)) + "' unset: give the field a default, or set it in the initializer list");
@@ -216,6 +231,19 @@ struct CxxClassRules {
         };
         return fits(t, 0);
     }
+    // A call through the base goes by what the base's method says its result borrows.
+    void overrides(const Func* m, const Type* base, int depth) {
+        if (!base || !base->sd || depth > 16) return;
+        static const CxxFnFacts none;
+        for (const Func* v : base->sd->methods) {
+            if (!v->is_virtual || !Parser::overrides(const_cast<Func*>(m), const_cast<Func*>(v))) continue;
+            const CxxFnFacts *a = cxx_unit.fn(m->loc), *b = cxx_unit.fn(v->loc);
+            for (usize i = 0; i <= m->ty->params.size() - m->hidden; ++i)
+                if ((a ? a : &none)->borrows_from(i) != (b ? b : &none)->borrows_from(i))
+                    return say(m->loc, 163, "a call through the base class goes by its [[clang::lifetimebound]], and this method's differ: annotate the same parameters");
+        }
+        for (const BaseSpec& b : base->sd->bases) overrides(m, b.ty, depth + 1);
+    }
     void check(const StructDef* sd) {
         const CxxClass& k = ty.cls(sd);
         const SrcLoc at = p.toks_[sd->def_pos].loc();
@@ -228,11 +256,17 @@ struct CxxClassRules {
                 const auto& t = p.toks_;
                 usize e = b;
                 while (e < t.size() && t[e].kind != Tok::Semi && t[e].kind != Tok::Comma) e = t[e].kind == Tok::LParen || t[e].kind == Tok::LBrace ? p.closer(e) + 1 : e + 1;
-                unbuilt(sd, i, b, e, {});
+                unbuilt(sd, i, sd->bases.size(), b, e, {});
             }
         if (viewing) view_members(sd);
         if (monitor(ty, sd)) guarded(sd);
+        for (const Func* m : sd->methods)
+            if (m->is_virtual && !m->implicit)
+                for (const BaseSpec& b : sd->bases) overrides(m, b.ty, 0);
         for (const BaseSpec& b : sd->bases) {
+            const CxxClass* of = b.ty ? ty.cls(b.ty) : nullptr;
+            if (k.unsafe && of && !of->unsafe) say(at, 200, "as an object of its base class, this one would no longer be known to borrow, and the base's own code could change what its __unsafe code relies on: hold it as a member");
+            if (of && of->is(CxxIs::Traits)) say(at, 185, "the library would trust this class for lengths and memory: use the standard one");
             if (b.ty && b.ty->sd && monitor(ty, b.ty->sd)) say(at, 182, "a class derived from one with a mutex could reach what the mutex guards without the lock: hold it as a member");
             if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->is(CxxIs::Resource)) say(at, 211, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
             if (const String bad = b.ty && !k.unsafe ? ty.unlisted(b.ty) : String(); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");

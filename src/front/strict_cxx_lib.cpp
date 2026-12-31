@@ -262,7 +262,7 @@ make_error_condition __builtin_constant_p _OSSwapInt16 _OSSwapInt32 __bswap_16 _
 __builtin_bswap32 __uint16_identity __uint32_identity _Exit current_exception rethrow_exception 
 uncaught_exceptions make_exception_ptr throw_with_nested rethrow_if_nested __builtin_expect __assert_rtn 
 __assert_fail __assert is_constant_evaluated __builtin_is_constant_evaluated back_inserter front_inserter 
-inserter endl flush setprecision setw setfill boolalpha fixed hex dec
+endl flush setprecision setw setfill boolalpha fixed hex dec
 )";
 
 // Methods of a container that a const one has in a second form, for reading.
@@ -334,7 +334,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Last, ".end .cend .rend .crend end cend rend crend"},
     {CxxAct::Walks, "next prev advance distance"},
     {CxxAct::Wraps, "make_move_iterator"},
-    {CxxAct::AppendsTo, "back_inserter front_inserter inserter"},
+    {CxxAct::AppendsTo, "back_inserter front_inserter"},
     {CxxAct::Finds, "find find_if lower_bound upper_bound max_element min_element search adjacent_find copy copy_n transform"},
     {CxxAct::TakesRange, ".assign .append"},
     {CxxAct::Inserts, ".insert .insert_range .insert_or_assign .emplace .emplace_hint"},
@@ -391,12 +391,15 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
         holds_alternative static_pointer_cast dynamic_pointer_cast getline abs sqrt isnan stoi ssize size print println format)"},
     {CxxAct::Folds, "accumulate reduce fold_left inner_product transform_reduce"},
     {CxxAct::ThroughPointer, "__ftl_fnptr_call"},
+    {CxxAct::StoresValue, "fill fill_n replace replace_if"},
     {CxxAct::StoresResult, "generate generate_n transform"},
     {CxxAct::Each, "for_each for_each_n"},
-    {CxxAct::Picks, "max min clamp"},
+    {CxxAct::Picks, "max min clamp .value_or"},
     {CxxAct::Binds, "bind bind_front bind_back"},
     {CxxAct::Throws, "make_exception_ptr throw_with_nested"},
     {CxxAct::BitCast, "bit_cast"},
+    {CxxAct::AsBytes, "as_bytes"},
+    {CxxAct::SetsLoad, ".max_load_factor"},
     {CxxAct::Waits, ".wait .wait_for .wait_until"},
     {CxxAct::LooksFrom, ".find .rfind .find_first_of .find_last_of .find_first_not_of .find_last_not_of"},
     {CxxAct::DefaultResource, "get_default_resource new_delete_resource"},
@@ -457,6 +460,8 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Thread, "thread jthread"},
     {CxxIs::Atomic, "atomic atomic_flag"},
     {CxxIs::Stream, "*stream"},
+    {CxxIs::Erased, "any"},
+    {CxxIs::Traits, "char_traits allocator"},
     {CxxIs::Allocator, "*polymorphic_allocator"},
     {CxxIs::Resource, "*_resource"},
     {CxxIs::Arena, "pmr::*_resource ::pmr::*_resource -*pmr::memory_resource"},
@@ -526,6 +531,15 @@ StringView cxx_public_class(StringView n) {
     return cxx_pair({{"string_view", "basic_string_view"}, {"__ftl_ustring_view", "basic_string_view"}, {"__ftl_vec_members", "vector"},
                      {"__ftl_str_members", "basic_string"}, {"__ftl_astring", "basic_string"}}, n);
 }
+
+// It is an object of a class with its name in it, or '__ranges_' and the name.
+StringView cxx_range_algorithm(StringView cls, StringView member) {
+    if (member.starts_with("__ranges_")) return member.substr(9);
+    if (cxx_operator(member) != CxxOp::Call || !cls.contains("ranges")) return {};
+    return cls.contains("__") ? cls.substr(cls.rfind("__") + 2) : member;
+}
+
+bool cxx_vouched_namespace(StringView n) { return n == "safe" || (n.starts_with("safe::") && !n.starts_with("safe::detail")); }
 
 StringView cxx_public_function(StringView n) {
     return cxx_pair({{"__ftl_sort_any", "sort"}, {"__ftl_reverse_any", "reverse"}}, n);
