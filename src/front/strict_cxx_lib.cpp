@@ -396,6 +396,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Picks, "max min clamp .value_or"},
     {CxxAct::Binds, "bind bind_front bind_back"},
     {CxxAct::Throws, "make_exception_ptr throw_with_nested"},
+    {CxxAct::Truncates, "duration_cast"},
     {CxxAct::BitCast, "bit_cast"},
     {CxxAct::AsBytes, "as_bytes"},
     {CxxAct::SetsLoad, ".max_load_factor"},
@@ -742,13 +743,31 @@ fnptr_call .*>
 
 const CxxOnlyWith* cxx_only_with(StringView name) {
     static constexpr CxxOnlyWith table[] = {
-        {"signal", "13 -2", {62, "a handler can stop any code at any point: the one use is signal(SIGPIPE, SIG_IGN)"}},
+        {"signal", "13 -2", {62, "a handler can stop any code at any point: the one use is the statement signal(SIGPIPE, SIG_IGN)"}, true},
+        {"fcntl", "_ 3; _ 4 #", {61, "other commands take a pointer or make a new descriptor: only fcntl(fd, F_GETFL) and fcntl(fd, F_SETFL, flags)"}},
+        {"setprecision", "0..1000", {28, "a huge precision overruns the library's buffer: use a constant of at most 1000, or std::format with a precision"}},
         {"sync_with_stdio", "1", {45, "std::cin can be read from several threads only while this is on: leave it"}},
         {"fflush", "stdout|stderr", {64, "any other FILE may be closed already: flush stdout or stderr"}},
     };
     for (const CxxOnlyWith& x : table)
         if (name == x.name) return &x;
     return nullptr;
+}
+bool CxxOnlyWith::allows(const Vec<CxxArgument>& given) const {
+    for (StringView rest = arguments; !rest.empty();) {
+        StringView list = cxx_word(rest, ";");
+        const bool ok = std::ranges::all_of(given, [&](const CxxArgument& a) {
+            StringView word = cxx_word(list, " ");
+            if (word == "_" || (word == "#" && a.number)) return true;
+            if (const usize to = word.find(".."); a.constant && !word.empty() && word[0] <= '9')
+                return a.value >= std::atoll(String(word).c_str()) && a.value <= std::atoll(String(to == word.npos ? word : word.substr(to + 2)).c_str());
+            while (!word.empty())
+                if (cxx_word(word, "|") == a.name) return true;
+            return false;
+        });
+        if (ok && cxx_word(list, " ").empty()) return true;
+    }
+    return false;
 }
 StringView cxx_runtime_effects(StringView n) {
     static thread_local const StringMap<StringView> table = [] {

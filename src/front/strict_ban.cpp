@@ -275,6 +275,15 @@ void strict_macro_changed(u32 name, SrcLoc loc, bool undef) {
                "use a name of your own", undef ? "undefining" : "redefining", String(interner().name(name)));
 }
 
+// What a C++ library reads to know how much it is to check. The compiler says that, not the program.
+void strict_cxx_macro(u32 name, SrcLoc loc, bool undef) {
+    const StringView n = interner().name(name);
+    const char* file;
+    u32 line;
+    if (!n.starts_with("_LIBCPP_") && !n.starts_with("_GLIBCXX_") && n != "__SAFE_CXX__") return;
+    if (map_line(loc.line, &file, &line, false); StringView(file) != "<command line>" && !diag_line_in_system_header(loc.line)) strict_macro_changed(name, loc, undef);
+}
+
 // ---- Inline assembly
 
 bool Parser::strict_register(const Var* v) const {

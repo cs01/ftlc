@@ -160,6 +160,7 @@ enum class CxxAct : u8 {
     Picks,           // gives back a reference to one of its arguments
     Binds,           // copies its arguments into its result, and nothing says which
     Throws,          // copies its argument into an exception
+    Truncates,       // makes a whole number of its argument
     BitCast, AsBytes,
     SetsLoad,        // sets how full a hash table gets, when it is given an argument
     Waits,           // for a condition variable
@@ -245,8 +246,20 @@ struct CxxSays {
     int code;
     const char* text;
 };
-// The only arguments a program may give this function of the C library, and which rule says so; none when it may give any.
-struct CxxOnlyWith { StringView name, arguments; CxxSays says; };
+struct CxxArgument {
+    bool constant, number;
+    i64 value;
+    StringView name;
+};
+// The only arguments a program may give this function, and which rule says so; none when it may give any. A list has a word for
+// each argument, and '; ' comes before another list. A word is a number, 0..9 for one from 0 to 9, names of variables with '|'
+// between them, '#' for any number or '_' for anything. 'alone' is for a call whose result nothing may use.
+struct CxxOnlyWith {
+    StringView name, arguments;
+    CxxSays says;
+    bool alone = false;
+    bool allows(const Vec<CxxArgument>& given) const;
+};
 const CxxOnlyWith* cxx_only_with(StringView name);
 bool cxx_lib_writable_form(StringView member);
 bool cxx_lib_type_listed(StringView name);

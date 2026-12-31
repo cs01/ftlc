@@ -331,6 +331,7 @@ struct CxxRules {
         return takes && CxxTypes::bare(f->ty->base)->kind != TypeKind::Ptr;
     }
 
+    const Expr* alone = nullptr; // the expression that is a statement by itself
     void call(const Expr* e) {
         const Func* f = e->fn;
         const CxxCallee& c = ty.callee(f, e);
@@ -355,14 +356,16 @@ struct CxxRules {
         // The front end makes calls of memset and memcpy itself, to clear and copy objects.
         const auto written = [&, n = interner().intern(c.member)] { return std::ranges::any_of(cxx_unit.names, [&](auto& x) { return x.second == n && x.first >> 32 == e->loc.line; }); };
         if (const CxxOnlyWith* only = !c.system && !c.std ? nullptr : cxx_only_with(c.member)) {
-            StringView rest = only->arguments;
-            for (usize i = first; i < n; ++i) {
-                const Expr* a = strip(e->args()[i]);
-                StringView allowed = cxx_word(rest, " ");
-                bool ok = a->kind == ExprKind::Int && allowed == String(std::to_string(a->ival));
-                while (!ok && a->kind == ExprKind::Var && !allowed.empty()) ok = cxx_word(allowed, "|") == interner().name(a->var->name);
-                if (!ok) return report(e->loc, only->says);
-            }
+            Vec<CxxArgument> given;
+            const auto argument = [&](const Expr* x) {
+                x = strip(x);
+                given.push_back({x->kind == ExprKind::Int, CxxTypes::bare(x->ty)->is_arith(), x->ival, x->kind == ExprKind::Var ? interner().name(x->var->name) : StringView()});
+            };
+            for (usize i = first; i < n; ++i) argument(e->args()[i]);
+            // Those after '...' are stored one by one, in an argument of their own.
+            if (f->ty->variadic && e->args().size() > n)
+                CxxFlow::cxx_each(e->args().back(), [&](const Expr* x) { if (x->kind == ExprKind::Assign && x->a->kind == ExprKind::Deref) argument(x->b); });
+            if (!only->allows(given) || (only->alone && alone != e)) return report(e->loc, only->says);
         }
         const bool described = c.facts && (c.facts->trusted || c.effect != CxxEffect::Unknown), built_in = ty.built_in_call(f);
         if (!f->cls && c.cls.empty() && c.system && !described && (built_in ? written() : f->extern_c || f->c_linkage) && !cxx_reserved(c.member) && !cxx_lib_function_listed(c.member) && !c.does(CxxAct::Raw) && !c.unsafe && c.op == CxxOp::None)
@@ -398,6 +401,10 @@ struct CxxRules {
             if (!ok) report(e->loc, 84, "std::bit_cast can make a value its type does not have here: cast only between integers, std::byte, float, double and arrays of them");
             return;
         }
+        const auto whole = [](const Type* t) { return CxxTypes::element_of(CxxTypes::pointee(t))->is_integer(); };
+        if (c.does(CxxAct::Truncates) && !(whole(CxxTypes::result(f, c)) && whole(f->ty->params.back())))
+            return report(e->loc, 28, "a floating-point count may not fit a whole number, which is undefined: convert the count yourself, once it is known to be in range");
+        if (c.std && c.effect == CxxEffect::Banned) return report(e->loc, 28, "'" + c.cls + "::" + c.member + "' cannot be used safely: use another member");
         if (c.std && c.does(CxxAct::Binds))
             return report(e->loc, 28, "nothing follows what std::" + c.member + " copies into its result: use a lambda");
         if (c.does(CxxAct::Swaps, CxxAct::Exchanges))
@@ -407,7 +414,6 @@ struct CxxRules {
             return report(e->loc, 28, "'std::" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
         if (c.std && obj && !c.ctor && !c.dtor && c.op == CxxOp::None) {
             const String last = obj->name.substr(obj->name.rfind(':') + 1);
-            if (c.effect == CxxEffect::Banned) return report(e->loc, 28, "'" + c.cls + "::" + c.member + "' cannot be used safely: use another member");
             if (CxxTypes::unknown_member(c, obj))
                 return report(e->loc, 28, "nothing is known of what '" + c.cls + "::" + c.member + "' keeps or changes: use another member");
             if (!obj->lib && !cxx_lib_type_listed(last) && !obj->view)
@@ -852,7 +858,7 @@ struct CxxRules {
                     report(e->loc, 46, "every thread shares this stream's formatting state unlocked: use std::println");
                 //@end
                 else if (const Type* t = CxxTypes::pointee(e->var->ty); e->var->global && !ty.built_in_var(e->var) && diag_line_in_system_header(e->var->loc.line)
-                    && (ty.borrows(t) || t->kind == TypeKind::Ptr || !(e->var->is_const || CxxTypes::is_const(t) || (e->var->cv & Var::obj_const))))
+                    && (ty.borrows(e->var->ty->kind == TypeKind::Ptr && !CxxTypes::constant_text(e->var) ? e->var->ty : t) || t->kind == TypeKind::Ptr || !(e->var->is_const || CxxTypes::is_const(t) || (e->var->cv & Var::obj_const))))
                     report(e->loc, 47, "every thread shares this variable of a library, and nothing follows what refers to it: call a function that returns the value");
                 break;
             case ExprKind::Member:
@@ -915,6 +921,7 @@ struct CxxRules {
                 cxx_unit.ranges.push_back({b->loc, CxxTypes::bare(b->fn->cls)->sd});
         }
         if (s->expr && cxx_unit.letters.contains(s->expr)) report(s->expr->loc, letter_text);
+        alone = s->kind == StmtKind::Expr ? s->expr : nullptr;
         expr(s->expr), expr(s->step_expr());
         stmt(s->init), stmt(s->body), stmt(s->else_stmt());
         for (const Stmt* x : s->list()) stmt(x);

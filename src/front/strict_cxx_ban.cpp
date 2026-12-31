@@ -373,6 +373,7 @@ struct CxxTokens {
 
     static CxxSays word_banned(StringView n) {
         static constexpr struct { StringView name; CxxSays says; } table[] = {
+            {"__builtin_assume", {225, "'assume' can make the compiler leave out a check: remove it, or keep it in code annotated __unsafe"}},
             {"goto", {220, "'goto' is not checked: use a loop with break or continue, or return"}},
             {"_Generic", {220, "'_Generic' is not checked: use overloads or 'if constexpr'"}},
             {"__builtin_choose_expr", {220, "'__builtin_choose_expr' is not checked: use 'if constexpr'"}},
@@ -401,7 +402,7 @@ struct CxxTokens {
             if (n == name) return says;
         if (n.starts_with("__atomic_") || n.starts_with("__c11_atomic_") || n.starts_with("__sync_"))
             return {220, "atomic builtins are not checked: use std::atomic"};
-        if (n.starts_with("__builtin_") && !cxx_lib_function_listed(n.substr(10)) && n != "__builtin_trap" && n != "__builtin_unreachable" && n != "__builtin_assume" && n != "__builtin_expect" && n != "__builtin_is_constant_evaluated")
+        if (n.starts_with("__builtin_") && !cxx_lib_function_listed(n.substr(10)) && n != "__builtin_trap" && n != "__builtin_unreachable" && n != "__builtin_expect" && n != "__builtin_is_constant_evaluated")
             return {28, "this compiler builtin is not on the list of functions known to be safe: use the library's function"};
         return {};
     }
@@ -482,7 +483,6 @@ struct CxxTokens {
                     if (ref && !cst) refuse(i + 2, 65, "the exception may still be held elsewhere: catch it by const reference");
                 }
                 if (n == Tok::LParen && is(i, "getenv")) environment(i, refuse);
-                if (n == Tok::ColonColon && kind(i + 2) == Tok::Star) refuse(i, 177, "nothing follows a pointer to a member: call the member by name, or use a lambda");
                 if (is(i, "cin") && p == Tok::ColonColon && i > from + 2 && is(i - 2, "std") && !console(i, n)) refuse(i, 45, "every thread shares this stream's settings unlocked: only read a number with >>, or a line with std::getline");
                 if (cxx_plain_name(String(interner().name(t[i].sym))) == "std" && n == Tok::ColonColon && p != Tok::ColonColon) library_name(i, refuse);
             }
@@ -524,10 +524,13 @@ struct CxxTokens {
                         break;
                     }
             }
-            // A call on this object: a declaration has a type before the name.
-            if (k == Tok::Ident && t[i].sym == S_operator && n == Tok::LBrack
-                && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn))
-                refuse(i, 150, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
+            // A declaration has a type before the name.
+            if (k == Tok::Ident && t[i].sym == S_operator) {
+                const bool called = p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn;
+                if (n == Tok::LBrack && called) refuse(i, 150, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
+                if (n == Tok::StrLit && kind(i + 2 + (kind(i + 2) == Tok::Ident)) == Tok::LParen && (called || p == Tok::ColonColon)) refuse(i, 28, "called by name, this operator can be told a length its text does not have: write the literal with its suffix");
+            }
+            if (k == Tok::ColonColon && n == Tok::Star) refuse(i, 177, "nothing follows a pointer to a member: call the member by name, or use a lambda");
             if (k == Tok::KwTemplate) own_fields(i, refuse);
             if (k == Tok::KwTemplate && n == Tok::Lt && kind(i + 2) == Tok::Gt)
                 for (usize j = i + 3; kind(j) != Tok::LBrace && kind(j) != Tok::Semi && kind(j) != Tok::Eof; ++j)

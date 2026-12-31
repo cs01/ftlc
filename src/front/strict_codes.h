@@ -68,7 +68,10 @@ inline String with_code(const String& text, StringView kind, int code) {
     return code ? text + " [" + String(kind) + String(4 - n.size(), '0') + n + "]" : text;
 }
 // C++ errors have numbers of their own (cxx_error), also where a rule serves both languages.
-inline String with_code(const String& text, SafeC code) { return with_code(text, "SC", strict_cxx ? 0 : int(code)); }
+inline String with_code(const String& text, SafeC code) {
+    if (strict_cxx) return with_code(text, "SCX", code == SafeC::TurnsOffChecks ? 225 : 0);
+    return with_code(text, "SC", int(code));
+}
 
 inline void strict_error(SrcLoc at, SafeC code, const char* text) { error(at, "{}", with_code(text, code)); }
 template <class T, class... Ts>

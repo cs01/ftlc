@@ -121,6 +121,7 @@ spike/good/view-copied-out.cpp
 spike/trap/expected-deref-error.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/std-iter-swap-end.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/std-result-cxx17-temp-deref.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/t-builtin-assume-false.cpp it traps when it runs, and --strict says so when it compiles: write if (!condition) std::abort()
 spike/trap/t-builtin-unreachable.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/t05-end-deref.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/t06-iter-arith.cpp it traps when it runs, and --strict says so when it compiles
