@@ -368,6 +368,8 @@ struct CxxFlow;
 struct CxxRules;
 struct CxxClassRules;
 
+struct FlowGraph; // front/flow_graph.cpp
+
 namespace {
 struct Deduction;
 
@@ -2198,6 +2200,11 @@ class Parser : TokenCursor, ParseState, SoftState {
     void check_moves(Func* f);
     void strict_check_function(Func* f, Stmt* body);
     void strict_ban_function(Func* f, Stmt* body);
+    bool strict_never_returns(const Func* f) const;
+    void strict_end_of_function(Func* f, Stmt* body, const FlowGraph& g);
+    enum class ReachesEnd : u8 { Never, Unnamed, Yes }; // Unnamed: only by a value that its enum has no name for
+    ReachesEnd reaches_end(const FlowGraph& g) const;
+    bool covers_enum(const Stmt* s) const;
     void strict_open_values(const Stmt* body);
     struct FlowBuilder;
     void strict_null_function(Func* f, Stmt* body, const FlowBuilder& graph);

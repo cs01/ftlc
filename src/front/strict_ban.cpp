@@ -2714,6 +2714,10 @@ void Parser::strict_open_values(const Stmt* body) {
     }}.stmt(body);
 }
 
+bool Parser::strict_never_returns(const Func* f) const {
+    return (f->attrs & FnAttr::NoReturn) || (!cxx() && one_of(name_of(f), {"exit", "_exit", "_Exit", "abort", "quick_exit"}) && !f->is_static);
+}
+
 void Parser::strict_ban_function(Func* f, Stmt* body) {
     if (!strict_rules || in_runtime() || diag_line_in_system_header(f->def_loc.line)) return;
     strict_open_values(body);
@@ -2721,23 +2725,13 @@ void Parser::strict_ban_function(Func* f, Stmt* body) {
     StrictBody b{*this, f, {}, {}};
     b.run(body);
     strict_promise_body(f, body);
-    const Type* r = f->ty->base;
-    const bool ends = (f->attrs & FnAttr::NoReturn) || (!cxx() && one_of(name_of(f), {"exit", "_exit", "_Exit", "abort", "quick_exit"}) && !f->is_static);
-    if (ends && pos_)
+    if (strict_never_returns(f) && pos_)
         EachExpr{[](const Expr*) {}, {}, [&](const Stmt* s) {
             if (s->kind == StmtKind::Return && s->loc.line)
                 strict_error(s->loc, SafeC::MissingReturn,
                              "'{}' says it never returns and this does: call a function that never returns, such as 'abort', instead",
                              String(name_of(f)));
         }}.stmt(body);
-    if (ends && falls_through(body) && pos_)
-        strict_error(toks_[pos_ - 1].loc(), SafeC::MissingReturn,
-                     "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
-                     "function that never returns, such as 'abort', on every path", String(name_of(f)));
-    else if (r->kind != TypeKind::Void && name_of(f) != "main" && falls_through(body) && pos_)
-        strict_error(toks_[pos_ - 1].loc(), SafeC::MissingReturn,
-                     "'{}' can reach its end without returning a value, and its caller would read whatever was there: return a "
-                     "value on every path", String(name_of(f)));
 }
 
 }

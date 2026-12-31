@@ -120,6 +120,7 @@ struct Edge {
     // The first statement that jumps on this way ('break', 'goto', the loop that goes round, the label fallen into), for
     // an analysis that reports where paths meet. In 'if (x) break;' the True edge has it. None at the end of an arm.
     Node by;
+    bool unnamed = false; // Default: the cases name every value of the enum, so only a number with no name goes this way
 };
 
 // The scopes of the source, outermost first. A variable may point to one of a scope around its own.

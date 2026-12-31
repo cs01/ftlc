@@ -3496,7 +3496,7 @@ struct CxxFlow {
         st.join(x.brk, s->loc);
         if (dflt) return;
         CxxState none = entry;
-        none.unnamed = covers(s); // an enum can hold a number that no case names
+        none.unnamed = p.covers_enum(s); // an enum can hold a number that no case names
         st.join(none, s->loc);
     }
     void try_block(const Stmt* s) {
@@ -3820,19 +3820,12 @@ struct CxxFlow {
         }
         return false;
     }
-    // Whether every value of the enum has a case.
-    bool covers(const Stmt* s) {
-        const Expr* e = strip(s->expr);
-        while (e->kind == ExprKind::Cast && e->a && !e->ty->is_enum) e = e->a;
-        const auto* all = e->ty->is_enum ? p.enum_scope(const_cast<Type*>(CxxTypes::bare(e->ty))) : nullptr;
-        return all && !all->empty() && std::ranges::all_of(*all, [&](auto& v) {
-            return std::ranges::any_of(s->list(), [&](const Stmt* c) { return c->expr ? v.second >= c->case_value && v.second <= c->case_hi() : v.second == c->case_value; });
-        });
-    }
+    bool stops_at_end = false; // only a value that its enum has no name for gets there, so the program stops
     // The end of a body that has to return a value. A switch that leaves values out gets there too.
     void reaches_end(SrcLoc end) {
         const Type* r = ret ? CxxTypes::pointee(ret->ty) : fn->ty->base;
-        if (st.dead || st.unnamed || frame || r->kind == TypeKind::Void || fn->is_ctor || fn->method == S_dtor || fn->body_errors || CxxTypes::is_main(fn)) return;
+        if (st.dead || frame || r->kind == TypeKind::Void || fn->is_ctor || fn->method == S_dtor || fn->body_errors || CxxTypes::is_main(fn)) return;
+        if (st.unnamed) return void(stops_at_end = true);
         report(end, 227, "this function can reach its end without returning a value: return a value on every path");
     }
     // A lambda that empties a capture finds it so the next time: its body is walked again from there. A coroutine runs once.

@@ -124,6 +124,48 @@ struct FlowGraph {
     }
 };
 
+// Whether a switch has a case for every value of its enum.
+bool Parser::covers_enum(const Stmt* s) const {
+    // C's enums are integer types that the table knows; an integer promotion hides either kind.
+    const auto values = [&](const Type* t) {
+        while (t->kind == TypeKind::Ref) t = t->base;
+        const auto* all = enum_scope(t);
+        return all || !t->unq ? all : enum_scope(t->unq);
+    };
+    const Expr* e = s->expr;
+    while (e->kind == ExprKind::Cast && e->a && !values(e->ty)) e = e->a;
+    const auto* all = values(e->ty);
+    return all && !all->empty() && std::ranges::all_of(*all, [&](auto& v) {
+        return std::ranges::any_of(s->list(), [&](const Stmt* c) { return v.second >= c->case_value && v.second <= c->case_hi(); });
+    });
+}
+
+// How control gets to a body's closing brace, a branch on a constant going one way.
+Parser::ReachesEnd Parser::reaches_end(const FlowGraph& g) const {
+    if (g.blocks.empty()) return ReachesEnd::Never;
+    Vec<u8> seen(g.blocks.size(), 0); // 1: only by an unnamed value, 2: otherwise
+    Vec<u32> work{0};
+    seen[0] = 2;
+    auto at_end = ReachesEnd::Never;
+    while (!work.empty()) {
+        const u32 i = work.back();
+        work.pop_back();
+        const Plugin::Block& b = g.blocks[i];
+        if (b.count)
+            if (const Plugin::Element& last = g.elements[b.first + b.count - 1]; last.kind == Plugin::Element::Kind::Return && !last.node)
+                at_end = max(at_end, seen[i] == 2 ? ReachesEnd::Yes : ReachesEnd::Unnamed);
+        const Expr* c = b.condition == Plugin::no_step ? nullptr : g.elements[b.condition].node.expr();
+        const bool constant = c && c->kind == ExprKind::Int;
+        for (u32 k = b.next; k < b.next + b.nexts; ++k) {
+            const Plugin::Edge& e = g.edges[k];
+            if (constant && e.kind == (c->ival ? Plugin::Edge::Kind::False : Plugin::Edge::Kind::True)) continue;
+            const u8 way = e.unnamed ? 1 : seen[i];
+            if (seen[e.to] < way) seen[e.to] = way, work.push_back(e.to);
+        }
+    }
+    return at_end;
+}
+
 struct Parser::FlowBuilder {
     using Element = Plugin::Element;
     using EK = Element::Kind;
@@ -618,7 +660,7 @@ struct Parser::FlowBuilder {
                 const Switch sw = switches.back();
                 switches.pop_back(), breaks.pop_back();
                 cur = sw.head;
-                if (!sw.has_default) edge(out, Edge::Kind::Default);
+                if (!sw.has_default) edge(out, Edge::Kind::Default), edges.back().unnamed = p.covers_enum(s);
                 cur = out;
                 return close();
             }

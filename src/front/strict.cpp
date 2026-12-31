@@ -8,6 +8,27 @@
 
 namespace Ftl {
 
+// The closing brace of a function that has to return a value, or that says it never returns.
+void Parser::strict_end_of_function(Func* f, Stmt* body, const FlowGraph& g) {
+    if (in_runtime() || diag_line_in_system_header(f->def_loc.line) || strict_unsafe(f) || !pos_) return;
+    const StringView name = interner().name(f->name);
+    const bool ends = strict_never_returns(f);
+    if (!ends && (f->ty->base->kind == TypeKind::Void || name == "main")) return;
+    const ReachesEnd how = reaches_end(g);
+    if (how == ReachesEnd::Never) return;
+    const SrcLoc at = toks_[pos_ - 1].loc();
+    // An enum can hold a number that no case names: the program stops there, as it does in C++.
+    if (how == ReachesEnd::Unnamed && body->kind == StmtKind::Block) return body->list().push_back(expr_stmt(call(runtime_func("__ftl_hard_end"), {}, at), at));
+    if (ends)
+        strict_error(at, SafeC::MissingReturn,
+                     "'{}' says it never returns and can, and its callers would run into whatever code comes next: call a "
+                     "function that never returns, such as 'abort', on every path", String(name));
+    else
+        strict_error(at, SafeC::MissingReturn,
+                     "'{}' can reach its end without returning a value, and its caller would read whatever was there: return a "
+                     "value on every path", String(name));
+}
+
 void Parser::strict_check_function(Func* f, Stmt* body) {
     if (soft_depth > 0 || !f || !body) return;
     // Each rule family has its own file and walks the body itself.
@@ -17,6 +38,7 @@ void Parser::strict_check_function(Func* f, Stmt* body) {
     FlowBuilder graph{*this, f, g};
     graph.as_written = true;
     graph.function(body);
+    strict_end_of_function(f, body, g);
     strict_null_function(f, body, graph);
     strict_tags_function(f, body);
     strict_init_function(f, body);

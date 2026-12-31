@@ -16,6 +16,8 @@ __attribute__((noinline, noreturn, cold)) void __ftl_heap_die(const char* m, lon
   __builtin_unreachable();
 }
 __attribute__((noinline, noreturn, cold)) void __ftl_hard_index_die(void) { __ftl_heap_die("FTLC: index out of range (-fhardened)\n", 38); }
+// The end of a function that has to return a value, where only an enum value that no case names gets to.
+__attribute__((noinline, noreturn, cold)) void __ftl_hard_end(void) { __ftl_heap_die("FTLC: function ended without returning a value\n", 47); }
 long __ftl_hard_index(long i, long n) {
   if ((unsigned long)i >= (unsigned long)n) __ftl_hard_index_die();
   return i;

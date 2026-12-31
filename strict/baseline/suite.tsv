@@ -423,7 +423,7 @@ sema:Sema/safe-c-private-init.c	1	4	0	0
 sema:Sema/safe-c-promise-redecl.c	1	3	0	0
 sema:Sema/safe-c-pure-const.c	1	8	0	0
 sema:Sema/safe-c-recovery-null-terminated-arg.c	1	1	0	0
-sema:Sema/safe-c-register-asm.c#ok.c	0	0	0	0
+sema:Sema/safe-c-register-asm.c#ok.c	1	0	0	1
 sema:Sema/safe-c-register-variable.c	1	6	0	0
 sema:Sema/safe-c-single-to-indexable.c	1	1	0	0
 sema:Sema/safe-c-sizeof-pointer.c	1	0	0	1

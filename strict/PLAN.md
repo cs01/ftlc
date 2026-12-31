@@ -51,6 +51,7 @@ What is left, in order:
 2. The missed C++ lines: proven bounds on containers, pmr, callables, view classes.
 3. The missed C lines are all macOS-only headers or calls; the wrong refusals are FTLC limits (24-byte pointers, no `getlogin_r`).
 4. Known stricter than Safe C: a hand-written declaration of `memset` and the like is refused; Safe C accepts one that matches the builtin.
+   A function of the program named like one of the C library with another type (`void pause(void)`) keeps the library's type in FTLC, with or without `--strict`, so it is told to return a value (`safe-c-register-asm.c`).
 5. The plugin port, `strict/PLUGIN-API.md`: graph and null done, ownership in progress, then bounds and annotations as attributes.
 6. `--strict` on `src/unity.cpp` does not finish in 40 s.
 

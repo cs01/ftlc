@@ -160,7 +160,10 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     rules.main_arguments(body);
     CxxClassRules{{false}, *this, types}.method(f, body);
     CxxArena{{false}, *this, f, types}.run(body);
-    CxxFlow{*this, f, types}.run(body, pos_ ? toks_[pos_ - 1].loc() : f->loc);
+    const SrcLoc end = pos_ ? toks_[pos_ - 1].loc() : f->loc;
+    CxxFlow flow{*this, f, types};
+    flow.run(body, end);
+    if (flow.stops_at_end && body->kind == StmtKind::Block) body->list().push_back(expr_stmt(call(runtime_func("__ftl_hard_end"), {}, end), end));
 }
 
 }
