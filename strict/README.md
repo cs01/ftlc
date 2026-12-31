@@ -210,6 +210,20 @@ Measured against the error lines that Safe C's own test files expect:
 Eight more lines aren't counted, because they need macOS functions, OpenMP, Objective-C++ or a Microsoft extension.
 [out-of-scope.txt](out-of-scope.txt) lists each one.
 
+Safe C also has larger collections of whole programs. Both compilers judge each one:
+
+| | Same verdict | Accepted, should be refused | Refused, should be accepted |
+|---|---:|---:|---:|
+| C, 1,940 programs | 1,922 | 5, each with a reason | 13, each with a reason |
+| C++, 3,351 programs | 3,303 | 4, each with a reason | 44, of which 25 with a reason |
+
+The C row is with `--strict-bounds=runtime`, where an index that isn't proven in bounds is accepted.
+
+json11, ported to Safe C++, compiles with no errors. libhydrogen2, littlefs and md4c, ported to Safe C, do too, but only with
+`--strict-bounds=runtime`: they rely on Safe C's run-time bounds checks, which FTLC doesn't have for C yet.
+
+This is a prototype. It has had holes that these numbers didn't show, and probably has more.
+
 `strict/suite.ts` prints the current numbers. A few lines in those tests are refused that should be accepted.
 
 ## Try it
