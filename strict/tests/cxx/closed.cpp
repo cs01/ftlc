@@ -26,12 +26,12 @@ int c1() { auto o = std::make_unique<int>(1); Held a{std::move(o)}; return *o; }
 int c2() { auto o = std::make_unique<int>(1); std::array<std::unique_ptr<int>, 1> a{std::move(o)}; return *o; } // refused
 int c3() { auto o = std::make_unique<int>(1); std::vector<Held> v; v.push_back({std::move(o)}); return *o; } // refused
 int c4() { auto o = std::make_unique<int>(1); Held a = {.f = std::move(o)}; return *a.f; } // accepted
-// Every write through a shared_ptr that may have other owners.
-void d1(std::shared_ptr<int> p) { *p = 4; } // refused
-void d2(std::shared_ptr<int> p) { ++*p; } // refused
-void d3(std::shared_ptr<int> p) { (*p)--; } // refused
-void d4(std::shared_ptr<Named> p) { p->n = 4; } // refused
-void d5(std::shared_ptr<Named> p) { ++p->n; } // refused
+// A number is written where it stands; whatever has an inside is not changed through a shared_ptr that may have other owners.
+void d1(std::shared_ptr<int> p) { *p = 4; } // accepted
+void d2(std::shared_ptr<int> p) { ++*p; } // accepted
+void d3(std::shared_ptr<int> p) { (*p)--; } // accepted
+void d4(std::shared_ptr<Named> p) { p->n = 4; } // accepted
+void d5(std::shared_ptr<Named> p) { ++p->n; } // accepted
 void d6() { auto p = std::make_shared<int>(1); ++*p; *p = 2; } // accepted
 void d7(std::unique_ptr<int> p) { ++*p; } // accepted
 // A pointer in a base class is a member as much as one in the class.

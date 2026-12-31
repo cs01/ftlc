@@ -83,7 +83,6 @@
     }
     // What a condition shows of sizes: st where it holds, f where it does not.
     void sizes_compared(const Expr* x, CxxState& f) {
-        if (!proving) return;
         bool empty = false;
         CxxPlace of;
         if (const Expr* o = size_of(x, &empty); o && empty) {

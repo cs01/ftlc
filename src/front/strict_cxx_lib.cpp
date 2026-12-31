@@ -93,6 +93,7 @@ mutex o b:lock,unlock,try_lock,native_handle
 shared_mutex o
 condition_variable o a:notify_one,notify_all,wait,wait_for,wait_until
 condition_variable_any o a:notify_one,notify_all,wait,wait_for,wait_until
+id o
 thread o a:joinable b:join,detach
 jthread o a:join,joinable,get_id,hardware_concurrency,swap b:detach,native_handle
 __thread_id o
@@ -172,7 +173,6 @@ multiplies o
 identity o
 ratio o
 monostate o
-in_place_type_t o
 unexpect_t o
 default_sentinel_t o
 unreachable_sentinel_t o
@@ -198,6 +198,7 @@ unsynchronized_pool_resource v i:release
 synchronized_pool_resource v i:release
 duration o a:count,zero,min,max
 time_point o a:time_since_epoch,min,max
+file_clock ? a:now
 steady_clock ? a:now
 system_clock ? a:now,to_time_t
 year o a:is_leap,ok,min,max
@@ -228,7 +229,7 @@ file_status space_info filesystem_error error_code error_condition error_categor
 ios_base locale duration time_point year month day year_month month_day year_month_day steady_clock 
 system_clock high_resolution_clock ratio numeric_limits initializer_list bitset complex 
 mersenne_twister_engine uniform_int_distribution uniform_real_distribution normal_distribution random_device 
-in_place_t in_place_type_t in_place_index_t integral_constant reverse_iterator move_iterator 
+in_place_t in_place_index_t integral_constant reverse_iterator move_iterator 
 back_insert_iterator ostream_iterator directory_iterator recursive_directory_iterator insert_return_type 
 strong_ordering weak_ordering partial_ordering
 )";
@@ -252,7 +253,7 @@ isnan isinf isfinite signbit isnormal fpclassify isgreater isgreaterequal isless
 isunordered nearbyint rint scalbn scalbln lerp isalpha isdigit isalnum isspace isupper islower isxdigit 
 ispunct isprint iscntrl toupper tolower conj arg norm proj has_single_bit popcount countl_zero countr_zero 
 countl_one countr_one bit_width bit_floor rotl rotr bit_cast as_bytes printf fprintf puts putchar fputs 
-strlen strcmp strtol strtoll strtoul strtoull strtod strtof atoi atol atoll atof abort time clock exists 
+equivalent strlen strcmp strtol strtoll strtoul strtoull strtod strtof atoi atol atoll atof abort time clock exists 
 is_directory is_regular_file file_size create_directory create_directories remove_all rename 
 temp_directory_path copy_file is_empty is_fifo is_socket is_block_file is_character_file is_other status_known hard_link_count space current_path absolute status symlink_status is_symlink last_write_time read_symlink 
 canonical weakly_canonical relative proximate getenv socket setsockopt bind connect listen accept close 
@@ -441,7 +442,8 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Single, "optional unique_ptr shared_ptr function"},
     {CxxIs::Function, "function"},
     {CxxIs::Movable, "::safe::task"},
-    {CxxIs::TakesTurns, "::safe::guarded"},
+    {CxxIs::TakesTurns, "::safe::guarded ::safe::synchronized"},
+    {CxxIs::Guard, "::safe::guard ::safe::read_guard ::safe::write_guard"},
     {CxxIs::OneThread, "function move_only_function any exception_ptr"},
     {CxxIs::BuildsPart, "tuple variant expected unexpected any pair optional"},
     {CxxIs::Repointed, "pair tuple reference_wrapper variant"},
@@ -452,7 +454,7 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Storage, "variant function expected optional array"},
     {CxxIs::OpenFields, R"(pair tuple array complex exception_ptr variant function expected optional atomic basic_istream basic_ostream
         basic_iostream basic_ios ios_base __ftl_co_* *_result *div_t)"},
-    {CxxIs::Tag, "in_place_t in_place_type_t in_place_index_t unexpect_t allocator_arg_t piecewise_construct_t"},
+    {CxxIs::Tag, "in_place_t in_place_index_t unexpect_t allocator_arg_t piecewise_construct_t"},
     {CxxIs::NullValue, "nullopt_t"},
     {CxxIs::Lock, "unique_lock lock_guard scoped_lock shared_lock"},
     {CxxIs::HandedOn, "unique_lock"},
@@ -514,7 +516,7 @@ CxxOp cxx_operator(StringView m) {
     static constexpr struct { StringView text; CxxOp op; } table[] = {
         {"=", CxxOp::Assign}, {"[]", CxxOp::Index}, {"*", CxxOp::Star}, {"->", CxxOp::Arrow}, {"()", CxxOp::Call}, {"==", CxxOp::Equal}, {"!=", CxxOp::Unequal},
         {"<", CxxOp::Order}, {">", CxxOp::Order}, {"<=", CxxOp::Order}, {">=", CxxOp::Order}, {"<=>", CxxOp::Order},
-        {"++", CxxOp::Step}, {"--", CxxOp::Step}, {"+=", CxxOp::Step}, {"-=", CxxOp::Step}, {">>", CxxOp::In}, {" bool", CxxOp::Bool}};
+        {"++", CxxOp::Step}, {"--", CxxOp::Step}, {"+=", CxxOp::Step}, {"-=", CxxOp::Step}, {">>", CxxOp::In}, {" bool", CxxOp::Bool}, {"+", CxxOp::Plus}};
     for (auto& [text, op] : table)
         if (m.substr(8) == text) return op;
     return CxxOp::Other;
@@ -580,7 +582,7 @@ lock_guard operator=
 error_code operator_bool
 bitset operator[],operator&=,operator|=,operator^=,operator~,operator==
 complex operator+=,operator-=,operator*=,operator/=,operator=
-path operator=,operator/=,c_str
+path operator=,operator/=,c_str,compare
 error_condition operator_bool
 year_month_day operator_struct_time_point
 atomic load,store,exchange,fetch_add,fetch_sub,fetch_and,fetch_or,fetch_xor,compare_exchange_strong,compare_exchange_weak,operator=,operator++,operator--,operator+=,operator-=,operator&=,operator|=,operator^=,is_lock_free
@@ -684,6 +686,7 @@ str_len_check ..r
 str_free f
 sv_eq t.t
 vec_free f
+arr::__dtor_array f.
 vec_resize n
 vec_resize_uninit n
 vec_copy nr
@@ -739,6 +742,16 @@ print_to .r.
 fnptr_call .*>
 )";
 
+const CxxOnlyWith* cxx_only_with(StringView name) {
+    static constexpr CxxOnlyWith table[] = {
+        {"signal", "13 -2", {62, "a handler can stop any code at any point: the one use is signal(SIGPIPE, SIG_IGN)"}},
+        {"sync_with_stdio", "1", {45, "std::cin can be read from several threads only while this is on: leave it"}},
+        {"fflush", "stdout|stderr", {64, "any other FILE may be closed already: flush stdout or stderr"}},
+    };
+    for (const CxxOnlyWith& x : table)
+        if (name == x.name) return &x;
+    return nullptr;
+}
 StringView cxx_runtime_effects(StringView n) {
     static thread_local const StringMap<StringView> table = [] {
         StringMap<StringView> out;

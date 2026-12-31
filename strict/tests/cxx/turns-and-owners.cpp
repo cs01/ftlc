@@ -47,8 +47,8 @@ public:
 };
 void a1(std::shared_ptr<Queue> q) { q->put(); } // accepted
 void a2(std::shared_ptr<std::atomic<int>> n) { *n = 4; } // accepted
-void a3(std::shared_ptr<Plain> p) { p->n = 4; } // refused
-void a4(std::shared_ptr<int> p) { *p = 4; } // refused
+void a3(std::shared_ptr<Plain> p) { p->n = 4; } // accepted
+void a4(std::shared_ptr<int> p) { *p = 4; } // accepted
 
 template <class T, std::size_t N> class [[gsl::Owner(T)]] Fixed {
 protected:

@@ -401,6 +401,8 @@ struct CxxTokens {
             if (n == name) return says;
         if (n.starts_with("__atomic_") || n.starts_with("__c11_atomic_") || n.starts_with("__sync_"))
             return {220, "atomic builtins are not checked: use std::atomic"};
+        if (n.starts_with("__builtin_") && !cxx_lib_function_listed(n.substr(10)) && n != "__builtin_trap" && n != "__builtin_unreachable" && n != "__builtin_assume" && n != "__builtin_expect" && n != "__builtin_is_constant_evaluated")
+            return {28, "this compiler builtin is not on the list of functions known to be safe: use the library's function"};
         return {};
     }
 

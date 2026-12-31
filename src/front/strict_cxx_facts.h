@@ -52,6 +52,7 @@ struct CxxClassFacts {
 };
 
 struct CxxUnit {
+    UnorderedMap<const void*, u64> returned; // for a function whose body has been walked, the arguments its result borrows from
     Vec<CxxFnFacts> fns;
     UnorderedMap<u64, u32> fn_at; // into fns, by the place of the name and of the token after the declarator
     // Where the unit's own tokens stand. The built-in library's code is expanded into
@@ -102,7 +103,7 @@ extern thread_local CxxUnit cxx_unit;
 // names each holds for, and a call or class of the library that no table has is refused.
 
 // Which operator a function is.
-enum class CxxOp : u8 { None, Assign, Index, Star, Arrow, Call, Equal, Unequal, Order, Step /* ++ -- += -= */, In /* >> */, Bool, Other };
+enum class CxxOp : u8 { None, Assign, Index, Star, Arrow, Call, Equal, Unequal, Order, Step /* ++ -- += -= */, In /* >> */, Bool, Plus, Other };
 CxxOp cxx_operator(StringView member);
 
 // What a call does.
@@ -203,6 +204,7 @@ enum class CxxIs : u8 {
     NullValue,     // stands for no value
     Lock, HandedOn, // a lock on a mutex; one that can be handed on
     TakesTurns,    // locks itself for each use
+    Guard,         // holds the lock of what it hands out
     Mutex, Condition, Thread, Atomic,
     Stream, Allocator, Resource, Arena, // Arena: a memory resource that frees everything at once
     CoroutineHandle, Task, Fixed, // Fixed: its members' results borrow nothing
@@ -239,14 +241,17 @@ bool cxx_vouched_namespace(StringView name);
 // What the runtime function a string or vector operation became does with each argument (strict_cxx_lib.cpp), or empty.
 bool cxx_builtin_known(StringView cls, StringView member);
 StringView cxx_runtime_effects(StringView name);
-bool cxx_lib_writable_form(StringView member);
-bool cxx_lib_type_listed(StringView name);
-bool cxx_lib_function_listed(StringView name);
-// Safe C++'s number for the mistake (SafeCXXErrors.def there), which its page of errors explains; 0 when it has none.
 struct CxxSays {
     int code;
     const char* text;
 };
+// The only arguments a program may give this function of the C library, and which rule says so; none when it may give any.
+struct CxxOnlyWith { StringView name, arguments; CxxSays says; };
+const CxxOnlyWith* cxx_only_with(StringView name);
+bool cxx_lib_writable_form(StringView member);
+bool cxx_lib_type_listed(StringView name);
+bool cxx_lib_function_listed(StringView name);
+// Safe C++'s number for the mistake (SafeCXXErrors.def there), which its page of errors explains; 0 when it has none.
 inline void cxx_error(SrcLoc at, int code, const String& text) {
     error(at, "{}", with_code(text, "SCX", code));
 }
