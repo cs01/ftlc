@@ -30,6 +30,12 @@ struct CxxFnFacts {
     Vec<Pair<int, u32>> stores; // parameter i, [[clang::lifetime_capture_by(name)]]; S_this for ..._by_this
     Vec<u32> params;            // the parameters' names
     Vec<SrcLoc> param_locs;
+    // Whether the annotations say what the result borrows, and whether that is from the object (0) or parameter i - 1.
+    bool says_borrows() const { return bound || !binds.empty(); }
+    bool borrows_from(usize i) const {
+        const u32 name = !i ? u32(S_this) : i <= params.size() ? params[i - 1] : 0;
+        return (bound >> min(i, usize(63)) & 1) || (name && std::ranges::any_of(binds, [&](auto& b) { return b.second == name; }));
+    }
     // Takes on what API notes say as well.
     void add(const CxxFnFacts& n) {
         nullable |= n.nullable, nonnull |= n.nonnull, buffer |= n.buffer, trusted |= n.trusted;
@@ -58,7 +64,6 @@ struct CxxUnit {
     struct Range {
         SrcLoc at;
         const StructDef* sd;
-        bool loop;
     };
     Vec<Range> ranges;
     Vec<Pair<SrcLoc, const Func*>> unseen; // calls whose result is judged by type unless the function's body is checked
@@ -138,6 +143,7 @@ enum class CxxAct : u8 {
     PointsAt,        // hands out a raw pointer to an object or a text, which is no position
     HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing
     Terminated,      // its result is text that ends in a zero
+    Lasting,         // ... and that nothing the program does with its objects frees
     Address,         // the address of its argument
     Makes,           // makes an object from its arguments
     Selects,         // hands out a part of a tuple or variant
@@ -146,12 +152,15 @@ enum class CxxAct : u8 {
     Writes,          // writes through an iterator or a reference it is given
     Calm,            // runs no code of the elements
     Folds,           // stores what the function returns, and gives it back to the function
+    ThroughPointer,  // calls what a function pointer is to
+    StoresValue,     // copies its last argument into the elements
     StoresResult,    // puts what the function returns into the elements
     Each,            // calls the function with one element at a time
     Picks,           // gives back a reference to one of its arguments
     Binds,           // copies its arguments into its result, and nothing says which
     Throws,          // copies its argument into an exception
-    BitCast,
+    BitCast, AsBytes,
+    SetsLoad,        // sets how full a hash table gets, when it is given an argument
     Waits,           // for a condition variable
     LooksFrom,       // a search in text, with the place to start at before the length
     DefaultResource,
@@ -178,6 +187,8 @@ enum class CxxIs : u8 {
     Inline,        // has its elements in itself, so changing it frees only what they free
     Single,        // holds one value at most
     Function,      // keeps something to call
+    Erased,        // holds a value of any type
+    Traits,        // says what the library is to believe about its elements
     OneThread,     // holds what nothing says the type of, so it stays on its thread
     Movable,       // goes to another thread when the types it is made for may, whatever its fields are
     BuildsPart,    // hands its constructor's arguments to a constructor of what it holds
@@ -209,6 +220,8 @@ inline CxxActs cxx_lib_acts(StringView function) { return cxx_lib_acts({}, funct
 CxxTraits cxx_lib_traits(StringView full);
 // The methods a range-for calls, on a class of the program too.
 inline constexpr StringView cxx_range_begin = "begin", cxx_range_end = "end";
+// What says how much there is in a range of the program's own.
+inline constexpr StringView cxx_range_members[] = {cxx_range_begin, cxx_range_end, "cbegin", "cend", "rbegin", "rend", "crbegin", "crend", "size", "ssize", "data", "cdata", "empty"};
 
 struct CxxLibClass {
     char kind = '?'; // o owns what it holds, n holds a borrow, v a view, w a view of what never changes, ? nothing known
@@ -218,6 +231,10 @@ const CxxLibClass* cxx_lib_class(StringView name);
 // The standard name of what the built-in library calls something else, or empty.
 StringView cxx_public_class(StringView name);
 StringView cxx_public_function(StringView name);
+// The name of the algorithm of std::ranges that a call is to, or empty.
+StringView cxx_range_algorithm(StringView cls, StringView member);
+// A function in this namespace is what checked code is to call.
+bool cxx_vouched_namespace(StringView name);
 // What the runtime function a string or vector operation became does with each argument (strict_cxx_lib.cpp), or empty.
 bool cxx_builtin_known(StringView cls, StringView member);
 StringView cxx_runtime_effects(StringView name);

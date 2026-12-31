@@ -254,7 +254,7 @@ ispunct isprint iscntrl toupper tolower conj arg norm proj has_single_bit popcou
 countl_one countr_one bit_width bit_floor rotl rotr bit_cast as_bytes printf fprintf puts putchar fputs 
 strlen strcmp strtol strtoll strtoul strtoull strtod strtof atoi atol atoll atof abort time clock exists 
 is_directory is_regular_file file_size create_directory create_directories remove_all rename 
-temp_directory_path copy_file is_empty absolute status symlink_status is_symlink last_write_time read_symlink 
+temp_directory_path copy_file is_empty is_fifo is_socket is_block_file is_character_file is_other status_known hard_link_count space current_path absolute status symlink_status is_symlink last_write_time read_symlink 
 canonical weakly_canonical relative proximate getenv socket setsockopt bind connect listen accept close 
 shutdown htons htonl ntohs ntohl inet_pton send recv read write getsockopt getpeername getsockname inet_ntop 
 poll fcntl signal fflush __error __errno_location generic_category system_category make_error_code 
@@ -262,7 +262,7 @@ make_error_condition __builtin_constant_p _OSSwapInt16 _OSSwapInt32 __bswap_16 _
 __builtin_bswap32 __uint16_identity __uint32_identity _Exit current_exception rethrow_exception 
 uncaught_exceptions make_exception_ptr throw_with_nested rethrow_if_nested __builtin_expect __assert_rtn 
 __assert_fail __assert is_constant_evaluated __builtin_is_constant_evaluated back_inserter front_inserter 
-inserter endl flush setprecision setw setfill boolalpha fixed hex dec
+endl flush setprecision setw setfill boolalpha fixed hex dec
 )";
 
 // Methods of a container that a const one has in a second form, for reading.
@@ -334,7 +334,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Last, ".end .cend .rend .crend end cend rend crend"},
     {CxxAct::Walks, "next prev advance distance"},
     {CxxAct::Wraps, "make_move_iterator"},
-    {CxxAct::AppendsTo, "back_inserter front_inserter inserter"},
+    {CxxAct::AppendsTo, "back_inserter front_inserter"},
     {CxxAct::Finds, "find find_if lower_bound upper_bound max_element min_element search adjacent_find copy copy_n transform"},
     {CxxAct::TakesRange, ".assign .append"},
     {CxxAct::Inserts, ".insert .insert_range .insert_or_assign .emplace .emplace_hint"},
@@ -371,7 +371,8 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::PointsAt, ".get .release .c_str .what .address"},
     {CxxAct::HasValue, ".has_value"},
     {CxxAct::MayBeEmpty, ".lock dynamic_pointer_cast"},
-    {CxxAct::Terminated, ".c_str __ftl_str_cstr"},
+    {CxxAct::Terminated, ".c_str __ftl_str_cstr .what .file_name .function_name getenv"},
+    {CxxAct::Lasting, ".file_name .function_name getenv"},
     {CxxAct::Address, "to_address addressof"},
     {CxxAct::Makes, "make_unique make_shared allocate_shared make_optional make_pair make_tuple"},
     {CxxAct::Selects, "get get_if __ftl_bad_variant"},
@@ -389,12 +390,16 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Calm, R"(move forward as_const make_unique make_shared make_optional make_pair make_tuple tie swap exchange to_string get get_if
         holds_alternative static_pointer_cast dynamic_pointer_cast getline abs sqrt isnan stoi ssize size print println format)"},
     {CxxAct::Folds, "accumulate reduce fold_left inner_product transform_reduce"},
+    {CxxAct::ThroughPointer, "__ftl_fnptr_call"},
+    {CxxAct::StoresValue, "fill fill_n replace replace_if"},
     {CxxAct::StoresResult, "generate generate_n transform"},
     {CxxAct::Each, "for_each for_each_n"},
-    {CxxAct::Picks, "max min clamp"},
+    {CxxAct::Picks, "max min clamp .value_or"},
     {CxxAct::Binds, "bind bind_front bind_back"},
     {CxxAct::Throws, "make_exception_ptr throw_with_nested"},
     {CxxAct::BitCast, "bit_cast"},
+    {CxxAct::AsBytes, "as_bytes"},
+    {CxxAct::SetsLoad, ".max_load_factor"},
     {CxxAct::Waits, ".wait .wait_for .wait_until"},
     {CxxAct::LooksFrom, ".find .rfind .find_first_of .find_last_of .find_first_not_of .find_last_not_of"},
     {CxxAct::DefaultResource, "get_default_resource new_delete_resource"},
@@ -455,6 +460,8 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Thread, "thread jthread"},
     {CxxIs::Atomic, "atomic atomic_flag"},
     {CxxIs::Stream, "*stream"},
+    {CxxIs::Erased, "any"},
+    {CxxIs::Traits, "char_traits allocator"},
     {CxxIs::Allocator, "*polymorphic_allocator"},
     {CxxIs::Resource, "*_resource"},
     {CxxIs::Arena, "pmr::*_resource ::pmr::*_resource -*pmr::memory_resource"},
@@ -525,6 +532,15 @@ StringView cxx_public_class(StringView n) {
                      {"__ftl_str_members", "basic_string"}, {"__ftl_astring", "basic_string"}}, n);
 }
 
+// It is an object of a class with its name in it, or '__ranges_' and the name.
+StringView cxx_range_algorithm(StringView cls, StringView member) {
+    if (member.starts_with("__ranges_")) return member.substr(9);
+    if (cxx_operator(member) != CxxOp::Call || !cls.contains("ranges")) return {};
+    return cls.contains("__") ? cls.substr(cls.rfind("__") + 2) : member;
+}
+
+bool cxx_vouched_namespace(StringView n) { return n == "safe" || (n.starts_with("safe::") && !n.starts_with("safe::detail")); }
+
 StringView cxx_public_function(StringView n) {
     return cxx_pair({{"__ftl_sort_any", "sort"}, {"__ftl_reverse_any", "reverse"}}, n);
 }
@@ -564,6 +580,8 @@ error_code operator_bool
 bitset operator[],operator&=,operator|=,operator^=,operator~,operator==
 complex operator+=,operator-=,operator*=,operator/=,operator=
 path operator=,operator/=,c_str
+error_condition operator_bool
+year_month_day operator_struct_time_point
 atomic load,store,exchange,fetch_add,fetch_sub,fetch_and,fetch_or,fetch_xor,compare_exchange_strong,compare_exchange_weak,operator=,operator++,operator--,operator+=,operator-=,operator&=,operator|=,operator^=,is_lock_free
 duration operator+=,operator-=,operator++,operator--,operator*=,operator/=,operator-,operator+
 time_point operator+=,operator-=,operator++,operator--
@@ -609,6 +627,8 @@ bool cxx_builtin_known(StringView cls, StringView member) {
     const usize type = member.find('<', member.starts_with("operator") ? 11 : 0);
     if (member.starts_with("operator<<<")) member = "operator<<";
     else if (type != StringView::npos) member = member.substr(0, type);
+    static constexpr StringView reads_only[] = {"operator==", "operator!=", "operator<", "operator>", "operator<=", "operator>=", "operator<=>", "what"};
+    if (std::ranges::contains(reads_only, member)) return true;
     // Comparisons and arithmetic of two values. 'range | view' is no arithmetic, and nothing says what a view keeps.
     if ((cls.empty() || cls == "chrono" || cls == "filesystem") && member.starts_with("operator") && member != "operator|") return true;
     if (cls.empty() && member.starts_with("__ranges_")) return cxx_lib_function_listed(member.substr(9));
@@ -625,7 +645,7 @@ bool cxx_builtin_known(StringView cls, StringView member) {
 // What each runtime function does with its arguments, by letters.
 // n: an object given a new value, o: one changed, f: one destroyed, p: elements written or destroyed,
 // r: only read, t: text only read, by address and then length, z: text only read up to its terminator, R: an object only read whose elements the result points to, '.': a number. Then '>': the result points
-// into the arguments; 0: a count of zero empties the object; *: all the others are read.
+// into the arguments; F: a field of the function object that is called; 0: a count of zero empties the object; *: all the others are read.
 static constexpr StringView cxx_runtime_table = R"(
 str_set nt
 str_copy nr
@@ -692,7 +712,7 @@ exc_end .
 fmt_capture_begin n
 fmt_end .
 callable_manage ...
-function_call ..*>
+function_call F.*>
 bad_variant .
 fmt_str t.....
 fmt_int .
@@ -711,6 +731,11 @@ put_fmt_int .
 put_fmt_i32 .
 put_fmt_f64 .
 put_i32 .
+guard_acquire .
+guard_release ..
+alloc .
+print_to .r.
+fnptr_call .*>
 )";
 
 StringView cxx_runtime_effects(StringView n) {

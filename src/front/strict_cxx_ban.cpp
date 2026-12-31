@@ -509,6 +509,7 @@ struct CxxTokens {
                 && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn))
                 refuse(i, 150, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
             if (k == Tok::KwTemplate) own_fields(i, refuse);
+            if ((k == Tok::Dot || k == Tok::Arrow) && n == Tok::Tilde) refuse(i, 119, "the object is destroyed again where it ends: use a block, or std::optional and reset()");
             if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, 220, "an expansion statement is not checked: use a loop or a fold");
         }
     }
