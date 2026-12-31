@@ -1968,6 +1968,7 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
                 strict_error(args[next]->loc.line ? args[next]->loc : loc, SafeC::FormatString,
                              "{}", "'%ls' reads wide characters until a terminator, and nothing shows this has one: "
                              "convert the text to 'char' first, or write its characters with 'fputwc'");
+            if (i < f.size() && f[i] == 's' && next < args.size()) strict_.texts.insert(strip(args[next]));
             const Expr* text = star && i < f.size() && f[i] == 's' && next < args.size() ? args[next] : nullptr;
             ++next;
             if (text && strip(text)->kind != ExprKind::Str) {

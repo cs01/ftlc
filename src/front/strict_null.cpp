@@ -802,35 +802,17 @@ struct NullFlow {
         if (!c.pointer) return notes.param(c.fn, i);
         return c.through && i < c.through->params.size() ? &c.through->params[i] : nullptr;
     }
-    // System headers rarely say which parameters accept null, so there only a
-    // written annotation or a function known to need the pointer counts.
-    static bool libc_needs(StringView n, usize i) {
-        struct Row {
-            StringView name;
-            u32 mask;
-        };
-        static constexpr Row rows[] = {
-            {"fclose", 1},  {"fgetc", 1},   {"getc", 1},    {"feof", 1},     {"ferror", 1},  {"clearerr", 1}, {"fileno", 1},
-            {"ftell", 1},   {"rewind", 1},  {"fseek", 1},   {"fputc", 2},    {"putc", 2},    {"ungetc", 2},   {"fputs", 3},
-            {"fopen", 3},   {"rename", 3},  {"fgets", 5},   {"fread", 9},    {"fwrite", 9},  {"printf", 1},   {"scanf", 1},
-            {"puts", 1},    {"remove", 1},  {"fprintf", 3}, {"vfprintf", 3}, {"fscanf", 3},  {"sprintf", 3},  {"sscanf", 3},
-            {"snprintf", 4}, {"vsnprintf", 4}, {"strlen", 1}, {"strnlen", 1}, {"strdup", 1}, {"strndup", 1},  {"strchr", 1},
-            {"strrchr", 1}, {"strcmp", 3},  {"strncmp", 3}, {"strcasecmp", 3}, {"strncasecmp", 3}, {"strcpy", 3}, {"strncpy", 3},
-            {"strcat", 3},  {"strncat", 3}, {"strstr", 3},  {"strpbrk", 3},  {"strspn", 3},  {"strcspn", 3},  {"strtok", 2},
-            {"memcpy", 3},  {"memmove", 3}, {"memcmp", 3},  {"memset", 1},   {"memchr", 1},  {"atoi", 1},     {"atol", 1},
-            {"atoll", 1},   {"atof", 1},    {"strtol", 1},  {"strtoul", 1},  {"strtoll", 1}, {"strtoull", 1}, {"strtod", 1},
-            {"strtof", 1},  {"strtold", 1}, {"getenv", 1},  {"setenv", 3},   {"unsetenv", 1}, {"opendir", 1}, {"closedir", 1},
-            {"readdir", 1}, {"open", 1},    {"access", 1},  {"unlink", 1},   {"rmdir", 1},   {"mkdir", 1},    {"chdir", 1},
-            {"stat", 3},    {"lstat", 3},   {"fstat", 2},   {"mktime", 1}, {"timegm", 1},
-        };
-        auto r = find(rows, n, &Row::name);
-        return r != std::end(rows) && i < 32 && (r->mask >> i & 1);
-    }
     bool needs(const Callee& c, usize i, int level) const {
         const StrictType* t = param(c, i);
         const bool wrote = t && usize(level) < t->levels.size()
             && (t->levels[usize(level)].has(Ann::Nonnull) || written(t, level) != NonNull);
-        if (c.system && !wrote) return level == 0 && libc_needs(c.name, i);
+        // System headers rarely say which parameters accept null: a written annotation counts, and for a function strict_libc.h
+        // has a row for, what that says.
+        if (c.system && !wrote) {
+            const Libc::Fn* f = level == 0 ? Libc::find(c.name) : nullptr;
+            const Libc::Memory* m = f ? Libc::memory(f, i) : nullptr;
+            return f && !(m && m->null);
+        }
         return written(t, level) == NonNull;
     }
 
@@ -1113,6 +1095,11 @@ struct NullFlow {
         if (e) check_function_type(e, global->ann, global->type, global->loc);
     }
 
+    // e has the value v, and a '%s' may read it.
+    void printed(const Expr* e, const NullValue& v) {
+        if (v.null == MayBeNull && notes.tables().texts.contains(e))
+            report(e->loc, SafeC::MayBeNull, "{} may be null here, and {} reads a string; test it first", named(e), "'%s'");
+    }
     void step(u32 i, NullState& state, bool last) {
         const Element& s = in.elements[i];
         const bool scope = s.kind == EK::ScopeStart || s.kind == EK::ScopeEnd || s.kind == EK::TempEnd;
@@ -1153,10 +1140,13 @@ struct NullFlow {
                 if (on[0] != none) returns(global ? global->init : s.node.stmt()->expr, s.node.loc(), take(on[0]));
                 return;
             case EK::Merge: // its arms left the value here
+                if (const NullValue* x = st->vals.get(i)) printed(e, *x);
+                return;
             case EK::ScopeStart:
             case EK::ScopeEnd:
             case EK::TempEnd: return;
         }
+        printed(e, v);
         if (s.used) st->vals.set(i, std::move(v));
     }
 
