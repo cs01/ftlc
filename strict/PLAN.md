@@ -193,3 +193,9 @@ Whole programs from Safe C's and Safe C++'s other collections, judged by both co
 | C++, `replay` | 472 | 137 | 7 | 78 |
 
 json11, ported to Safe C++, has 9 errors under `--strict` and none under Safe C++.
+
+## Real C projects (2026-12-30)
+
+Ports to Safe C, both compilers with run-time bounds. libhydrogen2, littlefs' lfs_util.c and xxhash.c have no error under
+either. Files clean under Safe C with errors under `--strict`: lfs.c 28, md4c.c 84, md4c-html.c 35, entity.c 31. Most come from one
+cause: a project's own copy of safec.h is taken for a redefinition. Next: strict/ports.sh as a gate, then those files at 0.
