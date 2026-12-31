@@ -427,7 +427,7 @@ void OwnFlow::cast(u32 res) {
         if (const OwnSlot* q = param_slot(ins(src).in[0]); q && r.callback_users.contains(q->var)) return void(vals[res] = v);
     // Nothing turns bytes back into a struct, except one that any bytes are a value of.
     const bool view = (OwnRules::byte(ft) && fits_bytes(tt)) || (fits_bytes(ft) && OwnRules::byte(tt));
-    const bool bytes = !fsd || (to_void && r.mine(fsd));
+    const bool bytes = !fsd || (to_void && (r.mine(fsd) || p.is_rt_scalar(const_cast<Type*>(ft)))); // a complex number is a struct to the front end
     if (!owners_in_from && !r.has_owners(to) && (view || (bytes && !OwnRules::rec(tt))) && v.k != OwnVal::Owner) return lend(OwnVal::Pointer);
     if (in_unsafe_block() && vouched(src)) return;
     fail(SafeC::NotTheOwner, "this pointer is converted to a different type, which --strict has no ownership rule for; convert it inside '__unsafe'");
