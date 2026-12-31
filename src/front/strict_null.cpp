@@ -712,8 +712,10 @@ struct NullFlow {
     struct Leaves {
         NullFlow& a;
         Span<const u32> steps;
+        // Taken one by one, each moves all that wait behind it: a table of thousands is taken at once.
+        Vec<NullValue> all = {};
         usize i = 0;
-        NullValue next() { return a.take(steps[i++]); }
+        NullValue next() { return all.empty() ? a.take(steps[i++]) : std::move(all[i++]); }
     };
     static void skip_leaves(const Expr* list, Leaves& leaf) {
         for (const Expr* x : list->args())
@@ -1040,13 +1042,17 @@ struct NullFlow {
             else lv = to.node.expr(), at = place_of(on[0]);
         }
         Leaves leaf{*this, on.subspan(1)};
+        // Filling in a struct that is followed can change what the values after it say.
+        const auto at_once = [&](const Type* t) { if (!at || !t->is_struct()) leaf.all = st->vals.take(leaf.steps); };
         if (e->kind != ExprKind::InitList) return void(leaf.next());
-        if (global && e == global->init) return init_list(e, global->type, global->ann, 0, global->var && global->var->is_const, leaf);
+        if (global && e == global->init) return at_once(global->type), init_list(e, global->type, global->ann, 0, global->var && global->var->is_const, leaf);
         if (lv) store_forgets(lv, at);
         const bool var = lv && lv->kind == ExprKind::Var;
         if (var) v = lv->var;
         const StrictDecl* d = v ? notes.of(v) : nullptr;
-        init_list(e, v ? v->ty : lv ? lv->ty : e->ty, d ? &d->type : nullptr, at, v && v->is_const, leaf);
+        const Type* t = v ? v->ty : lv ? lv->ty : e->ty;
+        at_once(t);
+        init_list(e, t, d ? &d->type : nullptr, at, v && v->is_const, leaf);
     }
 
     // The value of one arm, on the way to where the arms meet.

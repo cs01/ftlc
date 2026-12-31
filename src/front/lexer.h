@@ -236,13 +236,13 @@ struct LexResult {
         Vec<Token> args;
     };
     Vec<StrictRec> strict_recs; // by 'at'; only ever added to at the end
-    // The first '__unsafe', or null. What was looked at once is not looked at again.
-    const StrictRec* first_unsafe() const {
-        while (strict_seen < strict_recs.size() && strict_recs[strict_seen].kind != strict_unsafe) ++strict_seen;
-        return strict_seen < strict_recs.size() ? &strict_recs[strict_seen] : nullptr;
-    }
+    // The code each '__unsafe' is on: from tokens[at] through tokens[end], where 'end' is the furthest any so far reaches.
+    // Worked out by strict_ban.cpp for the first strict_seen of strict_recs, once the tokens are all there.
+    struct UnsafeCode {
+        u32 at, end;
+    };
+    mutable Vec<UnsafeCode> unsafe_code;
     mutable usize strict_seen = 0;
-    static const u8 strict_unsafe; // Ann::Unsafe
     Vec<String> attr_texts;
     Vec<Pair<u32, String>> pragma_targets;
     struct HostAttr {

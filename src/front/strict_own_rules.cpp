@@ -379,10 +379,13 @@ bool OwnRules::pragma_file(SrcLoc loc, StringView word) {
         if (read_regular_file(String(f), text))
             for (usize b = 0; b < text.size() && !it->second;) {
                 const usize e = min(text.find('\n', b), text.size());
-                String words;
-                for (char c : StringView(text).substr(b, e - b))
-                    if (!std::isspace(u8(c))) words += c;
-                it->second = words == "#pragmaclangsafe_c" + String(word);
+                while (b < e && std::isspace(u8(text[b]))) ++b;
+                if (b < e && text[b] == '#') {
+                    String words;
+                    for (char c : StringView(text).substr(b, e - b))
+                        if (!std::isspace(u8(c))) words += c;
+                    it->second = words == "#pragmaclangsafe_c" + String(word);
+                }
                 b = e + 1;
             }
     }

@@ -15,7 +15,6 @@
 namespace Ftl {
 
 bool strict_check_only = false;
-const u8 LexResult::strict_unsafe = u8(Ann::Unsafe);
 
 static bool one_of(StringView s, InitList<StringView> l) { return std::ranges::contains(l, s); }
 
@@ -63,10 +62,10 @@ static bool unsafe_at(const Vec<LexResult::StrictRec>& recs, usize at) {
 // Whether the code that ends just before tokens[at] is inside __unsafe: walks
 // back over the statement it is in, then over each statement around that one.
 // inside: tokens[at - 1] belongs to that code, so a '}' there does not end the statement before it.
-static bool covered_by_unsafe(const Vec<Token>& t, const LexResult& lx, usize from, usize at, bool inside) {
-    // Nothing before the first __unsafe can be inside one, and this runs for every cast and call of a long file.
-    const LexResult::StrictRec* first_unsafe = lx.first_unsafe();
-    if (!first_unsafe) return false;
+// For tokens that are still being read; covered_by_unsafe is the same for a whole file.
+static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>& recs, usize from, usize at, bool inside) {
+    const auto first_unsafe = std::ranges::find_if(recs, [](const LexResult::StrictRec& r) { return Ann(r.kind) == Ann::Unsafe; });
+    if (first_unsafe == recs.end()) return false;
     const usize lowest = max(from, usize(first_unsafe->at));
     bool here = true; // still in the statement (or an enclosing one), not in one before it
     usize k = at;
@@ -96,22 +95,54 @@ static bool covered_by_unsafe(const Vec<Token>& t, const LexResult& lx, usize fr
             here = false;
         }
         first = false;
-        if (here && unsafe_at(lx.strict_recs, k)) return true;
+        if (here && unsafe_at(recs, k)) return true;
     }
     return false;
 }
 
+// The last token of the statement or declaration that starts at tokens[at], or at - 1 if there is none.
+static usize unsafe_end(const Vec<Token>& t, usize at) {
+    for (usize i = at; i < t.size(); ++i) {
+        const Tok k = t[i].kind;
+        if (closes(k) || k == Tok::Eof) return i - 1;
+        const auto goes_on = [&] { return i + 1 < t.size() && t[i + 1].kind == Tok::KwElse; };
+        if (k == Tok::Semi) {
+            if (i == at) return at - 1;
+            if (!goes_on()) return i;
+        }
+        if (!opens(k)) continue;
+        const usize open = i;
+        for (int d = 0; i < t.size() && (d += nesting(t[i].kind)) > 0;) ++i;
+        if (i >= t.size()) return t.size() - 1;
+        usize of;
+        if (k != Tok::LBrace || goes_on() || closes_type(t, open > 4 ? open - 4 : 0, i, &of)) continue;
+        return i + 1 < t.size() && t[i + 1].kind == Tok::Semi ? i + 1 : i;
+    }
+    return t.size() - 1;
+}
+
+// Whether tokens[at - 1] is code inside __unsafe. Asked for every cast and call of a file, so where each __unsafe ends is
+// found once. Of two, one is inside the other or after it: the furthest end so far says whether any reaches this far.
+static bool covered_by_unsafe(const Vec<Token>& t, const LexResult& lx, usize from, usize at) {
+    Vec<LexResult::UnsafeCode>& code = lx.unsafe_code;
+    for (; lx.strict_seen < lx.strict_recs.size(); ++lx.strict_seen) {
+        const LexResult::StrictRec& r = lx.strict_recs[lx.strict_seen];
+        if (Ann(r.kind) != Ann::Unsafe || r.at < from) continue;
+        code.push_back({r.at, max(u32(unsafe_end(t, r.at)), code.empty() ? 0 : code.back().end)});
+    }
+    const auto after = std::ranges::lower_bound(code, u32(at), {}, &LexResult::UnsafeCode::at);
+    return after != code.begin() && at <= usize{(after - 1)->end} + 1;
+}
+
 bool strict_covered(const LexResult& lx, usize from, usize at) {
-    return covered_by_unsafe(lx.tokens, lx, from, at, false) || unsafe_at(lx.strict_recs, at);
+    return covered_so_far(lx.tokens, lx.strict_recs, from, at, false) || unsafe_at(lx.strict_recs, at);
 }
 
 // Whether the parser's current code is checked: written by the user, not in a
 // system header, not tried speculatively, and not inside __unsafe.
 bool Parser::strict_refuses(SrcLoc loc) const {
-    // Nothing outside the declaration being parsed is around this code. C++ comes back to bodies it has passed.
-    const usize from = !cxx() && !recover_starts_.empty() && recover_starts_.front() <= pos_ ? max(user_start_, recover_starts_.front()) : user_start_;
     return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && (!strict_cxx || (cxx_unit.sites.contains(CxxUnit::key(loc)) && !strict_cxx_library())) && !diag_line_in_system_header(loc.line)
-        && !covered_by_unsafe(toks_, lx_, from, pos_, true);
+        && !covered_by_unsafe(toks_, lx_, user_start_, pos_);
 }
 
 // ---- Attributes, asm labels, macros
@@ -191,7 +222,7 @@ void strict_attributes(LexResult& lx, usize from, usize w, usize a, usize b, usi
             for (int d = 0; close < e && (d += nesting(t[close].kind)) > 0;) ++close;
             if (t[at + 1].kind != Tok::LParen || close != e - 1) error(t[at + 1].loc(), "expected ',' or ')' after the attribute '{}'", written);
         }
-        auto unsafe = [&] { return unsafe_ahead(t, next) || covered_by_unsafe(t, lx, from, w, false) || unsafe_at(lx.strict_recs, w); };
+        auto unsafe = [&] { return unsafe_ahead(t, next) || covered_so_far(t, lx.strict_recs, from, w, false) || unsafe_at(lx.strict_recs, w); };
 
         // Of the library's, only what says who frees what a function makes or takes.
         if (system && !strict_cxx && n != "malloc" && !n.starts_with("ownership_") && n != "callback") continue;
@@ -258,7 +289,7 @@ void strict_asm_label(LexResult& lx, usize from, usize w, usize at, usize next, 
     if (!names_register)
         strict_error(loc, SafeC::TurnsOffChecks, "an asm label can make this name stand for any other symbol, and nothing checks that they agree: "
                    "use the symbol's own name");
-    else if (!unsafe_ahead(t, next) && !covered_by_unsafe(t, lx, from, w, false) && !unsafe_at(lx.strict_recs, w))
+    else if (!unsafe_ahead(t, next) && !covered_so_far(t, lx.strict_recs, from, w, false) && !unsafe_at(lx.strict_recs, w))
         strict_error(loc, SafeC::TurnsOffChecks,
                      "'{}' is a CPU register, which compiled code uses for its own purposes: annotate its declaration and each use of "
                    "it '__unsafe'", String(interner().name(t[w - 1].sym)));
@@ -2161,7 +2192,7 @@ void Parser::strict_builtins() {
         } else if (n.starts_with("__builtin_") && Builtin::kind(n) == Builtin::Kind::Refused) {
             why = "it takes a pointer without its bounds, or Clang does not have it: call the C library's function";
         }
-        if (why.empty() || diag_line_in_system_header(t.line) || covered_by_unsafe(toks_, lx_, user_start_, k, true)) continue;
+        if (why.empty() || diag_line_in_system_header(t.line) || covered_by_unsafe(toks_, lx_, user_start_, k)) continue;
         strict_error(t.loc(), code, "'{}' is refused, because {}", String(n), why);
     }
 }

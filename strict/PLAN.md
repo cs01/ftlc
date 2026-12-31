@@ -119,8 +119,12 @@ built with -O1), in milliseconds:
 | C, 8,000 functions | 37 | 42 | 1,296 |
 
 - Time grows in line with the number of functions, from 1,000 to 8,000.
-- With 4,000 functions, a file of only bounds checks takes twice as long as one of only ownership checks (320 ms and
-  130 ms over the flag being off). Start with the C bounds prover.
+- Generated files mislead. On 18 files of five ported C projects (`-fsyntax-only`, 2026-12-31) the bounds rules are about a
+  quarter of the time, and what cost most was work that grew with the square of the file: looking back through the
+  whole file for an `__unsafe`, and taking the values of a large table one by one. Both are gone: 860 ms became 693,
+  against 261 without `--strict`. A C++ file of 8,000 functions with one early `__unsafe` took 1,895 ms and takes 169.
+- What is left is spread out: about a fifth is memory calls. Next would be the ownership rules' state (`OwnTable`), the
+  largest single cost in `md4c.c`, the slowest of those files.
 - With the flag off the cost should be zero, and it measures 0 to 5 ms on most files. Find out on a quiet machine whether that
   is real: look for work done without testing `strict_safe`.
 

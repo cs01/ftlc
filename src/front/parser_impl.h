@@ -2388,6 +2388,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         for (LexResult::AttrRec& r : lx_.attrs) r.at = u32(r.at + (r.at > after ? by : 0));
         for (LexResult::HostAttr& h : lx_.host_attrs) h.at = u32(h.at + (h.at > after ? by : 0));
         for (LexResult::StrictRec& r : lx_.strict_recs) r.at = u32(r.at + (r.at > after ? by : 0));
+        for (LexResult::UnsafeCode& r : lx_.unsafe_code) r.at = u32(r.at + (r.at > after ? by : 0)), r.end = u32(r.end + (r.end > after ? by : 0));
         if (prog_end_ > after) prog_end_ = usize(isize(prog_end_) + by);
     }
     [[gnu::always_inline]] void note_template_at(Type* cls = nullptr) {
