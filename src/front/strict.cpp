@@ -1,7 +1,8 @@
 // MIT License, see LICENSE
 // --strict: a function is accepted only if every memory access in it is
-// proven safe at compile time. Nothing is checked at run time, so what this
-// file can't prove is an error.
+// proven safe at compile time. An index is not checked at run time, so what this
+// file can't prove is an error. The driver makes the code what the proofs
+// take it for: overflow wraps, new memory is zero, and null traps.
 
 #include "front/parser_impl.h"
 

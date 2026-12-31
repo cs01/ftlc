@@ -220,6 +220,7 @@ struct LinkFlags {
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
     bool hardened = false;
+    bool zeroed_heap = false;
     bool glibc_bridge = false;
     bool common = false;
     bool frame_pointer = false;
@@ -1319,6 +1320,10 @@ Options parse_args(int argc, char** argv) {
         }
         else o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
     }
+    // What the rules of --strict take for granted of the code: overflow wraps, since a test after it is a proof, and new
+    // memory is zero, since no rule follows which of it was set. compile() adds the trap on null, and lowering zeroes the
+    // locals that start without a value.
+    if (o.strict) o.link.wrapv = o.link.zeroed_heap = true;
     if (o.link.wrapv) Ftl::sanitize.checks &= ~(Ftl::SanSignedOverflow | Ftl::SanShiftBase);
     else if (trapv) Ftl::sanitize.checks |= Ftl::SanSignedOverflow, Ftl::sanitize.abort |= Ftl::SanSignedOverflow;
     if (o.link.hardened && !ssp_given) o.link.ssp_strong = true;
@@ -1984,6 +1989,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
+    {"zeroheap", &LinkFlags::zeroed_heap, false},
     {"common", &LinkFlags::common, false},       {"glibcbridge", &LinkFlags::glibc_bridge, false},
     {"fp", &LinkFlags::frame_pointer, false},
 };
@@ -1991,6 +1997,7 @@ constexpr LinkFlagField link_flag_fields[] = {
 void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
+    Ftl::lex_options.zeroed_heap = l.zeroed_heap;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
@@ -3499,6 +3506,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (diag_errors()) diag_finish();
     }
 
+    // Memory that starts as zero has null in the places the rules call nonnull, and a field far into a struct at null is
+    // someone else's memory. Only now: the parser marks a tree it makes for a sanitizer, and the rules read that tree.
+    if (strict_safe) {
+        sanitize.trap |= !sanitize.checks;
+        sanitize.checks |= SanNull, sanitize.abort |= SanNull;
+    }
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
     lo.strict_aliasing = opt.link.strict_aliasing && !lx.may_alias;

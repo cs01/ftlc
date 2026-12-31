@@ -1214,6 +1214,7 @@ class Lowerer {
             alloca_mark->callee = func_of(prog_.alloca_mark);
         }
         dbg_body_ = dbg_;
+        if (Passed p; strict_safe && !src->runtime) zero_passed_by(src->body, p, 0);
         stmt(src->body);
         const Pair<i64, SrcLoc>* missing = nullptr;
         for (const Pair<i64, SrcLoc>& u : label_uses_)
@@ -1840,13 +1841,51 @@ class Lowerer {
             }
     }
 
+    // For --strict: its rules follow a number until it is set, but not an array's elements or what is done by address.
+    void zero_local(Var* v) {
+        if (Inst* slot = var_slot(v); slot->op == Op::Alloca) zero_fill(slot, v->ty->size);
+    }
+    // Sets those locals to zero, where the function starts, whose declaration a jump may pass by. It goes by the order of the
+    // text: one between a jump and a later label, and any before a label that is jumped back to.
+    struct Passed {
+        Vec<Var*> declared;             // the locals that start without a value, in order
+        Vec<Pair<i64, usize>> gotos;    // each label jumped to, and how many were declared by then
+        Vec<Pair<i64, usize>> labels;   // each label passed, likewise
+    };
+    void zero_passed_by(const Stmt* s, Passed& p, usize from_switch) {
+        if (!s) return;
+        usize from = p.declared.size(), to = from;
+        switch (s->kind) {
+            case StmtKind::Decl:
+                if (!s->expr) p.declared.push_back(s->var);
+                return;
+            case StmtKind::Goto:
+                p.gotos.push_back({s->label, from});
+                for (auto [label, at] : p.labels)
+                    if (label == s->label) from = 0, to = at;
+                break;
+            case StmtKind::Case: from = from_switch; break;
+            case StmtKind::Label:
+                for (auto [label, at] : p.gotos)
+                    if (label == s->label) from = min(from, at);
+                p.labels.push_back({s->label, to});
+                break;
+            case StmtKind::Switch: return zero_passed_by(s->body, p, from);
+            default: break;
+        }
+        for (usize k = from; k < to; ++k) zero_local(p.declared[k]);
+        zero_passed_by(s->init, p, from_switch), zero_passed_by(s->body, p, from_switch), zero_passed_by(s->else_stmt(), p, from_switch);
+        for (const Stmt* c : s->clist()) zero_passed_by(c, p, from_switch);
+    }
     void decl(Stmt* s) {
         Var* v = s->var;
         Expr* e = s->expr;
         Inst* slot = var_slot(v);
         if (usize(v->id) < decl_lowered_.size()) decl_lowered_[v->id] = 1;
         if (!e) {
-            if (v->ty->needs_zero_init()) {
+            if (strict_safe && !src_->runtime) {
+                zero_local(v);
+            } else if (v->ty->needs_zero_init()) {
                 zero_owning(slot, v->ty);
             } else if (opts_.lifetime_marks && slot && slot->op == Op::Alloca && !jump_scopes_.empty()
                        && !barrier_access(v->ty)) {
@@ -2842,6 +2881,12 @@ class Lowerer {
         Guard lock(sh_.mu);
         sh_.ub_sites[f] = std::move(ub_sites_);
     }
+    // Arithmetic that starts at null and leaves it: a check of the address it gives would see one that is not null.
+    [[gnu::noinline]] void ub_null_base(Inst* base, Inst* r, SrcLoc loc, const Type* t) {
+        if (base->is_const() || base->op == Op::Alloca) return;
+        ub_check(emit(Op::And, Ty::I32, {emit(Op::Eq, Ty::I32, {base, iconst(0, ptr_ty)}), emit(Op::Ne, Ty::I32, {r, iconst(0, ptr_ty)})}),
+                 UbNullMember, loc, t->base, nullptr, nullptr);
+    }
     void ub_null(Inst* p, u32 kind, SrcLoc loc, const Type* t) {
         if (p->is_const()) return;
         u32 align = t->is_struct() ? t->align : std::min(t->align, max<u32>(t->size, 1));
@@ -3081,6 +3126,8 @@ class Lowerer {
                 if (ub && e->ty->kind == TypeKind::Ptr && (e->kind == ExprKind::Add || e->kind == ExprKind::Sub)
                     && san(SanPointerOverflow)) [[unlikely]]
                     ub_pointer_overflow(e->kind == ExprKind::Sub, a, b, r, e->loc);
+                if (ub && e->ty->kind == TypeKind::Ptr && strict_safe && san(SanNull)) [[unlikely]]
+                    ub_null_base(a, r, e->loc, e->ty);
                 if (ub && add_sub_mul && ub_signed_int(e->ty) && san(SanSignedOverflow)) [[unlikely]] {
                     r->nsw = false;
                     ub_overflow(r->op, a, b, r, e->loc, e->ty);
@@ -3202,6 +3249,8 @@ class Lowerer {
                         Inst* add = emit(Op::Add, old->ty, {old, iconst(e->ival, old->ty)});
                         add->nsw = !signed_wrap && old->ty == Ty::I32 && !e->ty->is_unsigned() && e->ty->kind != TypeKind::Ptr;
                         nv = narrow(add, e->ty);
+                        if (ub_ && e->ty->kind == TypeKind::Ptr && strict_safe && san(SanNull)) [[unlikely]]
+                            ub_null_base(old, nv, e->loc, e->ty);
                     }
                 }
                 store(e->ty, a, nv, tb, vol);
