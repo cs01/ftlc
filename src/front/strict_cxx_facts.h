@@ -217,10 +217,12 @@ enum class CxxIs : u8 {
 };
 
 template <class E> struct CxxSet {
-    u64 bits = 0;
-    void add(E e) { bits |= u64{1} << u8(e); }
-    bool any(auto... e) const { return bits & ((u64{1} << u8(e)) | ...); }
+    u128 bits = 0;
+    static constexpr u128 bit(E e) { return u128{1} << u8(e); }
+    void add(E e) { bits |= bit(e); }
+    bool any(auto... e) const { return (bits & (bit(e) | ...)) != 0; }
 };
+static_assert(u8(CxxAct::Coroutine) < 128 && u8(CxxIs::Fixed) < 128, "a set has one bit for each");
 using CxxActs = CxxSet<CxxAct>;
 using CxxTraits = CxxSet<CxxIs>;
 // cls is the class's name without 'std::', and empty for a function that is no member.

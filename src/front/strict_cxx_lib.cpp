@@ -455,7 +455,7 @@ CxxTraits cxx_lib_traits(StringView full) {
             const bool takes = n[0] == '-';
             // A pattern of the library's says nothing of a class of the program.
             if (n.substr(takes).starts_with("::") != name.starts_with("::") || !cxx_matches(name, n.substr(takes))) continue;
-            if (takes) it->second.bits &= ~(u64{1} << u8(is));
+            if (takes) it->second.bits &= ~CxxTraits::bit(is);
             else it->second.add(is);
         }
     return it->second;
