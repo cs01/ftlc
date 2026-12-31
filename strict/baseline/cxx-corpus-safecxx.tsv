@@ -1,0 +1,494 @@
+# Safe C 0.5.32 clang version 24.0.0git (git@github.com:cs01/llvm-project.git b689a335a8b52cfeec7b51e68724de74de944c06)
+p4415/A01.cpp	refused	stack memory associated with local variable 'x' is returned [SCX0215]
+p4415/A02.cpp	refused	returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed; the checker cannot tell how 
+p4415/A03.cpp	refused	stack memory associated with local variable 'x' is returned [SCX0215]
+p4415/A04.cpp	refused	stack memory associated with local variable 'x' is returned [SCX0215]
+p4415/A05.cpp	refused	stack memory associated with local variable 'x' is returned [SCX0215]
+p4415/A06.cpp	refused	allocated object does not live long enough [SCX0004]
+p4415/A07.cpp	refused	allocated object does not live long enough [SCX0004]
+p4415/A08.cpp	refused	'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]
+p4415/A09.cpp	refused	allocated object does not live long enough [SCX0004]
+p4415/A10.cpp	refused	'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]
+p4415/A11.cpp	refused	allocated object does not live long enough [SCX0004]
+p4415/A12.cpp	refused	the result of '*p' points into 'u', which a later call may move or free before the result of '*p' is used [SCX0004]
+p4415/A13.cpp	refused	'p' points into 'v', which a later call may move or free before 'p' is used [SCX0004]
+p4415/A14.cpp	refused	the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used [SCX0004]
+p4415/A15.cpp	refused	the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used [SCX0004]
+p4415/A16.cpp	refused	the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used [SCX0004]
+p4415/A17.cpp	accepted	
+p4415/A18.cpp	refused	the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used [SCX0004]
+p4415/F1.cpp	refused	'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]
+ports/argparse/main.cpp	accepted	
+ports/json11/json11.cpp	accepted	
+replay/cases/adplug-u6m-song-data/bad.cpp	refused	field 'song_data' borrows memory the class doesn't own; Safe C++ needs to know how long it lives [SCX0014]
+replay/cases/adplug-u6m-song-data/good.cpp	accepted	
+replay/cases/ardour-xpath-context/bad.cpp	refused	'doc' points into 'context', which a later call may move or free before 'doc' is used [SCX0004]
+replay/cases/ardour-xpath-context/good.cpp	accepted	
+replay/cases/asylo-inet-ntop/bad.cpp	accepted	
+replay/cases/asylo-inet-ntop/good.cpp	accepted	
+replay/cases/asylo-inet-pton/bad.cpp	accepted	
+replay/cases/asylo-inet-pton/good.cpp	accepted	
+replay/cases/asylo-read-result/bad.cpp	accepted	
+replay/cases/asylo-read-result/good.cpp	accepted	
+replay/cases/asylo-recvfrom-result/bad.cpp	accepted	
+replay/cases/asylo-recvfrom-result/good.cpp	accepted	
+replay/cases/asylo-recvmsg/bad.cpp	accepted	
+replay/cases/asylo-recvmsg/good.cpp	accepted	
+replay/cases/asylo-sockaddr-length/bad.cpp	accepted	
+replay/cases/asylo-sockaddr-length/good.cpp	accepted	
+replay/cases/audiofile-ima-index/bad.cpp	accepted	
+replay/cases/audiofile-ima-index/good.cpp	accepted	
+replay/cases/bento4-atom-factory-hvce/bad.cpp	refused	dereference of nullable pointer 'std::unique_ptr<Atom>' [SCX0216]
+replay/cases/bento4-atom-factory-hvce/good.cpp	accepted	
+replay/cases/bento4-avcc-inspect/bad.cpp	accepted	
+replay/cases/bento4-avcc-inspect/good.cpp	accepted	
+replay/cases/bento4-avcc-parameter-length/bad.cpp	accepted	
+replay/cases/bento4-avcc-parameter-length/good.cpp	accepted	
+replay/cases/bento4-data-atom-source/bad.cpp	refused	field 'source' has no default value; a constructor that forgets it leaves garbage there [SCX0016]
+replay/cases/bento4-data-atom-source/good.cpp	accepted	
+replay/cases/bento4-hdlr-name-size/bad.cpp	accepted	
+replay/cases/bento4-hdlr-name-size/good.cpp	accepted	
+replay/cases/bento4-processor-cursor/bad.cpp	refused	dereferencing _Nullable member 'table' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-c
+replay/cases/bento4-processor-cursor/good.cpp	accepted	
+replay/cases/bento4-sample-table-stsc/bad.cpp	refused	dereferencing _Nullable member 'stsc' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-co
+replay/cases/bento4-sample-table-stsc/good.cpp	accepted	
+replay/cases/bento4-stsz-sample-count/bad.cpp	accepted	
+replay/cases/bento4-stsz-sample-count/good.cpp	accepted	
+replay/cases/bento4-visual-sample-entry/bad.cpp	accepted	
+replay/cases/bento4-visual-sample-entry/good.cpp	accepted	
+replay/cases/bro-content-line/bad.cpp	accepted	
+replay/cases/bro-content-line/good.cpp	accepted	
+replay/cases/cata-aim-cache/bad.cpp	refused	'std::reference_wrapper' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
+replay/cases/cata-aim-cache/good.cpp	accepted	
+replay/cases/cata-pickup-cancel/bad.cpp	refused	'who' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'who' refers to [SCX0001]
+replay/cases/cata-pickup-cancel/good.cpp	accepted	
+replay/cases/ceph-rgw-headers/bad.cpp	refused	dereferencing _Nullable member 'value' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-c
+replay/cases/ceph-rgw-headers/good.cpp	accepted	
+replay/cases/chromium-desk-erase-pop/bad.cpp	refused	'it' points into 'entries', which a later call may move or free before 'it' is used [SCX0004]
+replay/cases/chromium-desk-erase-pop/good.cpp	accepted	
+replay/cases/cimg-load-bmp/bad.cpp	accepted	
+replay/cases/cimg-load-bmp/good.cpp	accepted	
+replay/cases/clang-apply-replacements-warned/bad.cpp	refused	local variable 'path' does not live long enough [SCX0215]
+replay/cases/clang-apply-replacements-warned/good.cpp	accepted	
+replay/cases/clang-format-matches-args/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/clang-format-matches-args/good.cpp	accepted	
+replay/cases/clang-specialization-lookup/bad.cpp	refused	this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
+replay/cases/clang-specialization-lookup/good.cpp	accepted	
+replay/cases/clang-substitution-diagnostic/bad.cpp	refused	stack memory associated with local variable 'message' is returned [SCX0215]
+replay/cases/clang-substitution-diagnostic/good.cpp	accepted	
+replay/cases/clangd-posix-path/bad.cpp	refused	local variable 'posix' does not live long enough [SCX0215]
+replay/cases/clangd-posix-path/good.cpp	accepted	
+replay/cases/clickhouse-azure-creator/bad.cpp	refused	'creator' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives [SCX0026]
+replay/cases/clickhouse-azure-creator/good.cpp	accepted	
+replay/cases/clickhouse-column-temp-deref/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/clickhouse-column-temp-deref/good.cpp	accepted	
+replay/cases/clickhouse-jbod-comparator/bad.cpp	accepted	
+replay/cases/clickhouse-jbod-comparator/good.cpp	accepted	
+replay/cases/clickhouse-parallel-prefix/bad.cpp	refused	field 'queue' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
+replay/cases/clickhouse-parallel-prefix/good.cpp	refused	field 'queue' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
+replay/cases/clickhouse-postings-cursor/bad.cpp	refused	local variable 'info' does not live long enough [SCX0215]
+replay/cases/clickhouse-postings-cursor/good.cpp	accepted	
+replay/cases/clickhouse-qbit-lambda/bad.cpp	refused	stack memory associated with local variable 'nested' is returned [SCX0215]
+replay/cases/clickhouse-qbit-lambda/good.cpp	accepted	
+replay/cases/clickhouse-substrait-stack/bad.cpp	refused	the result of 'frame.next_child' points into 'stack', which a later call may move or free before the result of 'frame.next_child' is used [SCX0004]
+replay/cases/clickhouse-substrait-stack/good.cpp	accepted	
+replay/cases/clickhouse-virtuals-temp/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/clickhouse-virtuals-temp/good.cpp	accepted	
+replay/cases/cryptopp-inflate-distance/bad.cpp	accepted	
+replay/cases/cryptopp-inflate-distance/good.cpp	accepted	
+replay/cases/dolphin-resource-pack/bad.cpp	refused	the result of 'item.path' points into 't', which a later call may move or free before the result of 'item.path' is used [SCX0004]
+replay/cases/dolphin-resource-pack/good.cpp	accepted	
+replay/cases/duckdb-cte-scope/bad.cpp	refused	local variable 'inner' does not live long enough [SCX0215]
+replay/cases/duckdb-cte-scope/good.cpp	accepted	
+replay/cases/duckdb-json-arena/bad.cpp	refused	stack memory associated with local variable 'local' is returned [SCX0215]
+replay/cases/duckdb-json-arena/good.cpp	accepted	
+replay/cases/duckdb-keyword-temporary/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/duckdb-keyword-temporary/good.cpp	accepted	
+replay/cases/duckdb-match-dictionary/bad.cpp	refused	the result of 'slice.selection' points into 'view', which a later call may move or free before the result of 'slice.selection' is used [SCX0004]
+replay/cases/duckdb-match-dictionary/good.cpp	accepted	
+replay/cases/duckdb-prepared-entry/bad.cpp	refused	'plan' points into 'catalog', which a later call may move or free before 'plan' is used [SCX0004]
+replay/cases/duckdb-prepared-entry/good.cpp	accepted	
+replay/cases/duckdb-utf8-truncated/bad.cpp	accepted	
+replay/cases/duckdb-utf8-truncated/good.cpp	accepted	
+replay/cases/electron-guest-destroy/bad.cpp	refused	'app' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'app' refers to [SCX0001]
+replay/cases/electron-guest-destroy/good.cpp	accepted	
+replay/cases/electron-permission-callback/bad.cpp	refused	parameter in intra-TU function should be marked [[clang::lifetimebound]] [SCX0215]
+replay/cases/electron-permission-callback/good.cpp	accepted	
+replay/cases/envoy-cookie-attributes/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/envoy-cookie-attributes/good.cpp	accepted	
+replay/cases/envoy-dns-pending-list/bad.cpp	refused	'*this' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what '*this' refers to [SCX0001]
+replay/cases/envoy-dns-pending-list/good.cpp	accepted	
+replay/cases/envoy-ext-proc-batch/bad.cpp	refused	'server' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'server' refers to [SCX0001]
+replay/cases/envoy-ext-proc-batch/good.cpp	accepted	
+replay/cases/envoy-json-escape/bad.cpp	accepted	
+replay/cases/envoy-json-escape/good.cpp	accepted	
+replay/cases/envoy-listener-destructor/bad.cpp	refused	a destructor in view class 'Connection'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX00
+replay/cases/envoy-listener-destructor/good.cpp	accepted	
+replay/cases/envoy-lua-local-reply/bad.cpp	refused	'value' points into 'response', which a later call may move or free before 'value' is used [SCX0004]
+replay/cases/envoy-lua-local-reply/good.cpp	accepted	
+replay/cases/envoy-response-details-emplace/bad.cpp	refused	'details' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'details' refers to [SCX0001]
+replay/cases/envoy-response-details-emplace/good.cpp	accepted	
+replay/cases/envoy-statsd-flush/bad.cpp	accepted	
+replay/cases/envoy-statsd-flush/good.cpp	accepted	
+replay/cases/exiv2-ciff-directory/bad.cpp	accepted	
+replay/cases/exiv2-ciff-directory/good.cpp	accepted	
+replay/cases/exiv2-http-status/bad.cpp	refused	dereference of nullable pointer 'std::unique_ptr<const std::string>' (aka 'std::unique_ptr<const basic_string<char>>') [SCX0216]
+replay/cases/exiv2-http-status/good.cpp	accepted	
+replay/cases/exiv2-png-raw-profile/bad.cpp	accepted	
+replay/cases/exiv2-png-raw-profile/good.cpp	accepted	
+replay/cases/exiv2-psd-resources/bad.cpp	accepted	
+replay/cases/exiv2-psd-resources/good.cpp	accepted	
+replay/cases/gdal-expat-realloc/bad.cpp	refused	'delete' is not allowed; the pointer could be freed twice or used after it is freed [SCX0049]
+replay/cases/gdal-expat-realloc/good.cpp	accepted	
+replay/cases/gdal-netcdf-attribute/bad.cpp	accepted	
+replay/cases/gdal-netcdf-attribute/good.cpp	accepted	
+replay/cases/gns-aes-gcm-decrypt/bad.cpp	accepted	
+replay/cases/gns-aes-gcm-decrypt/good.cpp	accepted	
+replay/cases/gns-unreliable-long-segment/bad.cpp	accepted	
+replay/cases/gns-unreliable-long-segment/good.cpp	accepted	
+replay/cases/gns-unreliable-negative-offset/bad.cpp	accepted	
+replay/cases/gns-unreliable-negative-offset/good.cpp	accepted	
+replay/cases/godot-append-array-convert/bad.cpp	refused	'*this' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what '*this' refers to [SCX0001]
+replay/cases/godot-append-array-convert/good.cpp	accepted	
+replay/cases/godot-bind-method-error/bad.cpp	refused	'name' points into 'method', which a later call may move or free before 'name' is used [SCX0004]
+replay/cases/godot-bind-method-error/good.cpp	accepted	
+replay/cases/godot-gdscript-member-order/bad.cpp	refused	a destructor in view class 'FunctionRef'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0
+replay/cases/godot-gdscript-member-order/good.cpp	accepted	
+replay/cases/godot-selection-erase/bad.cpp	refused	this argument overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what this argument refers to [SCX0
+replay/cases/godot-selection-erase/good.cpp	accepted	
+replay/cases/graphite-dumb-rendering/bad.cpp	refused	dereferencing _Nullable member 'silf' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-co
+replay/cases/graphite-dumb-rendering/good.cpp	accepted	
+replay/cases/grpc-chaotic-good-this/bad.cpp	refused	implicit this in intra-TU function should be marked [[clang::lifetimebound]] [SCX0215]
+replay/cases/grpc-chaotic-good-this/good.cpp	accepted	
+replay/cases/grpc-uri-param-map/bad.cpp	refused	'index' points into 'pairs', which a later call may move or free before 'index' is used [SCX0004]
+replay/cases/grpc-uri-param-map/good.cpp	accepted	
+replay/cases/grpc-xds-client-map-key/bad.cpp	refused	the range-for loop's iterator points into 'clients', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/grpc-xds-client-map-key/good.cpp	accepted	
+replay/cases/harfbuzz-single-pos-dispatch/bad.cpp	accepted	
+replay/cases/harfbuzz-single-pos-dispatch/good.cpp	accepted	
+replay/cases/hermes-builtin-apply/bad.cpp	accepted	
+replay/cases/hermes-builtin-apply/good.cpp	accepted	
+replay/cases/hermes-host-object-cast/bad.cpp	refused	a static_cast down a class hierarchy is not allowed; nothing checks that the object really is the derived type [SCX0052]
+replay/cases/hermes-host-object-cast/good.cpp	refused	a static_cast down a class hierarchy is not allowed; nothing checks that the object really is the derived type [SCX0052]
+replay/cases/hermes-put-computed-proxy/bad.cpp	refused	a static_cast down a class hierarchy is not allowed; nothing checks that the object really is the derived type [SCX0052]
+replay/cases/hermes-put-computed-proxy/good.cpp	refused	a static_cast down a class hierarchy is not allowed; nothing checks that the object really is the derived type [SCX0052]
+replay/cases/hhvm-crypt-salt/bad.cpp	accepted	
+replay/cases/hhvm-crypt-salt/good.cpp	accepted	
+replay/cases/hhvm-exif-app12/bad.cpp	accepted	
+replay/cases/hhvm-exif-app12/good.cpp	accepted	
+replay/cases/hhvm-exif-sof/bad.cpp	accepted	
+replay/cases/hhvm-exif-sof/good.cpp	accepted	
+replay/cases/hhvm-ldap-escape/bad.cpp	accepted	
+replay/cases/hhvm-ldap-escape/good.cpp	accepted	
+replay/cases/hhvm-mem-file-seek/bad.cpp	accepted	
+replay/cases/hhvm-mem-file-seek/good.cpp	accepted	
+replay/cases/hhvm-memcache-stats-key/bad.cpp	refused	'snprintf' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
+replay/cases/hhvm-memcache-stats-key/good.cpp	accepted	
+replay/cases/hhvm-number-format/bad.cpp	accepted	
+replay/cases/hhvm-number-format/good.cpp	accepted	
+replay/cases/hhvm-stream-get-line/bad.cpp	accepted	
+replay/cases/hhvm-stream-get-line/good.cpp	accepted	
+replay/cases/hhvm-strrpos-negative-offset/bad.cpp	accepted	
+replay/cases/hhvm-strrpos-negative-offset/good.cpp	accepted	
+replay/cases/hhvm-substr-compare/bad.cpp	accepted	
+replay/cases/hhvm-substr-compare/good.cpp	accepted	
+replay/cases/hhvm-unserialize-dynamic-props/bad.cpp	refused	this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
+replay/cases/hhvm-unserialize-dynamic-props/good.cpp	accepted	
+replay/cases/hhvm-xbuf-terminator/bad.cpp	accepted	
+replay/cases/hhvm-xbuf-terminator/good.cpp	accepted	
+replay/cases/hyprland-animation-end/bad.cpp	refused	'*this' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what '*this' refers to [SCX0001]
+replay/cases/hyprland-animation-end/good.cpp	accepted	
+replay/cases/icinga-cluster-message/bad.cpp	refused	dereference of nullable pointer 'std::shared_ptr<const Checkable>' [SCX0216]
+replay/cases/icinga-cluster-message/good.cpp	accepted	
+replay/cases/icu-pkgdata-command/bad.cpp	refused	the range-for loop's iterator points into 'command', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/icu-pkgdata-command/good.cpp	accepted	
+replay/cases/icu-unicode-string-append/bad.cpp	accepted	
+replay/cases/icu-unicode-string-append/good.cpp	accepted	
+replay/cases/ladybird-argsparser-enum/bad.cpp	refused	a std::function holding a reference, view, iterator or a lambda that borrows is not allowed in Safe C++; it hides the borrow from the checker; capture o
+replay/cases/ladybird-argsparser-enum/good.cpp	accepted	
+replay/cases/ladybird-close-subpaths/bad.cpp	refused	this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
+replay/cases/ladybird-close-subpaths/good.cpp	accepted	
+replay/cases/ladybird-finalization-registry/bad.cpp	refused	'*this' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what '*this' refers to [SCX0001]
+replay/cases/ladybird-finalization-registry/good.cpp	accepted	
+replay/cases/ladybird-old-style/bad.cpp	refused	the result of 'before.display' points into 'e', which a later call may move or free before the result of 'before.display' is used [SCX0004]
+replay/cases/ladybird-old-style/good.cpp	accepted	
+replay/cases/libcxx-string-self-assign/bad.cpp	refused	't.all()' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 't.all()' refers to [SCX0001]
+replay/cases/libcxx-string-self-assign/good.cpp	accepted	
+replay/cases/libheif-alpha-image/bad.cpp	refused	using a map, set, list or deque iterator directly is not allowed; its bounds are not checked, so dereferencing end() goes unnoticed [SCX0145]
+replay/cases/libheif-alpha-image/good.cpp	refused	using a map, set, list or deque iterator directly is not allowed; its bounds are not checked, so dereferencing end() goes unnoticed [SCX0145]
+replay/cases/libheif-iref-box/bad.cpp	refused	dereferencing _Nullable member 'iref_box' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a no
+replay/cases/libheif-iref-box/good.cpp	accepted	
+replay/cases/libraw-coolscan-no-image/bad.cpp	refused	dereferencing _Nullable member 'image' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-c
+replay/cases/libraw-coolscan-no-image/good.cpp	accepted	
+replay/cases/libraw-coolscan-row-size/bad.cpp	accepted	
+replay/cases/libraw-coolscan-row-size/good.cpp	accepted	
+replay/cases/libraw-find-green/bad.cpp	accepted	
+replay/cases/libraw-find-green/good.cpp	accepted	
+replay/cases/libraw-kodak-65000/bad.cpp	accepted	
+replay/cases/libraw-kodak-65000/good.cpp	accepted	
+replay/cases/libraw-kodak-radc/bad.cpp	accepted	
+replay/cases/libraw-kodak-radc/good.cpp	accepted	
+replay/cases/libraw-kodak-ycbcr/bad.cpp	accepted	
+replay/cases/libraw-kodak-ycbcr/good.cpp	accepted	
+replay/cases/libraw-leaf-hdr/bad.cpp	refused	dereferencing _Nullable member 'image' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-c
+replay/cases/libraw-leaf-hdr/good.cpp	accepted	
+replay/cases/libraw-parse-exif/bad.cpp	accepted	
+replay/cases/libraw-parse-exif/good.cpp	accepted	
+replay/cases/libraw-quicktake-100/bad.cpp	accepted	
+replay/cases/libraw-quicktake-100/good.cpp	accepted	
+replay/cases/libraw-rollei/bad.cpp	accepted	
+replay/cases/libraw-rollei/good.cpp	accepted	
+replay/cases/libraw-samsung/bad.cpp	accepted	
+replay/cases/libraw-samsung/good.cpp	accepted	
+replay/cases/libraw-unpack-image-size/bad.cpp	accepted	
+replay/cases/libraw-unpack-image-size/good.cpp	accepted	
+replay/cases/libraw-utf2char/bad.cpp	accepted	
+replay/cases/libraw-utf2char/good.cpp	accepted	
+replay/cases/libraw-x3f-property-offset/bad.cpp	accepted	
+replay/cases/libraw-x3f-property-offset/good.cpp	accepted	
+replay/cases/libraw-xtrans-interpolate/bad.cpp	accepted	
+replay/cases/libraw-xtrans-interpolate/good.cpp	accepted	
+replay/cases/libreoffice-emf-alphablend/bad.cpp	accepted	
+replay/cases/libreoffice-emf-alphablend/good.cpp	accepted	
+replay/cases/libreoffice-hwp-tags-read/bad.cpp	accepted	
+replay/cases/libreoffice-hwp-tags-read/good.cpp	accepted	
+replay/cases/libreoffice-polygon-insert/bad.cpp	accepted	
+replay/cases/libreoffice-polygon-insert/good.cpp	accepted	
+replay/cases/libreoffice-svm-text-array/bad.cpp	accepted	
+replay/cases/libreoffice-svm-text-array/good.cpp	accepted	
+replay/cases/libsass-expand-value/bad.cpp	refused	dereferencing _Nullable member 'value' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-c
+replay/cases/libsass-expand-value/good.cpp	accepted	
+replay/cases/libsass-handle-error-utf8/bad.cpp	accepted	
+replay/cases/libsass-handle-error-utf8/good.cpp	accepted	
+replay/cases/libstaroffice-database-name/bad.cpp	accepted	
+replay/cases/libstaroffice-database-name/good.cpp	accepted	
+replay/cases/libtorrent-front-request/bad.cpp	refused	this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
+replay/cases/libtorrent-front-request/good.cpp	accepted	
+replay/cases/libtorrent-http-body/bad.cpp	refused	'parser' points into 'buffer', which a later call may move or free before 'parser' is used [SCX0004]
+replay/cases/libtorrent-http-body/good.cpp	accepted	
+replay/cases/libtorrent-magnet-hash-ref/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/libtorrent-magnet-hash-ref/good.cpp	accepted	
+replay/cases/linkerwrapper-ptxas-args/bad.cpp	refused	local variable 'arg' does not live long enough [SCX0215]
+replay/cases/linkerwrapper-ptxas-args/good.cpp	accepted	
+replay/cases/lld-relative-input/bad.cpp	refused	local variable 'path' does not live long enough [SCX0215]
+replay/cases/lld-relative-input/good.cpp	accepted	
+replay/cases/lldb-filecollector-root/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/lldb-filecollector-root/good.cpp	accepted	
+replay/cases/lldb-filespec-filename/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/lldb-filespec-filename/good.cpp	accepted	
+replay/cases/lldb-scripted-process-buffer/bad.cpp	refused	stack memory associated with local variable 'buffer' is returned [SCX0215]
+replay/cases/lldb-scripted-process-buffer/good.cpp	accepted	
+replay/cases/llvm-cgdata-options/bad.cpp	refused	changing what a view class borrows is not allowed; the checker checks its borrows only where its constructor sets them [SCX0103]
+replay/cases/llvm-cgdata-options/good.cpp	accepted	
+replay/cases/llvm-globalisel-matcher-moved/bad.cpp	refused	moving out of element 'm' is not allowed in Safe C++; it would be empty while its container can still reach it; use std::exchange(m, std::make_unique(..
+replay/cases/llvm-globalisel-matcher-moved/good.cpp	accepted	
+replay/cases/llvm-lcssa-densemap-ref/bad.cpp	refused	'slot' points into 'phis', which a later call may move or free before 'slot' is used [SCX0004]
+replay/cases/llvm-lcssa-densemap-ref/good.cpp	accepted	
+replay/cases/llvm-matrix-fused-insts/bad.cpp	accepted	
+replay/cases/llvm-matrix-fused-insts/good.cpp	accepted	
+replay/cases/llvm-pgo-loop-candidates/bad.cpp	refused	the result of 'own.count' points into 'candidates', which a later call may move or free before the result of 'own.count' is used [SCX0004]
+replay/cases/llvm-pgo-loop-candidates/good.cpp	accepted	
+replay/cases/llvm-yaml-block-scalar/bad.cpp	refused	the range-for loop's iterator points into 'parser', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/llvm-yaml-block-scalar/good.cpp	accepted	
+replay/cases/mediainfo-riff-alignment/bad.cpp	accepted	
+replay/cases/mediainfo-riff-alignment/good.cpp	accepted	
+replay/cases/mediainfo-riff-get-l8/bad.cpp	accepted	
+replay/cases/mediainfo-riff-get-l8/good.cpp	accepted	
+replay/cases/milkytracker-player-destructor/bad.cpp	refused	this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
+replay/cases/milkytracker-player-destructor/good.cpp	accepted	
+replay/cases/mlir-query-matcher-moved/bad.cpp	refused	'matcher' is used after it was moved from; assign it a new value first [SCX0217]
+replay/cases/mlir-query-matcher-moved/good.cpp	accepted	
+replay/cases/mlir-transform-swap/bad.cpp	refused	'first' points into 'mappings', which a later call may move or free before 'first' is used [SCX0004]
+replay/cases/mlir-transform-swap/good.cpp	accepted	
+replay/cases/node-cleanup-hook-thunk/bad.cpp	refused	'*this' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what '*this' refers to [SCX0001]
+replay/cases/node-cleanup-hook-thunk/good.cpp	accepted	
+replay/cases/node-ffi-prepare/bad.cpp	refused	this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
+replay/cases/node-ffi-prepare/good.cpp	accepted	
+replay/cases/node-http-free-parser/bad.cpp	refused	'c' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'c' refers to [SCX0001]
+replay/cases/node-http-free-parser/good.cpp	accepted	
+replay/cases/node-sqlite-exec/bad.cpp	refused	'heap' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'heap' refers to [SCX0001]
+replay/cases/node-sqlite-exec/good.cpp	accepted	
+replay/cases/opencc-binary-dict/bad.cpp	accepted	
+replay/cases/opencc-binary-dict/good.cpp	accepted	
+replay/cases/opencv-dis-flow-scale/bad.cpp	accepted	
+replay/cases/opencv-dis-flow-scale/good.cpp	accepted	
+replay/cases/opencv-dis-flow-ssd/bad.cpp	accepted	
+replay/cases/opencv-dis-flow-ssd/good.cpp	accepted	
+replay/cases/opencv-filenode-storage/bad.cpp	refused	'node' points into 'fs', which a later call may move or free before 'node' is used [SCX0004]
+replay/cases/opencv-filenode-storage/good.cpp	accepted	
+replay/cases/opencv-fill-color-row1/bad.cpp	accepted	
+replay/cases/opencv-fill-color-row1/good.cpp	accepted	
+replay/cases/opencv-hdr-signature/bad.cpp	accepted	
+replay/cases/opencv-hdr-signature/good.cpp	accepted	
+replay/cases/opencv-jpeg2000-component/bad.cpp	accepted	
+replay/cases/opencv-jpeg2000-component/good.cpp	accepted	
+replay/cases/opencv-pxm-row-buffer/bad.cpp	accepted	
+replay/cases/opencv-pxm-row-buffer/good.cpp	accepted	
+replay/cases/opencv-rl-stream-get-bytes/bad.cpp	accepted	
+replay/cases/opencv-rl-stream-get-bytes/good.cpp	accepted	
+replay/cases/openmpt-pattern-loop-channel/bad.cpp	accepted	
+replay/cases/openmpt-pattern-loop-channel/good.cpp	accepted	
+replay/cases/openmpt-stp-loop/bad.cpp	accepted	
+replay/cases/openmpt-stp-loop/good.cpp	accepted	
+replay/cases/openrct2-unregister-twice/bad.cpp	accepted	
+replay/cases/openrct2-unregister-twice/good.cpp	accepted	
+replay/cases/openrct2-window-list-race/bad.cpp	refused	the result of 'w.title' points into 'windows', which a later call may move or free before the result of 'w.title' is used [SCX0004]
+replay/cases/openrct2-window-list-race/good.cpp	accepted	
+replay/cases/openttd-cleared-areas/bad.cpp	refused	the result of 'area.first_tile' points into 'w', which a later call may move or free before the result of 'area.first_tile' is used [SCX0004]
+replay/cases/openttd-cleared-areas/good.cpp	accepted	
+replay/cases/openttd-empty-spritesets/bad.cpp	accepted	
+replay/cases/openttd-empty-spritesets/good.cpp	accepted	
+replay/cases/openttd-graph-filler/bad.cpp	refused	a view class field that refers to a view is not allowed; a reference to a view can be a reference to a temporary view [SCX0189]
+replay/cases/openttd-graph-filler/good.cpp	refused	a field of class type in view class 'Filler'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [
+replay/cases/openttd-grfconfig-ternary/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/openttd-grfconfig-ternary/good.cpp	accepted	
+replay/cases/openttd-strgen-names/bad.cpp	refused	the range-for loop's iterator points into 'data', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/openttd-strgen-names/good.cpp	accepted	
+replay/cases/podofo-translator-source/bad.cpp	refused	dereference of nullable pointer 'std::unique_ptr<const Page>' [SCX0216]
+replay/cases/podofo-translator-source/good.cpp	accepted	
+replay/cases/ppsspp-pending-screenshot/bad.cpp	refused	'*this' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what '*this' refers to [SCX0001]
+replay/cases/ppsspp-pending-screenshot/good.cpp	accepted	
+replay/cases/protobuf-json-chunk-error/bad.cpp	refused	the range-for loop's iterator points into 'in', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/protobuf-json-chunk-error/good.cpp	accepted	
+replay/cases/protobuf-move-extension/bad.cpp	refused	'std::move(from.payload)' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'std::move(from.p
+replay/cases/protobuf-move-extension/good.cpp	accepted	
+replay/cases/protobuf-oneof-switch/bad.cpp	refused	the result of 'wrapper.c_str()' points into 'm', which a later call may move or free before the result of 'wrapper.c_str()' is used [SCX0004]
+replay/cases/protobuf-oneof-switch/good.cpp	accepted	
+replay/cases/proxygen-secondary-auth/bad.cpp	refused	dereferencing _Nullable member 'auth_manager' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to 
+replay/cases/proxygen-secondary-auth/good.cpp	accepted	
+replay/cases/proxygen-structured-headers-base64/bad.cpp	accepted	
+replay/cases/proxygen-structured-headers-base64/good.cpp	accepted	
+replay/cases/pytorch-cuda-event-cache/bad.cpp	refused	'delete' is not allowed; the pointer could be freed twice or used after it is freed [SCX0049]
+replay/cases/pytorch-cuda-event-cache/good.cpp	accepted	
+replay/cases/pytorch-glu-borrowed-iterator/bad.cpp	refused	building a view class without its constructor is not allowed; the constructor is where the checker learns what the view borrows [SCX0066]
+replay/cases/pytorch-glu-borrowed-iterator/good.cpp	accepted	
+replay/cases/pytorch-tuple-of-references/bad.cpp	refused	returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed; the checker cannot tell how 
+replay/cases/pytorch-tuple-of-references/good.cpp	refused	returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed; the checker cannot tell how 
+replay/cases/qbittorrent-merge-trackers/bad.cpp	refused	the result of 'torrent.trackers' points into 's', which a later call may move or free before the result of 'torrent.trackers' is used [SCX0004]
+replay/cases/qbittorrent-merge-trackers/good.cpp	accepted	
+replay/cases/qpdf-iterate-rc4-key/bad.cpp	accepted	
+replay/cases/qpdf-iterate-rc4-key/good.cpp	accepted	
+replay/cases/quassel-blowfish-ecb/bad.cpp	accepted	
+replay/cases/quassel-blowfish-ecb/good.cpp	accepted	
+replay/cases/rawspeed-lookup-table/bad.cpp	accepted	
+replay/cases/rawspeed-lookup-table/good.cpp	accepted	
+replay/cases/retdec-split-function/bad.cpp	refused	using a map, set, list or deque iterator directly is not allowed; its bounds are not checked, so dereferencing end() goes unnoticed [SCX0145]
+replay/cases/retdec-split-function/good.cpp	refused	using a map, set, list or deque iterator directly is not allowed; its bounds are not checked, so dereferencing end() goes unnoticed [SCX0145]
+replay/cases/serenity-css-namespace-prefix/bad.cpp	refused	'prefix' points into 'token', which a later call may move or free before 'prefix' is used [SCX0004]
+replay/cases/serenity-css-namespace-prefix/good.cpp	accepted	
+replay/cases/serenity-deferred-invoke/bad.cpp	refused	a std::function holding a reference, view, iterator or a lambda that borrows is not allowed in Safe C++; it hides the borrow from the checker; capture o
+replay/cases/serenity-deferred-invoke/good.cpp	accepted	
+replay/cases/serenity-lexical-bases/bad.cpp	refused	local variable 'lexical' does not live long enough [SCX0215]
+replay/cases/serenity-lexical-bases/good.cpp	accepted	
+replay/cases/serenity-line-program-stream/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/serenity-line-program-stream/good.cpp	accepted	
+replay/cases/serenity-line-suggestion/bad.cpp	refused	the range-for loop's iterator points into 'm', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/serenity-line-suggestion/good.cpp	accepted	
+replay/cases/serenity-regex-lexer-back/bad.cpp	accepted	
+replay/cases/serenity-regex-lexer-back/good.cpp	accepted	
+replay/cases/serenity-vorbis-bytes/bad.cpp	refused	temporary object does not live long enough [SCX0215]
+replay/cases/serenity-vorbis-bytes/good.cpp	accepted	
+replay/cases/serenity-vt-insert-characters/bad.cpp	accepted	
+replay/cases/serenity-vt-insert-characters/good.cpp	accepted	
+replay/cases/squid-forwarded-for/bad.cpp	refused	dereferencing _Nullable member 'connection' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a 
+replay/cases/squid-forwarded-for/good.cpp	accepted	
+replay/cases/squid-uri-parse/bad.cpp	accepted	
+replay/cases/squid-uri-parse/good.cpp	accepted	
+replay/cases/tcpflow-handle-prism/bad.cpp	accepted	
+replay/cases/tcpflow-handle-prism/good.cpp	accepted	
+replay/cases/tensorflow-decode-bmp/bad.cpp	accepted	
+replay/cases/tensorflow-decode-bmp/good.cpp	accepted	
+replay/cases/tensorflow-dlpack-python-object/bad.cpp	refused	a static_cast down a class hierarchy is not allowed; nothing checks that the object really is the derived type [SCX0052]
+replay/cases/tensorflow-dlpack-python-object/good.cpp	refused	a static_cast down a class hierarchy is not allowed; nothing checks that the object really is the derived type [SCX0052]
+replay/cases/tensorflow-dlpack-status/bad.cpp	refused	dereference of nullable pointer 'std::unique_ptr<const TensorHandle>' [SCX0216]
+replay/cases/tensorflow-dlpack-status/good.cpp	accepted	
+replay/cases/tensorflow-gif-color-map/bad.cpp	refused	dereference of nullable pointer 'std::unique_ptr<const ColorMap>  _Nullable const &' [SCX0216]
+replay/cases/tensorflow-gif-color-map/good.cpp	accepted	
+replay/cases/tensorflow-gif-error-string/bad.cpp	refused	raw pointer passed to unchecked library function 'operator+='; it may read or write past the end of the buffer [SCX0030]
+replay/cases/tensorflow-gif-error-string/good.cpp	refused	raw pointer passed to unchecked library function 'operator+='; it may read or write past the end of the buffer [SCX0030]
+replay/cases/tensorflow-quantize-axis/bad.cpp	accepted	
+replay/cases/tensorflow-quantize-axis/good.cpp	accepted	
+replay/cases/tensorflow-ragged-count-first-split/bad.cpp	accepted	
+replay/cases/tensorflow-ragged-count-first-split/good.cpp	accepted	
+replay/cases/tensorflow-ragged-count-last-split/bad.cpp	accepted	
+replay/cases/tensorflow-ragged-count-last-split/good.cpp	accepted	
+replay/cases/tensorflow-session-handle/bad.cpp	refused	dereferencing _Nullable member 'session_state' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to
+replay/cases/tensorflow-session-handle/good.cpp	accepted	
+replay/cases/tensorflow-sparse-count-weights/bad.cpp	accepted	
+replay/cases/tensorflow-sparse-count-weights/good.cpp	accepted	
+replay/cases/tensorflow-sparse-fill-empty-rows-grad/bad.cpp	accepted	
+replay/cases/tensorflow-sparse-fill-empty-rows-grad/good.cpp	accepted	
+replay/cases/tensorflow-string-ngrams-splits/bad.cpp	accepted	
+replay/cases/tensorflow-string-ngrams-splits/good.cpp	accepted	
+replay/cases/tensorflow-switch-output/bad.cpp	accepted	
+replay/cases/tensorflow-switch-output/good.cpp	accepted	
+replay/cases/terminal-alt-buffer/bad.cpp	refused	the result of 'alt.cursor.size' points into 'c', which a later call may move or free before the result of 'alt.cursor.size' is used [SCX0004]
+replay/cases/terminal-alt-buffer/good.cpp	accepted	
+replay/cases/tf-access-info-erase/bad.cpp	refused	'id' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'id' refers to [SCX0001]
+replay/cases/tf-access-info-erase/good.cpp	accepted	
+replay/cases/tf-boosted-trees-double-owner/bad.cpp	refused	a raw pointer handed to std::unique_ptr is not allowed in Safe C++; use std::array or std::span [SCX0030]
+replay/cases/tf-boosted-trees-double-owner/good.cpp	accepted	
+replay/cases/tf-constraint-propagator/bad.cpp	refused	'states[producer]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'states[producer]' refer
+replay/cases/tf-constraint-propagator/good.cpp	accepted	
+replay/cases/tf-decode-png/bad.cpp	refused	dereferencing 'decode', which may be null here is not allowed in Safe C++; check it first (if (decode)), or give it a value [SCX0216]
+replay/cases/tf-decode-png/good.cpp	accepted	
+replay/cases/tf-fused-batch-norm/bad.cpp	accepted	
+replay/cases/tf-fused-batch-norm/good.cpp	accepted	
+replay/cases/tf-gather-nd/bad.cpp	accepted	
+replay/cases/tf-gather-nd/good.cpp	accepted	
+replay/cases/tf-gemm-users/bad.cpp	refused	the range-for loop's iterator points into 'g', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/tf-gemm-users/good.cpp	accepted	
+replay/cases/tf-msa-uses/bad.cpp	refused	the range-for loop's iterator points into 'a', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/tf-msa-uses/good.cpp	accepted	
+replay/cases/tf-push-self-reference/bad.cpp	refused	'types.front()' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'types.front()' refers to [
+replay/cases/tf-push-self-reference/good.cpp	accepted	
+replay/cases/tf-reduce-window-computations/bad.cpp	refused	'std::filter_view' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
+replay/cases/tf-reduce-window-computations/good.cpp	accepted	
+replay/cases/tf-scheduling-groups/bad.cpp	refused	the range-for loop's iterator points into 'groups', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
+replay/cases/tf-scheduling-groups/good.cpp	accepted	
+replay/cases/tf-shape-handles/bad.cpp	refused	stack memory associated with local variable 'context' is returned [SCX0215]
+replay/cases/tf-shape-handles/good.cpp	accepted	
+replay/cases/tf-sparse-reduce/bad.cpp	accepted	
+replay/cases/tf-sparse-reduce/good.cpp	accepted	
+replay/cases/tflite-matching-dim/bad.cpp	accepted	
+replay/cases/tflite-matching-dim/good.cpp	accepted	
+replay/cases/tflite-null-input-buffer/bad.cpp	refused	dereferencing _Nullable member 'data' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non-co
+replay/cases/tflite-null-input-buffer/good.cpp	accepted	
+replay/cases/tflite-resolve-axis/bad.cpp	accepted	
+replay/cases/tflite-resolve-axis/good.cpp	accepted	
+replay/cases/tflite-same-input-output/bad.cpp	refused	'tensors[node.output]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'tensors[node.output
+replay/cases/tflite-same-input-output/good.cpp	accepted	
+replay/cases/tflite-segment-sum-negative/bad.cpp	accepted	
+replay/cases/tflite-segment-sum-negative/good.cpp	accepted	
+replay/cases/tflite-segment-sum-unsorted/bad.cpp	accepted	
+replay/cases/tflite-segment-sum-unsorted/good.cpp	accepted	
+replay/cases/tflite-tensor-index/bad.cpp	accepted	
+replay/cases/tflite-tensor-index/good.cpp	accepted	
+replay/cases/tigervnc-copy-rect/bad.cpp	accepted	
+replay/cases/tigervnc-copy-rect/good.cpp	accepted	
+replay/cases/tigervnc-fence-data/bad.cpp	refused	field 'fence_data' borrows memory the class doesn't own; Safe C++ needs to know how long it lives [SCX0014]
+replay/cases/tigervnc-fence-data/good.cpp	accepted	
+replay/cases/tigervnc-filter-gradient/bad.cpp	accepted	
+replay/cases/tigervnc-filter-gradient/good.cpp	accepted	
+replay/cases/unrar-copy-string/bad.cpp	accepted	
+replay/cases/unrar-copy-string/good.cpp	accepted	
+replay/cases/vplan-reverse-temp/bad.cpp	accepted	
+replay/cases/vplan-reverse-temp/good.cpp	accepted	
+replay/cases/wavm-emscripten-arguments/bad.cpp	refused	dereferencing 'emscripten', which may be null here is not allowed in Safe C++; check it first (if (emscripten)), or give it a value [SCX0216]
+replay/cases/wavm-emscripten-arguments/good.cpp	accepted	
+replay/cases/wavm-load-module-magic/bad.cpp	accepted	
+replay/cases/wavm-load-module-magic/good.cpp	accepted	
+replay/cases/webkit-ax-property-updates/bad.cpp	refused	'p' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'p' refers to [SCX0001]
+replay/cases/webkit-ax-property-updates/good.cpp	accepted	
+replay/cases/webkit-background-fetch-documents/bad.cpp	refused	'w' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'w' refers to [SCX0001]
+replay/cases/webkit-background-fetch-documents/good.cpp	accepted	
+replay/cases/webkit-mime-cache-race/bad.cpp	refused	a monitor method that returns a borrow or a shared object is not allowed; the borrow would outlive the lock [SCX0168]
+replay/cases/webkit-mime-cache-race/good.cpp	accepted	
+replay/cases/webkit-timeline-set/bad.cpp	refused	this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
+replay/cases/webkit-timeline-set/good.cpp	accepted	
+replay/cases/wesnoth-leader-iterator/bad.cpp	refused	the result of 'leader.moves' points into 'units', which a later call may move or free before the result of 'leader.moves' is used [SCX0004]
+replay/cases/wesnoth-leader-iterator/good.cpp	accepted	
+replay/cases/wesnoth-lobby-insert/bad.cpp	refused	'it' points into 'games', which a later call may move or free before 'it' is used [SCX0004]
+replay/cases/wesnoth-lobby-insert/good.cpp	refused	an insert or emplace position that is not begin(), end() or a clamped std::ranges::next is not allowed; the position is not checked [SCX0133]
+replay/cases/znc-echo-message/bad.cpp	refused	dereferencing _Nullable member 'network' without checking it is not allowed in Safe C++; check it first in this function (if (p)), with no call to a non
+replay/cases/znc-echo-message/good.cpp	accepted	

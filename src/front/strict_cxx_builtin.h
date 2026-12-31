@@ -584,6 +584,7 @@
                 report(args[args.size() - 2]->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
         }
         Vec<CxxLoans> a(args.size());
+        Vec<const Var*> via(args.size(), nullptr);
         CxxLoans read_from;
         auto does = [&](usize i) {
             if (i >= rule.size() && rule.contains('*') && i < e->fn->ty->params.size() && ty.param_writes(e->fn, i)) return 'o';
@@ -593,7 +594,8 @@
             const char d = does(i);
             // *it handed to a string operation, which reads the text there.
             referring = d != 'n' && d != 'f' && name.starts_with("__ftl_str");
-            a[i] = d == 'n' || d == 'f' ? value_quiet(args[i]).loans : value(args[i]).loans;
+            CxxValue v = d == 'n' || d == 'f' ? value_quiet(args[i]) : value(args[i]);
+            a[i] = std::move(v.loans), via[i] = v.via;
             if (d == 'n' || d == 'f') continue;
             use(a[i]);
             if (d == '.' || (strip(args[i])->ty->is_arith() && a[i].empty())) continue;
@@ -617,7 +619,7 @@
             if (d != 'n' && d != 'o' && d != 'p' && d != 'f') continue;
             for (const CxxHeld& h : a[i]) {
                 const CxxPlace& x = h.loan.place;
-                change(x, e->loc);
+                change(x, e->loc, true, via[i]);
                 frozen(h.loan, args[i]->loc);
                 if (d == 'n' || emptied) set_place(x);
                 if (!read_from.empty()) keep(x.root, read_from, e->loc);

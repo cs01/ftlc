@@ -146,6 +146,7 @@ enum class CxxAct : u8 {
     Writes,          // writes through an iterator or a reference it is given
     Calm,            // runs no code of the elements
     Folds,           // stores what the function returns, and gives it back to the function
+    StoresResult,    // puts what the function returns into the elements
     Each,            // calls the function with one element at a time
     Picks,           // gives back a reference to one of its arguments
     Binds,           // copies its arguments into its result, and nothing says which
@@ -187,6 +188,7 @@ enum class CxxIs : u8 {
     Unset,         // starts as whatever was in memory
     Storage,       // what it holds is in its fields, and is destroyed when it is given a new value
     OpenFields,    // the front end reads and writes its fields
+    Tag,           // says which constructor is meant
     NullValue,     // stands for no value
     Lock, HandedOn, // a lock on a mutex; one that can be handed on
     Mutex, Condition, Thread, Atomic,
