@@ -340,5 +340,6 @@ The bounds rules run on the graph too. For them `solve` and the graph changed fo
 A condition is a tree of parts. On a True or False edge the bounds rules find the largest part that is now decided and
 learn what follows from it, so `a && b` needs no case of its own, whether or not it contains a call.
 
-The C++ rules (`strict_cxx_flow.cpp`) have a third solver. Its `loop` stops after 6 rounds whether or not the state
-has settled, and says nothing. `solve` reports a loop that does not settle.
+The C++ rules (`strict_cxx_flow.cpp`) have their own loop, over statements and not the graph: C++ rules refuse `goto`, so
+branches, loops, `switch` and `try` are all there is to join. It runs a loop until its state settles, and refuses the
+function (SCX0220) if that takes more than 100 rounds.
