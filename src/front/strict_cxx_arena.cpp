@@ -49,11 +49,7 @@ struct CxxArena : CxxWritten {
         to.unseen |= o.unseen;
         if (!o.plain() && !to.at.line) to.at = o.at;
     }
-    bool bound(const Var* v) const {
-        const CxxFnFacts* f = cxx_unit.fn(fn->loc);
-        const usize i = CxxTypes::param_index(fn, v);
-        return f && i >= fn->hidden && i < fn->params.size() && f->bound >> min(i - fn->hidden + 1, usize(63)) & 1;
-    }
+    bool bound(const Var* v) const { return CxxTypes::annotated(fn, v, &CxxFnFacts::bound); }
     bool param(const Var* v) const { return std::ranges::contains(fn->params, v); }
     SrcLoc param_loc(const Var* v) const { return ty.param_loc(fn, cxx_unit.fn(fn->loc), CxxTypes::param_index(fn, v) - usize(fn->hidden)); }
     Origin of(const Expr* e) {
@@ -97,8 +93,7 @@ struct CxxArena : CxxWritten {
         return v;
     }
     static const Var* whole(const Expr* e) {
-        e = strip(e);
-        if (e->kind == ExprKind::AddrOf) e = strip(e->a);
+        e = object(e);
         return e->kind == ExprKind::Var ? var_of(e->var) : nullptr;
     }
     static const Var* root(const Expr* e) {
@@ -147,11 +142,6 @@ struct CxxArena : CxxWritten {
         else if (const Var* r = root(dest); r && container(r->ty) && !in_aggregate(dest)) add(made[r], o);
         else if (!o.on.empty()) report(loc, member_text);
     }
-    // A variable, or what a reference parameter names.
-    static bool whole_object(const Expr* e) {
-        for (e = strip(e); e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref;) e = strip(e->a);
-        return e->kind == ExprKind::Var && !e->var->is_temp;
-    }
     void call(const Expr* e) {
         const Func* f = e->fn;
         const CxxCallee& c = ty.callee(f, e);
@@ -193,7 +183,7 @@ struct CxxArena : CxxWritten {
             // A container on a resource gives its elements the same one, and assignment keeps the target's.
             if (on && !c.op_assign) continue;
             const Origin o = of(e->args()[i]);
-            if (o.on.empty() || (on && whole_object(e->args()[self]))) continue;
+            if (o.on.empty() || (on && CxxFlow::named(e->args()[self]))) continue;
             const Var* into = own && c.std ? root(e->args()[self]) : nullptr;
             held(into, e->loc, into ? held_text : CxxSays{214, "a std::pmr parameter taken by value is on the default memory resource, and this one may be on an arena: pass a copy"});
         }

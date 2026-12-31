@@ -254,12 +254,12 @@
     }
     CxxLoans sized_object(const Expr* o) { return CxxTypes::bare(o->ty)->is_struct() ? borrow_quiet(o) : value_quiet(o).loans; }
     CxxLoans borrow_quiet(const Expr* o) { return quietly([&] { return borrow(o, o->loc); }); }
+    static void one(const CxxLoans& l, CxxState& in) {
+        if (l.size() == 1) in.some[l[0].loan.place] = true;
+    }
     void counted(const Expr* x, CxxState& f) {
-        const auto one = [&](const Expr* o, CxxState& in) {
-            if (const CxxLoans l = sized_object(o); l.size() == 1) in.some[l[0].loan.place] = true;
-        };
         bool empty = false;
-        if (const Expr* o = size_of(x, &empty)) return one(o, empty ? f : st);
+        if (const Expr* o = size_of(x, &empty)) return one(sized_object(o), empty ? f : st);
         const Expr *l = x->a, *r = x->b;
         ExprKind k = x->kind;
         if (k != ExprKind::Eq && k != ExprKind::Ne && k != ExprKind::Lt && k != ExprKind::Le && k != ExprKind::Gt && k != ExprKind::Ge) return;
@@ -274,8 +274,8 @@
         const bool known = c->kind == ExprKind::Int && c->ival >= 0, positive = known && c->ival > 0;
         const bool natural = known || (r->ty->is_unsigned() && r->ty->size == 8 && strip(r)->ty->is_unsigned());
         const bool zero = known && !positive;
-        if ((natural && k == ExprKind::Gt) || (positive && (k == ExprKind::Eq || k == ExprKind::Ge)) || (zero && k == ExprKind::Ne)) return one(o, st);
-        if ((natural && k == ExprKind::Le) || (positive && k == ExprKind::Lt) || (zero && k == ExprKind::Eq)) return one(o, f);
+        if ((natural && k == ExprKind::Gt) || (positive && (k == ExprKind::Eq || k == ExprKind::Ge)) || (zero && k == ExprKind::Ne)) return one(sized_object(o), st);
+        if ((natural && k == ExprKind::Le) || (positive && k == ExprKind::Lt) || (zero && k == ExprKind::Eq)) return one(sized_object(o), f);
     }
     bool holds_element(const CxxLoans& l) {
         return !l.empty() && std::ranges::all_of(l, [&](const CxxHeld& h) { return st.some.contains(h.loan.place); });
@@ -292,8 +292,7 @@
         const usize self = usize(max(c.sret, 0));
         // A checked read of an element stops the program when there is none.
         if (c.does(CxxAct::Checks) && args.size() == 2) {
-            if (const Expr* o = size_of(args[1]))
-                if (const CxxLoans l = sized_object(o); l.size() == 1) st.some[l[0].loan.place] = true;
+            if (const Expr* o = size_of(args[1])) one(sized_object(o), st);
             return;
         }
         if (args.size() <= self || !ty.built_in_call(e->fn)) return;
@@ -302,7 +301,7 @@
         usize count = self;
         while (count < args.size() && count < e->fn->ty->params.size() && !e->fn->ty->params[count]->is_integer()) ++count;
         if (!read && !c.does(CxxAct::Adds) && !(c.does(CxxAct::AddsCount) && count < args.size() && strip(args[count])->kind == ExprKind::Int && strip(args[count])->ival > 0)) return;
-        if (const CxxLoans l = value_quiet(args[self]).loans; l.size() == 1) st.some[l[0].loan.place] = true;
+        one(value_quiet(args[self]).loans, st);
     }
 
     // ---- Iterators given to the library, which does not check them either
@@ -461,8 +460,7 @@
     void moved_on(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
         for (usize i = self; i < n; ++i) {
-            const Expr* o = strip(e->args()[i]);
-            if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+            const Expr* o = object(e->args()[i]);
             if (o->kind != ExprKind::Var || (c.method && i == self ? f->const_method || c.op != CxxOp::Step && !c.op_assign && !c.does(CxxAct::Shortens, CxxAct::Swaps) : !ty.param_writes(f, i))) continue;
             st.in_range.erase(var_of(o));
             const CxxClass* k = ty.cls(CxxTypes::pointee(o->var->ty));
@@ -480,8 +478,7 @@
                 for (const CxxHeld& h : into) {
                     CxxPlace x = h.loan.place;
                     while (!x.path.empty() && CxxPlace::any_elem(x.path.back())) x.path.pop_back();
-                    const Expr* o = strip(e->args()[i]);
-                    if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+                    const Expr* o = object(e->args()[i]);
                     for (usize k = c.method ? n : self; k < n; ++k)
                         if (k != i && (std::ranges::any_of(inner[k], [&](const CxxHeld& y) { return y.loan.place.held_by(x); }) || std::ranges::any_of(direct[k], [&](const CxxHeld& y) { return !y.loan.place.root->is_temp && overlaps(y.loan.place, x); })))
                             report(e->loc, 1, "this adds to the container it is reading, which can move what it reads: collect the new elements in another one first");

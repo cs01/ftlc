@@ -41,10 +41,6 @@ void Parser::strict_cxx_address(const Expr* e, usize amp) {
                             "where a pointer says 'maybe' or 'many'");
 }
 
-static bool cxx_derives(const StructDef* d, const StructDef* from) {
-    return std::ranges::any_of(d->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && (b.ty->sd == from || cxx_derives(b.ty->sd, from)); });
-}
-
 // A cast as written: (T)e comes as '(', T(e) as a name, static_cast<T>(e) as '<'.
 void Parser::strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc) {
     if (!strict_refuses(loc) || in_pattern_) return;
@@ -64,7 +60,7 @@ void Parser::strict_cxx_cast(Tok how, const Type* to, const Expr* e, SrcLoc loc)
     if (t->kind == TypeKind::Ptr && from->kind == TypeKind::Ptr && CxxTypes::bare(from->base)->kind == TypeKind::Void && CxxTypes::bare(t->base)->kind != TypeKind::Void)
         return cxx_error(loc, 53, "nothing says that a void pointer points to this type: keep the type, as with a template or std::variant");
     const Type *a = CxxTypes::pointee(from), *b = CxxTypes::pointee(t);
-    if (t->mem_of || (a->is_struct() && b->is_struct() && a->sd != b->sd && cxx_derives(b->sd, a->sd)))
+    if (t->mem_of || (a->is_struct() && b->is_struct() && a->sd != b->sd && cxx_has(b->sd, [&](const StructDef* in) { return in == a->sd; })))
         cxx_error(loc, 52, "nothing checks that the object is of the derived class: use dynamic_cast and check it, a virtual method, or std::variant");
 }
 
@@ -263,6 +259,7 @@ struct CxxWritten {
         while ((e->kind == ExprKind::Cast && e->a) || (e->kind == ExprKind::Comma && e->b)) e = e->kind == ExprKind::Cast ? e->a : e->b;
         return e;
     }
+    static const Expr* object(const Expr* e) { return e = strip(e), e->kind == ExprKind::AddrOf ? strip(e->a) : e; }
 };
 
 struct CxxRules : CxxWritten {
@@ -444,7 +441,7 @@ struct CxxRules : CxxWritten {
         if (!c.std && !c.system && c.sret && ty.freeing_views(f->ty->params[0])) cxx_unit.unseen.push_back({e->loc, f});
         if (unique(obj) && (c.ctor || c.op_assign) && n > first)
             if (const Type* from = CxxTypes::pointee(f->ty->params[first]); unique(ty.cls(from)) && from->sd != CxxTypes::bare(f->cls)->sd)
-                if (const Type* base = CxxTypes::bare(CxxTypes::element_of(f, c)); base->is_struct() && !virtual_destructor(base->sd)) return report(e->loc, 141, "deleting through this base class would skip the rest of the object: make the base's destructor virtual");
+                if (const Type* base = CxxTypes::bare(CxxTypes::element_of(f, c)); base->is_struct() && !cxx_has(base->sd, [](const StructDef* in) { return in->dtor && in->dtor->is_virtual; })) return report(e->loc, 141, "deleting through this base class would skip the rest of the object: make the base's destructor virtual");
         if (obj && obj->is(CxxIs::Listing) && c.op != CxxOp::None && !c.op_assign)
             if (const Expr* o = strip(e->args()[self]); o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && !o->a->var->is_temp && !interner().name(o->a->var->name).starts_with("__"))
                 return report(e->loc, 108, "copies of a directory iterator share one position, so a step moves them all: use a range-for loop over it");
@@ -587,8 +584,7 @@ struct CxxRules : CxxWritten {
     }
     // A string literal, or no pointer at all.
     static bool literal(const Expr* a) {
-        a = strip(a);
-        if (a->kind == ExprKind::AddrOf) a = strip(a->a);
+        a = object(a);
         if (a->kind == ExprKind::Cond) return literal(a->b) && literal(a->third());
         return a->kind == ExprKind::Str || (a->kind == ExprKind::Int && !a->ival);
     }
@@ -597,9 +593,6 @@ struct CxxRules : CxxWritten {
         const Type* t = CxxTypes::bare(a->ty);
         if (t->kind == TypeKind::Ref || (t->kind == TypeKind::Ptr && a->kind == ExprKind::Var)) t = CxxTypes::bare(t->base);
         return t->kind == TypeKind::Array ? t->count : -1;
-    }
-    static bool virtual_destructor(const StructDef* sd, int depth = 0) {
-        return (sd->dtor && sd->dtor->is_virtual) || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && virtual_destructor(b.ty->sd, depth + 1); }));
     }
     // Whether a call hands its arguments on to a constructor inside the library.
     bool builds(const Func* f, const CxxCallee& c, const CxxClass* obj, usize first, usize n) {
@@ -623,8 +616,7 @@ struct CxxRules : CxxWritten {
             if (pt->nullp || (pt->kind != TypeKind::Ptr && pt->kind != TypeKind::Array) || (pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)) continue;
             // An arena, which the object is meant to keep.
             if (const CxxClass* k = pt->kind == TypeKind::Ptr ? ty.cls(pt->base) : nullptr; k && k->is(CxxIs::Resource)) continue;
-            const Expr* a = strip(e->args()[i]);
-            if (a->kind == ExprKind::AddrOf) a = strip(a->a);
+            const Expr* a = object(e->args()[i]);
             // find("x", from) has a count only as its third argument.
             const usize count = c.does(CxxAct::LooksFrom) ? i + 2 : i + 1;
             const bool counted = count < n && f->ty->params[count]->is_integer();
@@ -696,44 +688,35 @@ struct CxxRules : CxxWritten {
             }
             const Func* maker = ty.called(e->args()[i], f->ty->params[i]);
             const bool folds = c.does(CxxAct::Folds) || (c.does(CxxAct::StoresResult) && n > first + 2 && !(maker && maker->ty->params.size() == maker->hidden));
-            const auto through_pointer = [&](const Type* sig, SrcLoc at) {
-                if (folds && ty.borrows(sig->base) && ty.cls(CxxTypes::pointee(sig->base))) report(at, 136, "the library stores this result over an argument it may refer to: return by value");
-                if (sig->params.size() >= 2 && !c.does(CxxAct::Each) && std::ranges::any_of(sig->params, [&](const Type* q) { return ty.type_writes(q); }))
-                    report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+            const auto gives = [&](const Type* result) {
+                if (folds && ty.borrows(result) && ty.cls(CxxTypes::pointee(result))) report(at, 136, "the library stores this result over an argument it may refer to: return by value");
             };
-            const Expr* plain = strip(e->args()[i]);
-            if (plain->kind == ExprKind::AddrOf) plain = strip(plain->a);
-            if (c.std && folds && plain->kind == ExprKind::FuncRef && ty.borrows(plain->fn->ty->base) && ty.cls(CxxTypes::pointee(plain->fn->ty->base)))
-                report(at, 136, "the library stores this result over an argument it may refer to: return by value");
+            const auto takes_two = [&](bool writes) {
+                if (writes && !c.does(CxxAct::Each)) report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+            };
+            const auto through_pointer = [&](const Type* sig) { gives(sig->base), takes_two(sig->params.size() >= 2 && std::ranges::any_of(sig->params, [&](const Type* q) { return ty.type_writes(q); })); };
+            if (const Expr* plain = object(e->args()[i]); c.std && plain->kind == ExprKind::FuncRef) gives(plain->fn->ty->base);
             if (const Type* sig = pt->kind == TypeKind::Ptr ? CxxTypes::bare(pt->base) : pt; c.std && !c.ctor && !c.method && !sd && sig->kind == TypeKind::Func) {
-                through_pointer(sig, at);
+                through_pointer(sig);
                 continue;
             }
             if (!sd && (!c.std || (k && k->std))) continue;
             const Func* op = maker;
-            if (const Type* sig = k && !k->std ? ty.wrapped(pt) : nullptr) through_pointer(sig, at);
-            if (sd && c.std && !c.ctor && !c.method && !c.does(CxxAct::Each)
-                && ty.generic_writes(sd, std::ranges::any_of(f->ty->params, [&](const Type* q) { q = CxxTypes::element_of(CxxTypes::pointee(q)); return q && ty.type_writes(q); })))
-                report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+            if (const Type* sig = k && !k->std ? ty.wrapped(pt) : nullptr) through_pointer(sig);
+            takes_two(sd && c.std && !c.ctor && !c.method && ty.generic_writes(sd, std::ranges::any_of(f->ty->params, [&](const Type* q) { q = CxxTypes::element_of(CxxTypes::pointee(q)); return q && ty.type_writes(q); })));
             if (!op) continue;
             if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure) && !(c.facts && c.facts->noescape >> min(i - first, usize(63)) & 1))
                 report(at, 215, "a lambda that captures by reference may be kept past the end of this function: capture by value, or loop here");
             if (c.std && !c.unsafe && sd && k && k->closure && k->borrows && !c.does(CxxAct::UsesOnce))
                 report(at, 215, "std::" + c.member + " may keep this lambda, and nothing follows what it refers to: capture by value, or write a loop");
-            if (!c.std || !op || c.ctor || c.method) continue;
+            if (!c.std || c.ctor || c.method) continue;
             if (sd && mutates(op) && k && k->borrows)
                 for (const Field& x : sd->fields)
                     if (!c.does(CxxAct::Each) || (op->ty->params.size() > op->hidden && (op->ty->params[op->hidden]->copy_in || ty.param_writes(op, op->hidden))))
                     if (x.ty->kind == TypeKind::Struct && ty.borrows(x.ty))
                         report(at, 137, "a mutable lambda could keep a view of one element until the next call, when it is gone: keep an index");
-            const Type* r = op->ty->base;
-            if (folds && ty.borrows(r) && ty.cls(CxxTypes::pointee(r)))
-                report(at, 136, "the library stores this result over an argument it may refer to: return by value");
-            const usize at0 = op->hidden, count = op->ty->params.size();
-            if (count >= at0 + 2 && !c.does(CxxAct::Each))
-                for (usize j = at0; j < count; ++j)
-                    if (ty.param_writes(op, j))
-                        report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+            gives(op->ty->base);
+            for (usize j = op->hidden, count = op->ty->params.size(); j < count; ++j) takes_two(count >= usize(op->hidden) + 2 && ty.param_writes(op, j));
         }
     }
 
@@ -1003,7 +986,6 @@ struct CxxRules : CxxWritten {
         lends_copies();
         const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
         const Type* r = fn->ty->base;
-        const String n = String(interner().name(fn->name));
         if (CxxTypes::coroutine(fn)) return;
         if ((fn->attrs & FnAttr::NoReturn) && falls) report(end, 227, "this function says it never returns and can: call a function that never returns on every path");
         else if (r->kind != TypeKind::Void && !fn->is_ctor && !CxxTypes::is_main(fn) && falls && !fn->body_errors)
@@ -1078,10 +1060,13 @@ static bool cxx_one_container(CxxTypes& ty, const StructDef* sd, const Vec<const
 void Parser::strict_cxx_globals() {
     CxxTypes ty{*this, {}, {}};
     UnorderedSet<u64> told;
+    const auto say = [&](SrcLoc at, int code, const char* text, bool once = false) {
+        if (cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && !diag_line_in_system_header(at.line) && (!once || told.insert(CxxUnit::key(at)).second)) cxx_error(at, code, text);
+    };
     for (auto& [at, f] : cxx_unit.unseen)
-        if (!f->body && cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && told.insert(CxxUnit::key(at)).second)
-            cxx_error(at, 43, "two views in this container could point to the same memory, and changing it through one can free what the other points to: hold "
-                      "read-only views, or indices");
+        if (!f->body)
+            say(at, 43, "two views in this container could point to the same memory, and changing it through one can free what the other points to: hold "
+                      "read-only views, or indices", true);
     Vec<const Func*> ranged;
     const auto counts = [](StringView n) { return std::ranges::contains(cxx_range_members, n); };
     if (!cxx_unit.ranges.empty())
@@ -1095,13 +1080,9 @@ void Parser::strict_cxx_globals() {
                 if (b.ty && b.ty->sd) add(b.ty->sd);
         };
         add(r.sd);
-        if (!cxx_unit.sites.contains(CxxUnit::key(r.at)) || cxx_unit.in_unsafe(r.at) || cxx_one_container(ty, r.sd, ranged)) continue;
-        if (told.insert(CxxUnit::key(r.at)).second)
-            cxx_error(r.at, 37, "begin() and end() of this class could come from different containers, and a loop between them runs off the first: have each return that of one member, or use the member");
+        if (!cxx_one_container(ty, r.sd, ranged))
+            say(r.at, 37, "begin() and end() of this class could come from different containers, and a loop between them runs off the first: have each return that of one member, or use the member", true);
     }
-    auto say = [&](SrcLoc at, int code, const char* text) {
-        if (cxx_unit.sites.contains(CxxUnit::key(at)) && !cxx_unit.in_unsafe(at) && !diag_line_in_system_header(at.line)) cxx_error(at, code, text);
-    };
     // Globals that code run before main builds.
     UnorderedSet<const Var*> built;
     if (global_init_ && global_init_->body)

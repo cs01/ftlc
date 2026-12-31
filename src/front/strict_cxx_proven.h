@@ -52,6 +52,11 @@
         if (e->kind != ExprKind::Var || !is_local(e->var) || e->var->is_temp || !e->var->ty->is_unsigned() || aliased(var_of(e))) return {};
         return {var_of(e), 0, true};
     }
+    // Whether t, counted in parts of which 'scale' make one element, is less than a number.
+    bool under(const Term& t, i64 count, i64 scale = 1) {
+        const auto top = st.sizes.under.find(t.v);
+        return t.ok && (t.v ? top != st.sizes.under.end() && top->second + t.n <= count : t.n / scale < count);
+    }
     // The container whose size e is.
     bool size_term(const Expr* e, CxxPlace* of) {
         e = widened(e);
@@ -144,12 +149,8 @@
         if (c.does(CxxAct::Checks) && args.size() == 2) {
             const Expr *i = widened(args[0]), *n = args[1];
             const Term t = term(i), count = term(n);
-            if (count.ok && !count.v) {
-                if (!(t.ok && (t.v ? st.sizes.under.contains(t.v) && st.sizes.under[t.v] + t.n <= count.n : t.n < count.n))) report(e->loc, unproven);
-                return;
-            }
-            const bool last = last_index(i, &other);
-            if (!size_term(n, &of) || !(last ? other == of && (end_member(e->loc) ? st.sizes.asked.contains(of) : st.sizes.enough(of, 1)) : inside(t, of, end_member(e->loc)))) report(e->loc, unproven);
+            const bool known = count.ok && !count.v, last = !known && last_index(i, &other);
+            if (known ? !under(t, count.n) : !size_term(n, &of) || !(last ? other == of && (end_member(e->loc) ? st.sizes.asked.contains(of) : st.sizes.enough(of, 1)) : inside(t, of, end_member(e->loc)))) report(e->loc, unproven);
             return;
         }
         if (!c.std || !c.method || c.ctor) return;
@@ -157,8 +158,7 @@
         const CxxClass* k = f->cls ? ty.cls(f->cls) : nullptr;
         if (!k || n <= self) return;
         if (c.op == CxxOp::Star || c.op == CxxOp::Arrow) {
-            const Expr* o = strip(args[self]);
-            if (o->kind == ExprKind::AddrOf) o = strip(o->a);
+            const Expr* o = object(args[self]);
             if (k->is(CxxIs::Iterator) && !(o->kind == ExprKind::Var && o->var->is_temp)) report(e->loc, 228, "nothing shows this iterator is inside its container, which __bounds_proven asks for: index the container instead");
             return;
         }
@@ -167,12 +167,9 @@
         if (c.does(CxxAct::TakesOne) && !(known && st.sizes.asked.contains(of))) return report(e->loc, unproven);
         if ((index || c.does(CxxAct::Ends)) && !map) {
             if (index && known && n > self + 1 && last_index(args[self + 1], &other) && other == of && st.sizes.enough(of, 1)) return;
-            if (k->is(CxxIs::Array) && index) {
-                const Term t = n > self + 1 ? term(args[self + 1]) : Term{};
-                const i64 count = array_count(f->cls);
-                if (!(t.ok && (t.v ? st.sizes.under.contains(t.v) && st.sizes.under[t.v] + t.n <= count : t.n < count))) report(e->loc, unproven);
-            } else if (const Term t = index && n > self + 1 ? term(args[self + 1]) : Term{}; k->is(CxxIs::Span) && t.ok && !t.v && strip(args[self])->kind != ExprKind::Var && t.n < part_count(args[self])) {
-            } else if (!k->is(CxxIs::Array) && !(known && (index ? n > self + 1 && inside(term(args[self + 1]), of, false) : inside({nullptr, 0, true}, of, true)))) report(e->loc, unproven);
+            const Term t = index && n > self + 1 ? term(args[self + 1]) : Term{};
+            const bool part = k->is(CxxIs::Span) && t.ok && !t.v && strip(args[self])->kind != ExprKind::Var && t.n < part_count(args[self]);
+            if (k->is(CxxIs::Array) ? index && !under(t, array_count(f->cls)) : !part && !(known && (index ? inside(t, of, false) : inside({nullptr, 0, true}, of, true)))) report(e->loc, unproven);
         } else if (c.does(CxxAct::Part, CxxAct::Shortens)) {
             // subspan's second number.
             const i64 a = constant(self + 1), b = n > self + 2 && !(widened(args[self + 2])->kind == ExprKind::Int && widened(args[self + 2])->ival == -1) ? constant(self + 2) : 0;
@@ -210,16 +207,14 @@
     // 'table[i]' on an array.
     void prove_element(const Expr* e) {
         if (e->kind != ExprKind::Deref || strip(e->a)->kind != ExprKind::Add) return;
-        const Expr *add = strip(e->a), *base = strip(add->a), *i = widened(add->b);
-        if (base->kind == ExprKind::AddrOf) base = strip(base->a);
+        const Expr *add = strip(e->a), *base = object(add->a), *i = widened(add->b);
         if (base->kind != ExprKind::Var && base->kind != ExprKind::Member) return;
         const Type* t = CxxTypes::bare(base->ty);
         if (t->kind != TypeKind::Array || !t->base->size) return;
         if (i->kind == ExprKind::Mul) i = i->a;
         else if (e->ty->size != 1 && i->kind != ExprKind::Int) return report(e->loc, unproven);
-        const Term x = term(i);
         const i64 count = i64(t->size) / i64(t->base->size), scale = i == widened(add->b) ? i64(max(e->ty->size, decltype(e->ty->size)(1))) : 1;
-        if (!(x.ok && (x.v ? st.sizes.under.contains(x.v) && st.sizes.under[x.v] + x.n <= count : x.n / scale < count))) report(e->loc, unproven);
+        if (!under(term(i), count, scale)) report(e->loc, unproven);
     }
     void prove_inside(const Expr* e) {
         if (!e || e->kind == ExprKind::LogAnd || e->kind == ExprKind::LogOr || e->kind == ExprKind::Cond || e->kind == ExprKind::StmtExpr) return;

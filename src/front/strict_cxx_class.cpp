@@ -106,14 +106,7 @@ struct CxxClassRules {
         if ((owner && written) || (declared < 4 && !sd->deleted_members && !(sd->sm.declared && sd->sm.deleted)))
             say(p.toks_[sd->def_pos].loc(), owner ? 193 : 15, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and assignments, or '= delete' them");
     }
-    static bool has_field(const StructDef* sd, u32 name, int depth = 0) {
-        return std::ranges::any_of(sd->fields, [&](const Field& f) { return f.name == name; })
-            || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_field(b.ty->sd, name, depth + 1); }));
-    }
-    static bool has_method(const StructDef* sd, u32 name, int depth = 0) {
-        return std::ranges::any_of(sd->methods, [&](const Func* m) { return m->method == name && !m->is_static && !m->is_ctor; })
-            || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_method(b.ty->sd, name, depth + 1); }));
-    }
+    static bool has_field(const StructDef* sd, u32 name) { return std::ranges::contains(sd->fields, name, &Field::name); }
     // What a member's initializer, at tokens b to e, uses of the object: the members are built in the order they are declared.
     // The fields from 'own' on and the bases from 'base' on are not built.
     void unbuilt(const StructDef* sd, usize own, usize base, usize b, usize e, const UnorderedSet<u32>& hidden) {
@@ -123,9 +116,9 @@ struct CxxClassRules {
             const bool mine = k > b + 1 && t[k - 1].kind == Tok::Arrow && t[k - 2].kind == Tok::Ident && t[k - 2].sym == S_this;
             if (!mine && (hidden.contains(t[k].sym) || t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow || t[k - 1].kind == Tok::ColonColon || t[k + 1].kind == Tok::ColonColon)) continue;
             for (usize b = base; b < sd->bases.size(); ++b)
-                if (const Type* of = sd->bases[b].ty; of && of->sd && has_field(of->sd, t[k].sym))
+                if (const Type* of = sd->bases[b].ty; of && of->sd && cxx_has(of->sd, [&](const StructDef* in) { return has_field(in, t[k].sym); }))
                     return say(t[k].loc(), 156, "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter");
-            if (t[k + 1].kind == Tok::LParen && has_method(sd, t[k].sym)) return say(t[k].loc(), 155, "the members after this one are not built yet, and this method could read them: call it in the constructor's body");
+            if (t[k + 1].kind == Tok::LParen && cxx_has(sd, [&](const StructDef* in) { return std::ranges::any_of(in->methods, [&](const Func* m) { return m->method == t[k].sym && !m->is_static && !m->is_ctor; }); })) return say(t[k].loc(), 155, "the members after this one are not built yet, and this method could read them: call it in the constructor's body");
             for (usize i = own; i < sd->fields.size(); ++i)
                 if (sd->fields[i].name == t[k].sym) return say(t[k].loc(), 156, "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter, or declare it first");
         }
