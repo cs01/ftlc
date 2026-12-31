@@ -15,7 +15,7 @@ const N = Number(arg("n", "5000")), SEED = Number(arg("seed", "1")), SHOW = Numb
 const MODES: Mode[] = arg("mode", "both") === "both" ? ["proven", "runtime"] : [arg("mode", "both") as Mode];
 const REDUCE = !process.argv.includes("--no-reduce");
 
-const prelude = `#include <stdlib.h>
+export const prelude = `#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 struct _Capability("mutex") mutex { int x; };
@@ -81,6 +81,9 @@ class Gen {
   name(p: string) { return p + this.names++; }
   of(...ks: Kind[]) { return this.vars.filter((v) => ks.includes(v.kind)); }
   a(...ks: Kind[]): V | undefined { const xs = this.of(...ks); return xs.length ? this.r.pick(xs) : undefined; }
+
+  // What free is given for a place that owns: only _Take is right.
+  taken(place: string) { return this.r.chance(0.8) ? `_Take(${place})` : place; }
 
   // A call, which may or may not be able to change what was tested.
   away() {
@@ -395,8 +398,8 @@ class Gen {
         this.vars.push({ name: o, kind: "ownnode", state: "live" });
         return;
       }
-      case 5: this.put(`free(${p}->name);`); if (r.chance(0.8)) this.put(`${p}->name = ${r.pick(["0", "make(3)", "strdup(\"a\")"])};`); return;
-      case 6: { const o = this.a("owner"); if (!o) return this.access(`${p}->v`); if (r.chance(0.85)) this.put(`free(${p}->name);`); this.put(`${p}->name = ${o.name};`); o.state = "gone"; return; }
+      case 5: this.put(`free(${this.taken(`${p}->name`)});`); if (r.chance(0.8)) this.put(`${p}->name = ${r.pick(["0", "make(3)", "strdup(\"a\")"])};`); return;
+      case 6: { const o = this.a("owner"); if (!o) return this.access(`${p}->v`); if (r.chance(0.85)) this.put(`free(${this.taken(`${p}->name`)});`); this.put(`${p}->name = ${o.name};`); o.state = "gone"; return; }
       case 7: return this.put(`for (struct node *_Nullable q = ${p}; q; q = q->next) use(q->v);`);
       default: { const n = this.name("c"); this.put(`char *_Nullable ${n} = ${p}->name;`); return this.need(`${n}!`, () => this.nonnull(n), () => this.isnull(n), () => this.access(`*${n}`, true, false)); }
     }
@@ -404,12 +407,12 @@ class Gen {
   vec(v: V) {
     const r = this.r, p = v.name;
     switch (r.int(6)) {
-      case 0: return this.put(r.pick([`free(${p}->data); ${p}->data = 0; ${p}->len = 0;`, `free(${p}->data); ${p}->len = 0; ${p}->data = 0;`, `free(${p}->data);`, `${p}->len = 0;`, `${p}->tag = 1;`]));
+      case 0: return this.put(r.pick([`free(${this.taken(`${p}->data`)}); ${p}->data = 0; ${p}->len = 0;`, `free(${this.taken(`${p}->data`)}); ${p}->len = 0; ${p}->data = 0;`, `free(${this.taken(`${p}->data`)});`, `${p}->len = 0;`, `${p}->tag = 1;`]));
       case 1: {
         const d = this.name("d"), n = r.pick(["4", "8"]);
         this.put(`int *_Owned _Nullable __counted_by(${n}) ${d} = calloc(${n}, sizeof(int));`);
         this.put(`if (!${d}) ${this.leave(true)}`);
-        if (r.chance(0.85)) this.put(`free(${p}->data);`);
+        if (r.chance(0.85)) this.put(`free(${this.taken(`${p}->data`)});`);
         this.put(r.pick([`${p}->data = ${d}; ${p}->len = ${n};`, `${p}->len = ${n}; ${p}->data = ${d};`, `${p}->data = ${d}; ${p}->len = 9;`, `${p}->data = ${d};`]));
         return;
       }
@@ -460,8 +463,8 @@ class Gen {
   }
   outowner(v: V) {
     const r = this.r, o = this.a("owner");
-    if (o && r.chance(0.6)) { if (r.chance(0.8)) this.put(`free(*${v.name});`); this.put(`*${v.name} = ${o.name};`); o.state = "gone"; return; }
-    this.put(r.pick([`free(*${v.name}); *${v.name} = 0;`, `free(*${v.name}); *${v.name} = make(1);`, `*${v.name} = 0;`, `free(*${v.name});`, `if (*${v.name}) use(**${v.name});`]));
+    if (o && r.chance(0.6)) { if (r.chance(0.8)) this.put(`free(${this.taken(`*${v.name}`)});`); this.put(`*${v.name} = ${o.name};`); o.state = "gone"; return; }
+    this.put(r.pick([`free(${this.taken(`*${v.name}`)}); *${v.name} = 0;`, `free(${this.taken(`*${v.name}`)}); *${v.name} = make(1);`, `*${v.name} = 0;`, `free(${this.taken(`*${v.name}`)});`, `if (*${v.name}) use(**${v.name});`]));
   }
   other() {
     const r = this.r;
@@ -600,9 +603,14 @@ async function reduce(mode: Mode, found: { p: string; why: string }[]) {
 
 // ---- Main
 
+export const generate = (seed: number, n: number) => Array.from({ length: n }, (_, i) => new Gen(new Rng(seed * 1000003 + i)).function());
+
+if (import.meta.main) await main();
+
+async function main() {
 fresh();
 const start = Date.now();
-const programs = Array.from({ length: N }, (_, i) => new Gen(new Rng(SEED * 1000003 + i)).function());
+const programs = generate(SEED, N);
 const plain = await verdicts("plain", "proven", prelude, programs);
 const good = programs.filter((_, i) => !plain[i].errors.length);
 console.log(`gen-c: seed ${SEED}, ${N} programs, ${(100 * good.length / N).toFixed(1)}% are valid C`);
@@ -634,3 +642,4 @@ for (const mode of MODES) {
 }
 console.log(`gen-c: ${((Date.now() - start) / 1000).toFixed(0)} s`);
 process.exit(bad);
+}
