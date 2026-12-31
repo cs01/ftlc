@@ -766,6 +766,9 @@ void OwnFlow::store(u32 op) {
     if (owner_out_value(d)) edit(ins(d).in[0], [](OwnNode& n) { n.untested = false; });
     if (!base(d, "write", bs)) return;
     if (!bs) return fail(SafeC::NoOwnershipRule, "an owner is stored in static data, which --strict has no rule for");
+    // What an array holds is not followed to the end of the function, as a struct's fields are.
+    if (const Var_* to = var(root_of(*s, bs)); !null && to && to->name.empty() && to->ty.t->kind == TypeKind::Array)
+        return fail(SafeC::None, "this fills an array that has no name with memory it owns, so nothing can free it; declare a variable");
     mutate(bs, "a store" + here());
 }
 

@@ -239,11 +239,10 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                 return flat(loc, SafeC::Terminator, "only one of '{}' and what it is given to says that the pointer inside is '__null_terminated'; "
                                  "declare both the same", text(src));
         }
-        if (s.kind == Ptr::Wide && !s.count && (x.kind == Ptr::Single || x.unchecked) && !x.counted && points_to_nothing(src))
+        if (s.kind == Ptr::Wide && !s.count && x.kind == Ptr::Single && !x.counted && points_to_nothing(src))
             return flat(loc, SafeC::LengthUnknown,
                         "'{}' does not say what it points to, so it has no bounds to give this pointer; declare this one '__single'", text(src));
-        if (x.unchecked) return;
-        const bool text_type = t->base->size == 1;
+        const bool raw = t->base->kind == TypeKind::Void, text_type = raw || t->base->size == 1;
         switch (s.kind) {
             case Ptr::Single:
                 if (x.kind == Ptr::Unsafe && use != Cast)
@@ -256,7 +255,7 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                 if (!x.known || run_time_size(t->base))
                     return unproven(loc, SafeC::NotProven, "cannot prove that '{}' points to a whole element, as a pointer without a length must: "
                                          "its length is not known here", text(src));
-                if (!proves(times(x.off, -1)) || !below(plus(x.off, sized(t) ? i64(t->base->size) : 0), x.cnt))
+                if (!proves(times(x.off, -1)) || !below(plus(x.off, raw ? 1 : i64(t->base->size)), x.cnt))
                     unproven(loc, SafeC::NotProven, "cannot prove that '{}' points to a whole element, as a pointer without a length must; "
                                   "test the index against the length first", text(src));
                 return;

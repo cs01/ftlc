@@ -843,9 +843,7 @@ struct OwnLower {
                 const Var* v = lv ? (lv->kind == ExprKind::Var ? lv->var : nullptr) : in.elements[at].node.var();
                 if (Passing* t = lv && v ? passes(v) : nullptr; t && t->stands()) return void((t->held = Listed, t->val = i));
                 const u32 to = lv ? val[at] : slot_of[v];
-                // Nothing could free what an array with no name owns, so its elements are not looked at one by one.
-                if (e->kind == ExprKind::InitList && lv && lv->ty->kind == TypeKind::Array && v && v->is_temp) store(unknown(e), to, lv->loc);
-                else if (e->kind == ExprKind::InitList) write(i, to);
+                if (e->kind == ExprKind::InitList) write(i, to);
                 else store(put(make(OwnOp::Const, in.elements[at].node.loc(), b.ins[to].ty)), to, in.elements[at].node.loc());
                 held[i] = At, val[i] = to;
                 return;

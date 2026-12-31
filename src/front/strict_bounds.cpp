@@ -1255,7 +1255,6 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         const bool says = d && !d->type.levels.empty() && read(d->type.levels[0], v->ty).kind != Ptr::None;
         const SrcLoc loc = e->b->loc.line ? e->b->loc : e->loc;
         if (!says && x.p.kind == Ptr::Terminated && v->ty->base->size == 1) var_kinds[v] = Ptr::Terminated;
-        if (!says && x.p.unchecked && !points_to_nothing(e->b)) var_kinds[v] = Ptr::Unsafe;
         if (!says && x.p.ended)
             flat(loc, SafeC::Terminator, "'{}' is a string, and finding its length means reading to the terminator; "
                  "say so with '__null_terminated_to_indexable'", text(e->b));

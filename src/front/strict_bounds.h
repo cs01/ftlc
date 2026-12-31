@@ -64,7 +64,6 @@ struct Ptr {
     bool no_length = false;
     bool counted = false;
     bool ended = false;    // a '__null_terminated' array
-    bool unchecked = false;
     Mem mem = Mem::Any;
     bool operator==(const Ptr&) const = default;
 };
@@ -118,7 +117,6 @@ struct Said {
     bool unknown = false;  // a length we can't read
     bool or_null = false;
     bool single_written = false;
-    bool unchecked = false; // '_Unchecked': a pointer like any other, but only '__unsafe' code follows it
     const StrictType* type = nullptr; // where it was said, for what the levels inside say
     int level = -1;
 };
@@ -482,11 +480,9 @@ struct Parser::BoundsBase : Prover {
             case Ann::Single: s.kind = Ptr::Single, s.single_written = true; break;
             case Ann::Indexable:
             case Ann::BidiIndexable: s.kind = Ptr::Wide; break;
-            case Ann::Unchecked: s.unchecked = true; s.kind = Ptr::Unsafe; break;
             case Ann::UnsafeIndexable: s.kind = Ptr::Unsafe; break;
             default: break;
         }
-        s.unchecked &= !l.has(Ann::UnsafeIndexable);
         return s;
     }
     static const StrictNote* count_note(const StrictType* t) {
@@ -616,7 +612,6 @@ struct Parser::BoundsBase : Prover {
                 break;
             default: v.kind = s.kind, v.off = lin(0); break;
         }
-        v.unchecked = s.unchecked;
         v.base = at;
         return v;
     }
