@@ -62,6 +62,7 @@ static bool unsafe_at(const Vec<LexResult::StrictRec>& recs, usize at) {
 // Whether the code that ends just before tokens[at] is inside __unsafe: walks
 // back over the statement it is in, then over each statement around that one.
 // inside: tokens[at - 1] belongs to that code, so a '}' there does not end the statement before it.
+// An 'else' leads back to its 'if': what stands between them is the other branch, whose __unsafe says nothing of this one.
 // For tokens that are still being read; covered_by_unsafe is the same for a whole file.
 static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>& recs, usize from, usize at, bool inside) {
     const auto first_unsafe = std::ranges::find_if(recs, [](const LexResult::StrictRec& r) { return Ann(r.kind) == Ann::Unsafe; });
@@ -79,9 +80,12 @@ static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>&
         return k;
     };
     bool first = inside;
+    int elses = 0; // those passed whose 'if' is still ahead
     while (k > lowest) {
         --k;
         Tok kd = t[k].kind;
+        if (here && kd == Tok::KwElse) ++elses;
+        if (here && kd == Tok::KwIf && elses) --elses;
         if (closes(kd)) {
             // 'else' continues the statement the block before it belongs to.
             if (kd == Tok::RBrace && !first && t[k + 1].kind != Tok::KwElse) {
@@ -90,22 +94,24 @@ static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>&
             }
             k = open_of(k);
         } else if (opens(kd)) {
-            here = true;
+            here = true, elses = 0;
         } else if (kd == Tok::Semi && t[k + 1].kind != Tok::KwElse) {
             here = false;
         }
         first = false;
-        if (here && unsafe_at(recs, k)) return true;
+        if (here && !elses && unsafe_at(recs, k)) return true;
     }
     return false;
 }
 
 // The last token of the statement or declaration that starts at tokens[at], or at - 1 if there is none.
 static usize unsafe_end(const Vec<Token>& t, usize at) {
+    int ifs = 0; // those of the statement that may still get an 'else'
     for (usize i = at; i < t.size(); ++i) {
         const Tok k = t[i].kind;
         if (closes(k) || k == Tok::Eof) return i - 1;
-        const auto goes_on = [&] { return i + 1 < t.size() && t[i + 1].kind == Tok::KwElse; };
+        ifs += (k == Tok::KwIf) - (k == Tok::KwElse);
+        const auto goes_on = [&] { return ifs && i + 1 < t.size() && t[i + 1].kind == Tok::KwElse; };
         if (k == Tok::Semi) {
             if (i == at) return at - 1;
             if (!goes_on()) return i;
