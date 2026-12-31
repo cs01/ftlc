@@ -136,6 +136,9 @@ struct CxxTypes {
                 // Where checked code holds a raw pointer, that is refused.
                 if (f.ty->kind != TypeKind::Ptr || c.closure || library) c.borrows |= borrows(f.ty);
             }
+        // What an owner's raw storage holds is what it owns.
+        if (!c.std && c.owner)
+            for (const Field& f : sd->fields) c.borrows |= f.ty->kind == TypeKind::Ptr && cls(f.ty->base) && borrows(f.ty->base);
         // A class whose constructor says that the object borrows an argument, whatever its fields are.
         if (!c.std && !c.owner)
             for (const Func* m : sd->methods)
@@ -179,7 +182,7 @@ struct CxxTypes {
         t = pointee(t);
         const CxxClass* k = cls(t);
         // A class written here that holds a borrow and does not say so.
-        if (k && !k->std && k->borrows && !k->closure && !k->owner && !k->unsafe && t->sd->def_pos >= p.user_start_ && !in_library(t->sd) && !view_class(t->sd)
+        if (k && !k->std && k->borrows && !k->closure && !k->unsafe && t->sd->def_pos >= p.user_start_ && !in_library(t->sd) && !view_class(t->sd)
             && !(k->facts && !k->facts->field_lifetime.empty()) && !cxx_unit.coroutine_types.contains(k->name)) return false;
         if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 64 || (k->lib && k->lib->kind == 'n') || k->is(CxxIs::NoViews)) return true;
         if (t->sd->fields.empty() && t->sd->bases.empty()) return true;
@@ -430,7 +433,7 @@ struct CxxTypes {
         if (t->kind == TypeKind::Array) return starts_unset(t->base, depth + 1);
         if (const CxxClass* k = cls(t)) {
             if (k->is(CxxIs::Array)) return element_of(t) != t && starts_unset(element_of(t), depth + 1);
-            return k->is(CxxIs::Unset);
+            return k->is(CxxIs::Unset) || (k->is(CxxIs::Atomic) && diag_cxx_std() < 2020); // C++20 made it start at zero
         }
         return t->is_scalar();
     }

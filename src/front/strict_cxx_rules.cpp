@@ -319,7 +319,7 @@ struct CxxRules {
                 if (vouched(t)) return true;
             return false;
         }
-        if (c.cls.empty() && (f->extern_c || f->c_linkage || c.member.starts_with("operator"))) return true;
+        if (c.cls.empty() && (f->extern_c || f->c_linkage || (c.member.starts_with("operator") && ty.built_in(f)))) return true;
         // A library's function on its own trusted class is trusted as the class is, unless a raw pointer goes in or out.
         bool takes = false;
         for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
@@ -429,6 +429,14 @@ struct CxxRules {
         // The object may be of a trusted class that names this base's method in a using-declaration.
         if (!c.std && c.system && !vouched(f, c) && !(c.method && n > self && vouched(strip(e->args()[self])->ty)))
             return report(e->loc, 28, "nothing is known of what '" + c.member + "' keeps or changes: describe it with __unsafe or API notes, or do not call it");
+        // What the body does with it is not seen.
+        if (!c.std && c.system && c.method && !c.ctor && !c.dtor && !c.op_assign && !f->const_method && !f->is_static && obj && obj->facts)
+            for (usize i = first; i < f->ty->params.size(); ++i) {
+                const Type* t = f->ty->params[i];
+                const bool lent = t->kind == TypeKind::Ptr || ty.borrows(CxxTypes::pointee(t));
+                if (obj->view && (lent || t->kind == TypeKind::Ref)) return report(e->loc, 115, "this could point the view at the argument, which may end first: make a new view");
+                if (obj->owner && lent && !(c.facts && c.facts->borrows_from(i - first + 1))) return report(e->loc, 117, "the object could keep what this argument points to: pass a value, or annotate the parameter [[clang::lifetimebound]]");
+            }
         if (c.std && obj && ty.freeing_views(f->cls))
             for (usize i = first; i < n; ++i)
                 if (!(i == first && iterator(f->ty->params[i])) && ty.freeing_view(f->ty->params[i]) && ty.freeing_view(e->args()[i]->ty) && (c.ctor || c.does(CxxAct::Resizes, CxxAct::Fills) || (c.does(CxxAct::Inserts) && !c.does(CxxAct::Builds) && n > first + 2)))
@@ -846,6 +854,17 @@ struct CxxRules {
                 if (cxx_unit.letters.contains(x)) bad();
         }
     }
+    void own_field(const Expr* e) {
+        const CxxClass* in = nullptr;
+        const StructDef* sd = CxxTypes::pointee(e->a->ty)->sd;
+        const Field* f = sd ? ty.field_at(sd, u32(e->ival), &in) : nullptr;
+        if (!f || in->std || in->closure) return;
+        // The values written at the fields, which a constructor or a declaration sets, are not written here.
+        const usize at = cxx_token(p.toks_, p.user_start_, e->loc);
+        if (std::ranges::none_of(std::span(p.toks_).subspan(at, 2), [](const Token& t) { return t.kind == Tok::Dot || t.kind == Tok::Arrow; }) && !(p.toks_[at].kind == Tok::Ident && p.toks_[at].sym == f->name)) return;
+        if (in->facts && in->facts->owner && !written_in(declares(sd, u32(e->ival)))) report(e->loc, 94, "the class's __unsafe methods rely on what its own methods keep true of this field: use a method of the class");
+        else if (const int code = ty.raw_field(*in, *f)) report(e->loc, code, "only the class's __unsafe code keeps this field valid: use it in a method annotated __unsafe, or keep a value or an index in it");
+    }
     void expr(const Expr* e) {
         if (!e) return;
         letters(e);
@@ -863,12 +882,7 @@ struct CxxRules {
                     report(e->loc, 47, "every thread shares this variable of a library, and nothing follows what refers to it: call a function that returns the value");
                 break;
             case ExprKind::Member:
-                if (const StructDef* of = CxxTypes::pointee(e->a->ty)->sd; of && (of = declares(of, u32(e->ival))) && ty.cls(of).facts && ty.cls(of).facts->owner && !written_in(of))
-                    report(e->loc, 94, "the class's __unsafe methods rely on what its own methods keep true of this field: use a method of the class");
-                else if (const CxxClass* in = nullptr; const Field* f = of ? ty.field_at(CxxTypes::pointee(e->a->ty)->sd, u32(e->ival), &in) : nullptr)
-                    // A constructor starts with the values written at the fields.
-                    if (const int code = in->std || in->closure || (fn && fn->is_ctor && !cxx_unit.names.contains(CxxUnit::key(e->loc))) ? 0 : ty.raw_field(*in, *f))
-                        report(e->loc, code, "only the class's __unsafe code keeps this field valid: use it in a method annotated __unsafe, or keep a value or an index in it");
+                own_field(e);
                 // The borrow in 'm.insert(k).first' is in a class that could not be a variable either.
                 if (const Expr* o = strip(e->a); o->kind == ExprKind::Var && o->var->is_temp && ty.borrows(e->ty) && !ty.followed(o->ty)) report(e->loc, CxxTypes::not_followed);
                 break;
@@ -1131,7 +1145,8 @@ static bool cxx_one_container(CxxTypes& ty, const StructDef* sd, const Vec<const
         if (!name || (field && name != field)) return false;
         field = name;
     }
-    return true;
+    const auto of = std::ranges::find(sd->fields, field, &Field::name);
+    return !field || of == sd->fields.end() || !ty.cls(CxxTypes::pointee(of->ty)) || ty.cls(CxxTypes::pointee(of->ty))->std;
 }
 
 void Parser::strict_cxx_globals() {
