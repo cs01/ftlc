@@ -41,6 +41,9 @@ int fill_loop_null(void) { int *_Owned _Nullable a[3] = {0}; for (int i = 0; i <
 int in_other(int *_Owned p) { struct outer x = {0}; x.in[0].p = p; change(&x); return 0; }
 int named_loop(void) { for (;;) { struct owner a = {0, malloc(4)}; if (coin()) { owner_free(&a); return 0; } } } // refused
 int over(int *_Owned p) { struct owner a = {1, p}; a = (struct owner){0}; return a.tag; } // refused
+int over_empty(void) { struct owner a = {1, NULL}; a = (struct owner){0}; return a.tag; } // refused
+int over_part(void) { struct outer x = {0}; x.in[1] = (struct owner){0}; return x.k; } // refused
+int over_loop(void) { for (int i = 0; i < 2; i++) { struct owner a = {0}; if (a.tag) return 1; } return 0; }
 int nulls(void) { int *_Owned _Nullable a[2] = {NULL, NULL}; a[0] = NULL; return look(a[0]); }
 int ptr_null(int *_Owned p, int c) { struct owner a[1] = {{1, p}}; struct owner *_Nullable q = c ? &a[0] : NULL; if (!q) return 1; owner_free(&a[0]); return 0; } // refused
 int second(int *_Owned p) { int *_Owned _Nullable a[2] = {0}; a[0] = p; a[1] = maybe(); return look(a[1]); } // refused

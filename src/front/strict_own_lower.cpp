@@ -640,7 +640,14 @@ struct OwnLower {
                 return;
             }
         }
-        if (lv->ty->is_struct()) return write(from, val[to]), void(val[i] = val[to]);
+        if (lv->ty->is_struct()) {
+            const auto d = lv->kind == ExprKind::Var ? decls.find(lv->var) : decls.end();
+            const bool made_here = lv->kind == ExprKind::Var && (lv->var->is_temp || (d != decls.end() && d->second->expr == e)), listed = held[from] == Listed;
+            write(from, val[to]), val[i] = val[to];
+            // Any other list is an object of its own, whose bytes are copied. What is wrong with its values is said first.
+            if (listed && !made_here && r.has_owners({lv->ty, nullptr, 0})) emit(OwnOp::Copy, e->loc, {lv->ty, nullptr, 0}, {val[to], val[to]});
+            return;
+        }
         val[i] = scalar(val[from], lv, e->loc);
         if (val[to]) store(val[i], val[to], e->loc);
     }

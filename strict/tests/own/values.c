@@ -39,9 +39,15 @@ void bad_fill_arms(struct owner *s, int *q, int k) {
     *s = k ? (struct owner){0, q} : (struct owner){1, 0}; // refused
 }
 
-void good_fill(struct owner *s, int *_Owned _Nullable q) { // was refused
+// the compiler may build the list aside and copy its bytes over the owner
+void whole_fill(struct owner *s, int *_Owned _Nullable q) {
     free(_Take(s->buf));
-    *s = (struct owner){0, q};
+    *s = (struct owner){0, q}; // refused
+}
+
+void good_fill(struct owner *s, int *_Owned _Nullable q) {
+    free(_Take(s->buf));
+    s->buf = q;
 }
 
 // nothing could free what an array with no name owns
