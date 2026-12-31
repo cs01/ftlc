@@ -198,6 +198,7 @@ struct Known {
     const Type* ty = nullptr;
     Vec<u32> uses; // the sums and differences made of it
     bool kept = false; // a sum that was worked out for a store or a condition, see 'keeping'
+    bool passes = false; // the value of an expression, or a sum of one: gone when the expression is over
 };
 
 // lo <= v <= hi
@@ -222,6 +223,7 @@ struct Facts {
     // The variables whose limits or facts may say more since two paths last met. A fact of two others says more than
     // their limits do, so where paths meet it needs no second look.
     Vec<u32> touched;
+    Vec<u32> passing; // those with limits or facts that are gone when an expression is over, and maybe some more
     Vec<u32> nonzero;
     Vec<Spot> spots;
 };
@@ -243,6 +245,7 @@ struct Prover {
         if (ty) range(ty, bits, k.lo, k.hi);
         known.push_back(std::move(k));
         if (kind >= Known::Sum) known[a].uses.push_back(it->second), known[b].uses.push_back(it->second);
+        known.back().passes = kind >= Known::Sum ? known[a].passes || known[b].passes : kind == Known::Tmp || kind == Known::Hold || kind == Known::Spare;
         return it->second;
     }
     static void range(const Type* t, u8 bits, i64& lo, i64& hi) {
@@ -277,7 +280,11 @@ struct Prover {
         auto it = std::ranges::lower_bound(st->limits, v, {}, &Limit::v);
         if (it == st->limits.end() || it->v != v) it = st->limits.insert(it, Limit{v});
         if (st->touched.empty() || st->touched.back() != v) st->touched.push_back(v);
+        note(v);
         return *it;
+    }
+    void note(u32 v) {
+        if (known[v].passes && (st->passing.empty() || st->passing.back() != v)) st->passing.push_back(v);
     }
 
     // ---- Facts
@@ -320,8 +327,18 @@ struct Prover {
                     fresh.push_back({a, b, r});
                 }
             }
-        for (const Fact& z : fresh)
-            if (z.c < apart(*st, z.x, z.y)) st->facts.put(z.x, z.y, z.c);
+        // Those of one x are together. Most are known already, so its row is read once and written only for the others.
+        for (usize i = 0; i < fresh.size();) {
+            const u32 a = fresh[i].x;
+            const Pairs::Ref have = st->facts.row(a);
+            const i64 h = hi(a);
+            for (; i < fresh.size() && fresh[i].x == a; ++i) {
+                const Fact& z = fresh[i];
+                const Pairs::To* t = have ? Pairs::find(*have, z.y) : nullptr;
+                if (z.c >= (t ? t->c : none) || z.c >= implied(h, lo(z.y))) continue;
+                st->facts.put(a, z.y, z.c), note(a), note(z.y);
+            }
+        }
     }
     void upper(u32 v, i64 h) { pair(v, 0, h); }
     void lower(u32 v, i64 l) { pair(0, v, -l); }
@@ -579,12 +596,21 @@ struct Prover {
 
     // The limits of a state by variable, for a step that asks for most of them.
     struct ByVar {
-        Vec<i64> lo, hi;
-        ByVar(const Facts& s, usize n) : lo(n, -none), hi(n, none) {
+        const Facts& s;
+        Vec<i64>&lo, &hi; // kept between uses, as most variables have no limits: only those that do are set, and set back at the end,
+                            // so s has to live longer and stay as it is
+        ByVar(const Facts& s, Pair<Vec<i64>, Vec<i64>>& kept, usize n) : s(s), lo(kept.first), hi(kept.second) {
+            if (lo.size() < n) lo.resize(n * 2, -none), hi.resize(n * 2, none);
             lo[0] = hi[0] = 0;
             for (const Limit& x : s.limits) lo[x.v] = x.lo, hi[x.v] = x.hi;
         }
+        ~ByVar() {
+            for (const Limit& x : s.limits) lo[x.v] = -none, hi[x.v] = none;
+        }
+        ByVar(const ByVar&) = delete;
     };
+    mutable Pair<Vec<i64>, Vec<i64>> by_var[3];
+    mutable Vec<u8> marks; // all 0 between uses
     template <class T>
     static void sort_unique(Vec<T>& v) {
         std::ranges::sort(v);
@@ -617,54 +643,81 @@ struct Prover {
             if (both.lo != -none || both.hi != none) r.limits.push_back(both);
         }
         sort_unique(look);
-        // Of each x: the y that only the limits of the two paths relate it to.
-        Vec<Pair<u32, u32>> also;
-        for (const auto& [xs, ys] : {Pair{&up_a, &down_b}, Pair{&up_b, &down_a}})
-            for (u32 x : *xs)
-                for (u32 y : *ys)
-                    if (x != y) also.push_back({x, y});
-        sort_unique(also);
-        const ByVar in_a(a, known.size()), in_b(b, known.size()), in_r(r, known.size());
+        r.passing = a.passing;
+        r.passing.insert(r.passing.end(), b.passing.begin(), b.passing.end());
+        sort_unique(r.passing);
+        if (down_b.empty()) up_a.clear();
+        if (down_a.empty()) up_b.clear();
+        join_facts(r, a, b, look, up_a, up_b, down_a, down_b);
+        for (u32 v : a.nonzero)
+            if (contains(b.nonzero, v)) r.nonzero.push_back(v);
+        r.spots = a.spots; // leaving one only loses facts, so one path's is as good as the other's
+        spots(r);
+        return r;
+    }
+    // r has its limits already. A row changes only for a variable of 'look', or for a pair of 'up' and 'down'.
+    void join_facts(Facts& r, const Facts& a, const Facts& b, const Vec<u32>& look, const Vec<u32>& up_a, const Vec<u32>& up_b, const Vec<u32>& down_a,
+                    const Vec<u32>& down_b) const {
+        for (u32 v : look) {
+            if (marks.size() <= v) marks.resize(known.size());
+            marks[v] = 1;
+        }
+        // Whether a fact of the row is of a variable to look at and is one 'which' is true of.
+        auto looked = [&](const Pairs::Row& row, auto&& which) {
+            if (look.size() * 4 > row.size()) return any_of(row, [&](const Pairs::To& t) { return t.y < marks.size() && marks[t.y] && which(t); });
+            return any_of(look, [&](u32 y) { const Pairs::To* t = Pairs::find(row, y); return t && which(*t); });
+        };
+        const ByVar in_a(a, by_var[0], known.size()), in_b(b, by_var[1], known.size()), in_r(r, by_var[2], known.size());
         auto i = a.facts.all().begin(), i_end = a.facts.all().end(), j = b.facts.all().begin(), j_end = b.facts.all().end();
-        for (auto k = also.begin(); i != i_end || j != j_end || k != also.end();) {
+        static const Pairs::Row empty;
+        for (auto ka = up_a.begin(), kb = up_b.begin(); i != i_end || j != j_end || ka != up_a.end() || kb != up_b.end();) {
             u32 x = UINT32_MAX;
             if (i != i_end) x = i->first;
             if (j != j_end) x = min(x, j->first);
-            if (k != also.end()) x = min(x, k->first);
+            if (ka != up_a.end()) x = min(x, *ka);
+            if (kb != up_b.end()) x = min(x, *kb);
             const Pairs::Ref one = i != i_end && i->first == x ? i++->second : nullptr, two = j != j_end && j->first == x ? j++->second : nullptr;
-            const auto more = k;
-            while (k != also.end() && k->first == x) ++k;
+            // The y that only the limits of the two paths relate this x to.
+            const Vec<u32>* more = nullptr;
+            if (ka != up_a.end() && *ka == x) ++ka, more = &down_b;
+            if (kb != up_b.end() && *kb == x) ++kb, more = &down_a; // no x is in both
             const i64 ha = in_a.hi[x], hb = in_b.hi[x], hr = in_r.hi[x];
             // The c the fact of y has now, or none.
             auto both = [&](u32 y, i64 ca, i64 cb) {
                 const i64 p = min(ca, implied(ha, in_a.lo[y])), q = min(cb, implied(hb, in_b.lo[y]));
                 return p != none && q != none && max(p, q) < implied(hr, in_r.lo[y]) ? max(p, q) : none;
             };
-            if (one == two && more == k && !std::ranges::binary_search(look, x)
-                && none_of(look, [&](u32 y) { const Pairs::To* t = Pairs::find(*one, y); return t && both(y, t->c, t->c) != t->c; })) {
+            // A fact that is in both changes only if the limits of both say as much, for which x needs a most in both.
+            if (one == two && !more && (ha == none || hb == none || (!std::ranges::binary_search(look, x)
+                && !looked(*one, [&](const Pairs::To& t) { return both(t.y, t.c, t.c) != t.c; })))) {
                 r.facts.append(x, one);
                 continue;
             }
-            static const Pairs::Row empty;
             const Pairs::Row &ra = one ? *one : empty, &rb = two ? *two : empty;
-            auto now = std::make_shared<Pairs::Row>();
+            Pairs::Ref now; // written once it differs from the row of 'a'
+            usize same = 0;
+            auto add = [&](const Pairs::To& t) {
+                if (!now) {
+                    if (same < ra.size() && ra[same] == t) return void(++same);
+                    now = std::make_shared<Pairs::Row>(ra.begin(), ra.begin() + isize(same));
+                }
+                now->push_back(t);
+            };
             auto ia = ra.begin(), ib = rb.begin();
-            for (auto m = more; ia != ra.end() || ib != rb.end() || m != k;) {
-                u32 y = UINT32_MAX;
-                if (ia != ra.end()) y = ia->y;
-                if (ib != rb.end()) y = min(y, ib->y);
-                if (m != k) y = min(y, m->second);
-                const i64 ca = ia != ra.end() && ia->y == y ? ia++->c : none, cb = ib != rb.end() && ib->y == y ? ib++->c : none;
-                if (m != k && m->second == y) ++m;
-                if (const i64 c = both(y, ca, cb); c != none) now->push_back({y, c});
+            auto m = more ? more->begin() : up_a.end(), m_end = more ? more->end() : up_a.end();
+            while (ia != ra.end() || ib != rb.end() || m != m_end) {
+                const u32 ya = ia != ra.end() ? ia->y : UINT32_MAX, yb = ib != rb.end() ? ib->y : UINT32_MAX, ym = m != m_end ? *m : UINT32_MAX;
+                const u32 y = min(min(ya, yb), ym);
+                const i64 ca = ya == y ? ia++->c : none, cb = yb == y ? ib++->c : none;
+                if (ym == y) ++m;
+                if (y == x) continue;
+                if (const i64 c = both(y, ca, cb); c != none) add({y, c});
             }
-            r.facts.append(x, one && *now == *one ? one : two && *now == *two ? two : now);
+            if (!now && same == ra.size()) now = one;
+            else if (!now) now = std::make_shared<Pairs::Row>(ra.begin(), ra.begin() + isize(same));
+            r.facts.append(x, two && now != one && *now == rb ? two : now);
         }
-        for (u32 v : a.nonzero)
-            if (contains(b.nonzero, v)) r.nonzero.push_back(v);
-        r.spots = a.spots; // leaving one only loses facts, so one path's is as good as the other's
-        spots(r);
-        return r;
+        for (u32 v : look) marks[v] = 0;
     }
     // The state at a loop head after one more round: only what was known before and still is.
     Facts widened(const Facts& old, const Facts& in) const {
@@ -936,12 +989,12 @@ struct Prover {
         st->spots.erase(st->spots.begin() + (x - st->spots.begin()));
     }
 
-    // Drops what is said of the variables 'over' is true of, and of the sums they are part of.
+    // Drops what is said of the passing variables 'over' is true of, and of the sums they are part of.
     template <class F>
     void sweep(F&& over) {
         auto gone = [&](auto& self, u32 v) -> bool { return known[v].kind >= Known::Sum ? self(self, known[v].a) || self(self, known[v].b) : v && over(v); };
-        erase_if(st->limits, [&](const Limit& x) { return gone(gone, x.v); });
-        st->facts.edit([&](u32 x, const Pairs::To& t) { return !gone(gone, x) && !gone(gone, t.y); }, [](u32, const Pairs::Ref&) { return false; });
+        sort_unique(st->passing);
+        erase_if(st->passing, [&](u32 v) { return gone(gone, v) && (drop_var(v), true); });
         erase_if(st->nonzero, [&](u32 v) { return gone(gone, v); });
     }
 };

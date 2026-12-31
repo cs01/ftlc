@@ -79,11 +79,14 @@ bool OwnFlow::join(OwnState& old, OwnState&& o, const Plugin::Edge& by, bool set
 }
 void OwnFlow::meet(OwnState& old, const OwnState& o, u32 to, bool& changed) {
     const OwnState was = old;
+    const bool same_nodes = was.n.shares(o.n);
+    auto other = o.n.begin();
     for (const auto& [k, xp] : was.n) {
+        if (same_nodes) break;
+        while (other != o.n.end() && other->first < k) ++other;
         const OwnNode& x = *xp;
-        auto other = o.n.find(k);
-        if (other != o.n.end() && other->second == xp) continue;
-        const OwnNode* y = other == o.n.end() ? nullptr : other->second.get();
+        const OwnNode* y = other != o.n.end() && other->first == k ? other->second.get() : nullptr;
+        if (y == &x) continue;
         OwnNode j;
         if (!y) {
             // An owner that holds memory on the other path is remembered, so a loop that
@@ -162,15 +165,19 @@ void OwnFlow::meet(OwnState& old, const OwnState& o, u32 to, bool& changed) {
         else if (j.why != now.why) // only the wording of a message
             put(old, k, std::move(j));
     }
-    for (const auto& [k, n] : o.n)
-        if (!node(was, k) && holds(*n)) {
+    auto known = was.n.begin();
+    for (const auto& [k, n] : o.n) {
+        if (same_nodes) break;
+        while (known != was.n.end() && known->first < k) ++known;
+        if ((known == was.n.end() || known->first != k) && holds(*n)) {
             OwnNode j = dead("it is not set on every path");
             j.leaky = true;
             put(old, k, j);
             changed = true;
         }
+    }
     // A parent only one side knows: the nearest ancestor both know, or none.
-    for (auto& [k, np] : old.n) {
+    for (const auto& [k, np] : old.n) {
         if (!np->parent) continue;
         const OwnNode* q = node(old, np->parent);
         if (q && q->k != OwnNode::Dead) continue;
@@ -195,13 +202,12 @@ void OwnFlow::meet(OwnState& old, const OwnState& o, u32 to, bool& changed) {
         if (q && q->k == OwnNode::Dead) put(old, k, dead(q->why)), changed = true;
     }
     // Fields: only what every path says is empty. (A variable of one path keeps what that path knows.)
-    OrderedMap<OwnV, OwnFields> fs = was.f;
+    if (was.f.shares(o.f)) return;
     for (const auto& [k, x] : o.f) {
-        auto it = fs.find(k);
-        if (it == fs.end()) fs.emplace(k, x);
-        else it->second = OwnFields::join(it->second, x);
+        auto it = was.f.find(k);
+        OwnFields now = it == was.f.end() ? x : OwnFields::join(it->second, x);
+        if (it == was.f.end() || !(now == it->second)) old.f[k] = std::move(now), changed = true;
     }
-    if (fs != old.f) old.f = std::move(fs), changed = true;
 }
 
 // ---- Variables
@@ -316,7 +322,7 @@ void OwnFlow::cast(u32 res) {
     auto rename = [&](OwnVal n) {
         if (auto it = s->n.find(src); it != s->n.end()) {
             auto keep = it->second;
-            s->n.erase(it);
+            s->n.erase(src);
             s->n[res] = keep;
         }
         vals[res] = n;
@@ -843,8 +849,8 @@ void OwnFlow::call(u32 res) {
             }
             if (!v || !v->of || !node(v->of)) continue;
             const OwnV root = root_of(*s, v->of);
-            for (auto& [x, fs] : s->f)
-                if (node(x) && root_of(*s, x) == root) fs = {};
+            for (const auto& [x, fs] : s->f)
+                if (node(x) && root_of(*s, x) == root) s->f[x] = {};
         }
         for (const Place& e : emptied) set_fields(e.root, e.path, true);
     } else {
@@ -1676,8 +1682,9 @@ bool OwnFlow::branch(const Plugin::Block& at, const Plugin::Edge& to, OwnState& 
     s = &st;
     if (const NullTest t = null_test(ins(test).in[0], test)) test_edge(st, t, yes == t.null_when);
     // An owner known null here points to nothing, so none of its fields owns anything.
-    for (auto& [v, fs] : st.f)
-        if (const OwnNode* n = node(st, v); n && n->k == OwnNode::Own && n->null) fs = {}, fs.all_empty = true;
+    const OwnFields nothing{true, {}};
+    for (const auto& [v, fs] : st.f)
+        if (const OwnNode* n = node(st, v); n && n->k == OwnNode::Own && n->null && !(fs == nothing)) st.f[v] = nothing;
     return true;
 }
 void OwnFlow::solve(OwnState entry) {

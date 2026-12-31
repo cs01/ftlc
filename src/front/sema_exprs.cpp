@@ -2316,15 +2316,15 @@ Expr* Parser::atomic_rmw(ExprKind op, Expr* l, Expr* r, bool old, SrcLoc loc) {
                                  : -1;
     if (k >= 0 && is_i128(t)) {
         Type* vp = ptr(void_type);
-        Var* p = new_temp(vp, loc);
-        Expr* seq = assign(var_ref(p, loc), cast(addr_of(l), vp));
+        Var* p = new_temp(ptr(t), loc);
+        Expr* seq = assign(var_ref(p, loc), addr_of(l));
         Var* v = new_temp(int128_type(i128_unsigned(t)), loc);
         seq = comma(seq, assign(var_ref(v, loc), cast(rvalue(r), v->ty)));
         Var* o = new_temp(v->ty, loc);
         Expr* vo = cast(addr_of(var_ref(o, loc)), vp);
         Expr* va = cast(addr_of(var_ref(v, loc)), vp);
         seq = comma(
-            seq, rt_call(HookId::rt_atomic_rmw16, {var_ref(p, loc), va, vo, int_lit(k, int_type, loc)}, loc)
+            seq, rt_call(HookId::rt_atomic_rmw16, {cast(var_ref(p, loc), vp), va, vo, int_lit(k, int_type, loc)}, loc)
         );
         return comma(seq, old ? var_ref(o, loc) : binary(op, var_ref(o, loc), var_ref(v, loc), loc));
     }

@@ -1268,7 +1268,7 @@ static bool writes_void(const Type* t) {
     return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Void && !t->const_pointee && !(t->pcv & Type::cv_const);
 }
 
-// Whether this pointer and one of type 'to' disagree on '_Atomic', so accesses through one race with the other's.
+// Whether 'to' is a pointer to a plain object where this one's is '_Atomic', so accesses through it race with the others.
 static bool strict_drops_atomic(const Expr* e, const Type* to) {
     auto element = [](const Type* t) {
         for (t = t->base; t->kind == TypeKind::Array;) t = t->base;
@@ -1276,7 +1276,7 @@ static bool strict_drops_atomic(const Expr* e, const Type* to) {
     };
     if (!to->is_ptr() || (!e->ty->is_ptr() && e->ty->kind != TypeKind::Array)) return false;
     const Type *from = element(e->ty), *now = element(to);
-    return from->atomic != now->atomic && from->kind != TypeKind::Void;
+    return from->atomic && !now->atomic;
 }
 static const char* const strict_atomic_text = "a pointer to an '_Atomic' object used as a plain pointer makes accesses other threads race with: keep "
                                               "the '_Atomic' type, and assign it";
@@ -1385,8 +1385,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                           "function without one that checks the condition itself");
 
     // In a body, StrictBody knows where an unwritten 'void *' goes: 'free' may be given one.
-    if ((tb->kind != TypeKind::Void || written || !fn_) && strict_drops_atomic(src, to) && !strict_.forges.contains(src)
-        && !(tb->atomic && fb->kind == TypeKind::Char)) // refused below, for its alignment or its type
+    if ((tb->kind != TypeKind::Void || written || !fn_) && strict_drops_atomic(src, to) && !strict_.forges.contains(src))
         return refuse(SafeC::AtomicBypassed, strict_atomic_text);
     if (tb->kind == TypeKind::Void) {
         // In a body, StrictBody knows whether it is only for one call.
