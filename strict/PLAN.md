@@ -196,6 +196,14 @@ json11, ported to Safe C++, has 9 errors under `--strict` and none under Safe C+
 
 ## Real C projects (2026-12-30)
 
-Ports to Safe C, both compilers with run-time bounds. libhydrogen2, littlefs' lfs_util.c and xxhash.c have no error under
+Ports to Safe C, both compilers in run-time bounds mode. FTLC doesn't insert those checks for C yet, so for `--strict` this only says
+that the other rules pass: with `--strict-bounds=runtime` a bad index is accepted and runs on. The default mode refuses it. libhydrogen2, littlefs' lfs_util.c and xxhash.c have no error under
 either. Files clean under Safe C with errors under `--strict`: lfs.c 28, md4c.c 84, md4c-html.c 35, entity.c 31. Most come from one
 cause: a project's own copy of safec.h is taken for a redefinition. Next: strict/ports.sh as a gate, then those files at 0.
+
+## Nine classes of attack (2026-12-30)
+
+From section 9.1 of ZedPL's language-debugging-checklist: 68 small programs that each do something wrong, through Safe C, Safe C++
+and `--strict`. Found in `--strict`: C memory from malloc, unset struct fields and unset arrays keep old bytes (Safe C zeroes them),
+run-time bounds mode builds without the checks, and a declaration skipped by a switch counts as set. Next: a deeper round for Safe C
+and one for Milo.
