@@ -4375,7 +4375,7 @@ Stmt* Parser::statement_inner() {
     bool tail = stmt_expr_level_ == int(nest_depth_) && peek(1).kind == Tok::RBrace && peek(2).kind == Tok::RParen;
     if (cxx() && !tail && (s->expr->kind == ExprKind::Deref || s->expr->kind == ExprKind::Cast)) [[unlikely]]
         discarded_volatile_call(s, e_from);
-    if ((warn_on(Warn::UnusedResult) || (wall_ && warn_on(Warn::UncheckedResult))) && !in_runtime() && !tail)
+    if (((strict_rules && !cxx()) || warn_on(Warn::UnusedResult) || (wall_ && warn_on(Warn::UncheckedResult))) && !in_runtime() && !tail)
         warn_discarded(s->expr, loc, e_from);
     expect(Tok::Semi);
     return s;

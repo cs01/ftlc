@@ -1089,12 +1089,20 @@ struct OwnFlow {
         return it == view_fields.end() ? 0 : it->second;
     }
     // The slot a view was just read from.
+    // Whether only this function's own loads and stores reach a variable, so that no call changes it.
+    bool address_kept(OwnV v) const {
+        return none_of(users[v], [&](u32 u) {
+            const OwnOp op = ins(u).op;
+            return op == OwnOp::Field ? !address_kept(u) : op == OwnOp::Store ? ins(u).in[0] == v : op != OwnOp::Load;
+        });
+    }
     OwnV view_slot(OwnV v) const {
         if (!is(v, OwnOp::Load) || !cur || ins(v).block != ins(cur).block) return 0;
+        const bool kept = address_kept(ins(v).in[0]);
         for (u32 i = v + 1; i < cur; ++i) {
             const OwnOp op = ins(i).op;
             if (op != OwnOp::Load && op != OwnOp::Const && op != OwnOp::Null && op != OwnOp::Num && op != OwnOp::Fn && op != OwnOp::Cast
-                && op != OwnOp::Field && op != OwnOp::Global) return 0;
+                && op != OwnOp::Field && op != OwnOp::Global && !(op == OwnOp::Call && kept)) return 0;
         }
         const OwnVal* x = val(ins(v).in[0]);
         return x && x->k == OwnVal::Local && var(x->of)->view ? x->of : 0;

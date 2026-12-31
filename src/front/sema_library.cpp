@@ -2700,6 +2700,9 @@ Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
     }
     Expr* p = rvalue(arg_at(a, 0));
     if (!p->ty->is_ptr()) fatal(loc, "{}: expected a pointer", name);
+    if (strict_rules && !cxx())
+        for (usize i = 1; i < a.size() && (by_ptr || kind == CasBool); ++i)
+            if ((by_ptr || i == 1) && !op.starts_with("__sync_")) strict_plain_argument(a[i], loc);
     Var* pv = new_temp(p->ty, loc);
     Expr* seq = assign(var_ref(pv, loc), p);
     auto obj = [&]() { return deref(var_ref(pv, loc), loc); };

@@ -71,8 +71,8 @@ OwnT OwnRules::field(const StructDef* sd, usize i) const {
 }
 bool OwnRules::mine(const StructDef* sd) const {
     if (sd && described.contains(sd)) return true;
-    const SrcLoc loc = sd && sd->def_pos ? p.toks_[sd->def_pos].loc() : SrcLoc{};
-    return mine(loc);
+    const usize at = !sd ? 0 : sd->def_pos ? sd->def_pos : sd->decl_pos;
+    return at >= p.user_start_ && at < p.toks_.size() && mine(p.toks_[at].loc());
 }
 bool OwnRules::mine(const Func* f) const {
     auto it = of.find(f);

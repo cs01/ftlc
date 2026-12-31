@@ -2242,6 +2242,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         if (e->ty->kind == TypeKind::Array) strict_.addresses.push_back({e, nullptr, loc});
     }
     bool strict_returns_const(const Func* f, const Vec<Expr*>& args);
+    void strict_plain_argument(const Expr* e, SrcLoc loc);
     void strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
     void strict_library_definition(const Func* f, SrcLoc loc);
     void strict_out_argument(const Expr* a, StringView name);
@@ -2277,6 +2278,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool strict_convert(Expr* e, Type* to, SrcLoc loc, bool written);
     bool strict_plain(const Type* t, bool void_is = false) const;
     bool strict_plain(const StructDef* sd, bool void_is = false) const;
+    bool strict_terminated(const StructDef* sd, const Field& f) const;
     void strict_reads(const Type* t, Vec<const void*>& out) const;
     bool strict_may_alias(const Type* from, const Type* to) const;
     bool strict_same_struct(const Type* a, const Type* b);

@@ -2455,6 +2455,8 @@ struct Preprocessor {
         return x87_long_double ? 1 : 2;
     }
     void predefine_flags() {
+        // Zero, under a name the rule for locks can tell from any other zero.
+        if (strict_safe) text_macros("PTHREAD_MUTEX_INITIALIZER {__ftl_lock_init}\n");
         if (x87_long_double) int_macro("__FTL_X87_LONG_DOUBLE", 1);
         if (!lex_options.cxx && gnu89_inline) {
             macros.erase(interner().intern("__GNUC_STDC_INLINE__"));
@@ -5110,7 +5112,7 @@ struct Preprocessor {
         const StringView a = word(0), b = word(1);
         const bool safe_c = a == "clang" && b == "safe_c";
         if (safe_c && word(2) == "legacy" && !frames.empty()) return diag_add_legacy_file(String(map_file(loc.line))), true;
-        if (safe_c && word(2) == "types" && !frames.empty()) return true;
+        if (safe_c && word(2) == "types" && !frames.empty() && map_file(loc.line) != map_file(1)) return true;
         if (safe_c)
             error(loc, "'#pragma clang safe_c {}' annotates a header, not the file being compiled", String(word(2)));
         else return strict_pragma_refused(loc, a, b);

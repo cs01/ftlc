@@ -721,16 +721,25 @@ void Parser::strict_library_global(const Var* v, const Expr* init, SrcLoc loc) {
     if (!r.capability(t)) return;
     const Entry* m = lookup(interner().intern("pthread_mutex_t"));
     const Type* mutex = m && m->kind == EntryKind::Type ? static_cast<const Type*>(m->p) : nullptr;
-    auto holds = [&](auto& self, const Type* x) -> bool {
-        while (x->kind == TypeKind::Array) x = x->base;
-        return x->is_struct()
-            && (x->sd == mutex->sd || any_of(x->sd->fields, [&](const Field& f) { return self(self, f.ty); }));
+    // Whether every mutex in a value of this type starts as PTHREAD_MUTEX_INITIALIZER. A braced list has an element for each field.
+    auto ready = [&](auto& self, const Type* x, const Expr* e) -> bool {
+        const auto part = [&](usize i) { return e && e->kind == ExprKind::InitList && i < e->args().size() ? e->args()[i] : nullptr; };
+        if (x->kind == TypeKind::Array) {
+            const Type* one = x->base;
+            while (one->kind == TypeKind::Array) one = one->base;
+            if (!one->is_struct() || self(self, one, nullptr)) return true;
+            for (i64 i = 0; i < x->count; ++i)
+                if (!self(self, x->base, part(usize(i)))) return false;
+            return true;
+        }
+        if (!x->is_struct() || !x->sd) return true;
+        if (x->sd == mutex->sd) return part(0) && strict_.lock_inits.contains(part(0));
+        for (usize i = 0; i < x->sd->fields.size(); ++i)
+            if (!self(self, x->sd->fields[i].ty, part(i))) return false;
+        return true;
     };
-    if (!mutex || !mutex->is_struct() || !holds(holds, t)) return;
-    bool ok = false;
-    for (u32 k = loc.line; init && k <= toks_[pos_].line; ++k)
-        ok |= diag_source_line_has(k, "MUTEX_INIT") || diag_source_line_has(k, "PTHREAD_MUTEX_INITIALIZER");
-    if (!ok)
+    if (!mutex || !mutex->is_struct()) return;
+    if (!ready(ready, v->ty, init))
         strict_error(loc, SafeC::LockUnknown,
                      "'{}' is a lock, and a lock that is not initialized may lock nothing: write '= MUTEX_INIT'", String(interner().name(v->name)));
 }

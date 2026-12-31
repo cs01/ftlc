@@ -806,7 +806,10 @@ void Parser::strict_function(Func* f, usize from) {
             for (usize k = 1; k < it->args.size(); ++k) now.alloc += spell_token(lx_, it->args[k]);
     }
 
-    const bool again = was.def.line != 0;
+    // A library function's first declaration is in its header, or built in.
+    if (f->runtime)
+        was.bits |= (f->attrs & FnAttr::NoReturn || Libc::has(name, Libc::Ends) ? PromNoreturn : 0) | (f->attrs & FnAttr::Pure ? PromPure : 0) | (f->attrs & FnAttr::Const ? PromConst : 0);
+    const bool again = was.def.line != 0 || f->runtime;
     // Added after the body, these would be believed without the body having been checked. As in Clang, they don't count.
     if (again && was.defined && !body) {
         now.bits &= ~u32(PromPure | PromConst);
@@ -1088,11 +1091,12 @@ void Parser::strict_ban_end() {
 // Whether values of this type hold no pointers and no other type whose bytes
 // can't be just anything, at any depth.
 bool Parser::strict_plain(const StructDef* sd, bool void_is) const {
-    return none_of(sd->fields, [&](const Field& f) {
-        const StrictDecl* d = f.ty->kind == TypeKind::Array ? strict_ann(sd, f) : nullptr;
-        // One of its bytes is the terminator.
-        return !strict_plain(f.ty, void_is) || (d && (d->type.array.has(Ann::NullTerminated) || d->type.array.has(Ann::TerminatedBy)));
-    });
+    return none_of(sd->fields, [&](const Field& f) { return !strict_plain(f.ty, void_is) || strict_terminated(sd, f); });
+}
+// Whether one of the elements of this array is its terminator, so they can't be just anything.
+bool Parser::strict_terminated(const StructDef* sd, const Field& f) const {
+    const StrictDecl* d = f.ty->kind == TypeKind::Array ? strict_ann(sd, f) : nullptr;
+    return d && (d->type.array.has(Ann::NullTerminated) || d->type.array.has(Ann::TerminatedBy));
 }
 bool Parser::strict_plain(const Type* t, bool void_is) const {
     switch (t->kind) {
@@ -1278,6 +1282,12 @@ static const char* const strict_atomic_text = "a pointer to an '_Atomic' object 
                                               "the '_Atomic' type, and assign it";
 
 static bool is_volatile(const Expr* e) { return obj_vol(e) || e->ty->vol || (e->ty->cv & Type::cv_volatile); }
+
+// An atomic operation reads and writes this argument as a plain variable.
+void Parser::strict_plain_argument(const Expr* e, SrcLoc loc) {
+    if (in_runtime() || soft_depth || !e->ty->is_ptr() || !strict_drops_atomic(e, e->ty->atomic ? e->ty : ptr(void_type)) || !strict_refuses(loc)) return;
+    strict_error(loc, SafeC::AtomicBypassed, strict_atomic_text);
+}
 
 // Whether what a library function returns points to memory that must not change, which C's headers can't say of 'strchr' and
 // don't say of 'getenv'. Such a call has a pointer to 'const' as its type.
@@ -1548,6 +1558,7 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     while (e->kind == ExprKind::Cast && !strict_.casts.contains(e)) e = e->a;
     if (e->kind == ExprKind::Cond) return strict_fn_convert(to, e->b), strict_fn_convert(to, e->c);
     if (e->kind == ExprKind::Comma) return strict_fn_convert(to, e->b);
+    if (e->kind == ExprKind::StmtExpr) return strict_fn_convert(to, e->a);
     const Type* t = e->kind == ExprKind::FuncRef ? e->fn->ty : e->ty->kind == TypeKind::Ptr ? e->ty->base : e->ty;
     if (t->kind != TypeKind::Func || null_ptr_const(e)) return;
     if (const Func* f = cxx() ? nullptr : strict_named(e)) {
@@ -1688,7 +1699,7 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         refuse(given, SafeC::NotTheOwner, "'" + name + "' frees what it is given, and this is the address of a variable, which no allocator made");
         return true;
     });
-    const auto& ps = f->ty->params;
+    const auto ps = std::span(f->ty->params).subspan(f->hidden && !f->ty->params.empty()); // no argument is written for a struct result
     for (usize i = 0; n != "free" && i < args.size() && i < ps.size(); ++i)
         if (ps[i]->is_ptr() && ps[i]->base->kind == TypeKind::Void && strict_drops_atomic(args[i], ps[i]))
             refuse(args[i], SafeC::AtomicBypassed, strict_atomic_text);
@@ -2441,12 +2452,14 @@ struct Parser::StrictBody {
                              "'{}' is a field of '{}', which is '_Private', so it is used only inside '__unsafe', by the functions that keep "
                              "its promises: call one of them", field, String(interner().name(u->name)));
             }
-        if (!u || p.strict_plain(e->ty, true)) return;
+        if (!u) return;
         const Field* m = nullptr;
         for (const Field& x : u->fields)
             if ((u->is_union || x.in_union) && x.offset == u32(e->ival) && x.ty == Types::unqual(e->ty)) m = &x;
+        const bool ends = m && p.strict_terminated(u, *m);
+        if (!m || (!ends && p.strict_plain(e->ty, true))) return;
         for (const Field& o : u->fields)
-            if (m && (u->is_union || (o.in_union && o.anon_of == m->anon_of)) && !p.same_type(o.ty, m->ty))
+            if ((u->is_union || (o.in_union && o.anon_of == m->anon_of)) && (!p.same_type(o.ty, m->ty) || p.strict_terminated(u, o) != ends))
                 return strict_error(e->loc, SafeC::UnionMember,
                                     "'{}' is a member of a union whose members have different types, so reading it can read memory as a pointer "
                                     "it does not hold: use a struct with one field per member", String(interner().name(m->name)));
