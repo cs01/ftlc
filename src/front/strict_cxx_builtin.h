@@ -378,14 +378,16 @@
     }
     // From a place in a container to its end.
     bool one_range(const Spot& a, const Spot& b) { return (a.kind == 'b' || a.kind == 'v') && b.kind == 'e' && one_container(a, b); }
+    static constexpr CxxSays long_enough = {140, "nothing checks that the container this iterator starts in is long enough: use std::back_inserter, or a loop"};
     // Iterators given to a function that may loop from one to the next: an end belongs to the container of the one before it.
     void iterator_pairs(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
         for (usize i = first, last = n; i < n; ++i) {
-            if (!library_iterator(CxxTypes::pointee(f->ty->params[i]))) continue;
+            if (const Type* t = CxxTypes::pointee(f->ty->params[i]); !library_iterator(t) && !(c.std && iterator(t))) continue;
             const Spot y = spot(e->args()[i]);
             if (last < n && y.kind == 'e' && !one_container(spot(e->args()[last]), y))
                 return report(e->args()[last]->loc, 3, "a loop from one of these iterators to the other could run off the end, and nothing shows they are of one container: pass the whole container");
+            if (c.std && !c.method && !c.ctor && c.op == CxxOp::None && !c.does(CxxAct::Walks, CxxAct::SwapsAt, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves) && y.kind == 'b' && !(i + 1 < n && spot(e->args()[i + 1]).kind == 'e')) return report(e->args()[i]->loc, long_enough);
             last = i;
         }
     }
@@ -397,7 +399,7 @@
             for (usize i = self; i < n; ++i)
                 if (bool any = false; ty.unchecked_iterator(f->ty->params[i]) && !loop_temps.contains(iterator_in(e->args()[i], &any))) return report(e->args()[i]->loc, CxxTypes::no_bounds);
         if (c.op != CxxOp::None) return;
-        if (c.does(CxxAct::Walks) && n == first + 3 && one_range(spot(e->args()[first]), spot(e->args()[first + 2]))) return;
+        if (c.does(CxxAct::Walks) && n == first + 3 && spot(e->args()[first + 2]).kind == 'e') return iterator_pairs(site);
         // These read no element. A range moved to somewhere else is not std::move of one object.
         if (c.does(CxxAct::Walks, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves, CxxAct::Address, CxxAct::Swaps) && n - first < (c.does(CxxAct::Moves) ? 2u : 3u)) return;
         if (c.method && library_iterator(f->cls)) return; // an iterator made from another
@@ -437,6 +439,7 @@
             }
             // An algorithm that writes over the range it reads, one element at a time.
             if (x.kind == 'b' && i >= first + 2 && c.does(CxxAct::StoresResult) && iter(i - 2) && one_container(x, spot(e->args()[i - 2])) && spot(e->args()[i - 2]).kind == 'b') continue;
+            if (x.kind == 'b' && i >= first + 2) return report(at, long_enough);
             if (x.kind != 'v' && !(c.does(CxxAct::SwapsAt) && x.kind == 'b' && holds_element(x.of))) report(at, 133, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
         }
     }
