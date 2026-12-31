@@ -107,6 +107,11 @@ void Parser::strict_cxx_aggregate(const Expr* obj, SrcLoc loc) {
         cxx_error(loc, 66, "this builds a class that holds a borrow, or an __unsafe one, without a constructor, which is what says what it borrows: give the class a constructor");
 }
 
+// A global that a declaration already named gets its value.
+void Parser::strict_cxx_defined(const Var* v) {
+    if (v->undefined) cxx_unit.declared_alone.insert(v);
+}
+
 // The class's own code, and a lambda in it.
 bool Parser::strict_cxx_own_code(const StructDef* sd) const {
     for (const StructDef* at = fn_->cls ? fn_->cls->sd : nullptr; at; at = at->is_closure && at->outer ? at->outer->sd : nullptr)
@@ -414,7 +419,7 @@ struct CxxRules {
         }
         if (c.std && (c.op == CxxOp::Call || !f->cls) && !c.does(CxxAct::Selects))
             for (usize i = first; i < n; ++i)
-                if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); pt->is_struct() && pt->sd && !pt->sd->methods.empty() && !diag_line_in_system_header(pt->sd->methods[0]->loc.line) && !pt->sd->is_closure)
+                if (const Type* pt = CxxTypes::pointee(f->ty->params[i]); pt->is_struct() && pt->sd && pt->sd->def_pos >= p.user_start_ && !ty.in_library(pt->sd) && !pt->sd->is_closure)
                     cxx_unit.ranges.push_back({e->loc, pt->sd, false});
         if (made && !c.ctor)
             if (const CxxClass* k = ty.cls(made))
@@ -771,6 +776,10 @@ struct CxxRules {
                     report(e->loc, 46, "every thread shares this stream's formatting state unlocked: use std::println");
                 //@end
                 break;
+            case ExprKind::Member:
+                // The borrow in 'm.insert(k).first' is in a class that could not be a variable either.
+                if (const Expr* o = strip(e->a); o->kind == ExprKind::Var && o->var->is_temp && ty.borrows(e->ty) && !ty.followed(o->ty)) report(e->loc, CxxTypes::not_followed);
+                break;
             case ExprKind::Assign:
                 stored_callable(e);
                 if (interner().name(fn->name) == "main" && e->a->kind == ExprKind::Deref && e->a->ty->kind == TypeKind::Ptr)
@@ -1065,7 +1074,7 @@ void Parser::strict_cxx_globals() {
         if (!inside && fixed && built.contains(v) && CxxClassRules::ready_made(*this, ty, v->ty, at, built)) built.erase(v);
         if (!inside && fixed && built.contains(v))
             say(vloc, 199, "this is built before main starts, when another global it uses may not be there yet: make it constexpr, a static in a function, or a local of main");
-        if (ty.borrows(t) && !(fixed && !v->undefined && !v->tls)) say(vloc, 194, "a static that points to something keeps it for the whole program: hold a value, or make it a constexpr table");
+        if (ty.borrows(t) && !(fixed && !v->undefined && !v->tls && !cxx_unit.declared_alone.contains(v))) say(vloc, 194, "a static that points to something keeps it for the whole program: hold a value, or make it a constexpr table");
         else if (!v->relocs().empty() && fixed && !cxx_const_table(v))
             say(vloc, 198, "this points to something that is not a constant table, which could change or end: point only to constants, or store an index");
         if (!fixed && !(v->tls && !v->undefined && t->is_arith()) && !(k && !v->undefined && k->is(CxxIs::Atomic)))

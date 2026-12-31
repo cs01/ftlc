@@ -53,6 +53,7 @@ struct CxxUnit {
     UnorderedSet<u64> sites;    // the unit's own token positions: built-in library code can have the same line and column
     UnorderedMap<u64, u32> names; // the word at each
     UnorderedSet<u64> signs; // of + and -, written in the unit
+    UnorderedSet<const Var*> declared_alone; // globals first declared without a value: another file could have defined them
     // Uses of a class as a range, checked once its begin() and end() are parsed.
     struct Range {
         SrcLoc at;

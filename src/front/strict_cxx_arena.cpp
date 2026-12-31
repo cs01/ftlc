@@ -68,6 +68,7 @@ struct CxxArena {
         return false;
     }
     bool param(const Var* v) const { return std::ranges::contains(fn->params, v); }
+    SrcLoc param_loc(const Var* v) const { return ty.param_loc(fn, cxx_unit.fn(fn->loc), usize(std::ranges::find(fn->params, v) - fn->params.begin()) - usize(fn->hidden)); }
     Origin of(const Expr* e) {
         e = strip(e);
         Origin o;
@@ -77,8 +78,8 @@ struct CxxArena {
                 if (auto it = made.find(v); it != made.end() && !(resource(v->ty) && v->ty->kind == TypeKind::Struct)) return it->second;
                 const bool refers = v->ty->kind == TypeKind::Ptr || (v->ty->kind == TypeKind::Ref && !v->ty->copy_in);
                 if (resource(v->ty)) {
-                    if (v->ty->kind == TypeKind::Struct || (param(v) && bound(v))) o.on.push_back(v);
-                    else o.unseen = true;
+                    if (v->ty->kind == TypeKind::Struct || param(v)) o.on.push_back(v);
+                    o.unseen = v->ty->kind != TypeKind::Struct && !(param(v) && bound(v));
                 } else if (refers && param(v)) o.on.push_back(v);
                 return o;
             }
@@ -136,7 +137,9 @@ struct CxxArena {
     void returned(const Origin& o) {
         if (!container(ret->ty)) return;
         for (const Var* v : o.on)
-            if (!(resource(v->ty) && param(v))) report(o.at, 215, resource(v->ty) ? "this container is returned, and its memory is in an arena that is destroyed when the function returns: return a copy" : "the container this is taken from may be on its caller's arena: return a copy");
+            if (resource(v->ty) && param(v)) {
+                if (!bound(v)) report(param_loc(v), 215, "callers do not know that the result is on this memory resource: annotate the parameter [[clang::lifetimebound]]");
+            } else report(o.at, 215, resource(v->ty) ? "this container is returned, and its memory is in an arena that is destroyed when the function returns: return a copy" : "the container this is taken from may be on its caller's arena: return a copy");
     }
     // A container is built at dest.
     void built(const Expr* dest, Origin o, SrcLoc loc) {

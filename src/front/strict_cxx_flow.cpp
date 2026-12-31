@@ -1387,6 +1387,7 @@ struct CxxFlow {
         evaluate(x);
         if (c.does(CxxAct::Same) && x.a.size() == x.self + 1) {
             if (f->ty->base->kind == TypeKind::Ref && f->ty->base->rref) moving(x.a[x.self].loans, e->args()[x.self]->loc);
+            taken_out(x);
             return x.a[x.self];
         }
         changes(x);
@@ -1584,9 +1585,12 @@ struct CxxFlow {
         // f(*p) with a reference parameter is f(p) in the tree.
         for (usize i = f->hidden; i < n; ++i)
             if (f->ty->params[i]->kind == TypeKind::Ref) reference_from(e->args()[i]);
-        // Whoever takes the value out of what a const owner holds changes it.
-        if (!f->cls && c.does(CxxAct::Moves) && n == 1 && !CxxTypes::is_const(CxxTypes::pointee(f->ty->params[0])))
-            for (const CxxHeld& h : direct[0]) frozen(h.loan, e->args()[0]->loc);
+        taken_out(x);
+    }
+    // Whoever takes the value out of what a const owner holds changes it.
+    void taken_out(const CxxSite& x) {
+        if (!x.f->cls && x.c.does(CxxAct::Moves) && x.n == 1 && !CxxTypes::is_const(CxxTypes::pointee(x.f->ty->params[0])))
+            for (const CxxHeld& h : x.direct[0]) frozen(h.loan, x.e->args()[0]->loc);
     }
     // A task handed a number for a const reference keeps the temporary made for it, and may give it back as its result.
     void task_temporaries(const CxxSite& x) {
