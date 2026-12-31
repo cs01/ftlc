@@ -26,13 +26,10 @@ spike/good/io-wc.cpp
 spike/good/pair-view-halves.cpp
 spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
 spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for
-spike/good/std-address.cpp
-spike/good/std-fd-basics.cpp
 spike/good/std-result-cxx17.cpp
 spike/good/string-literal-element.cpp
 spike/good/string-view-write.cpp a pointer and a count: write o << v
 spike/good/trusted-cb-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
-spike/good/trusted-il-variable.cpp
 spike/good/trusted-owner-fields.cpp
 spike/good/view-copied-out.cpp
 spike/trap/expected-deref-error.cpp it traps when it runs, and --strict says so when it compiles

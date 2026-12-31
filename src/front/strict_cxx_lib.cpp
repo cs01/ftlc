@@ -695,7 +695,7 @@ vec_assign_il nr
 vec_push_slot o>
 vec_grow o>
 vecx_slot o.p>
-vecx_finish or
+vecx_finish rr
 vec_regrow o
 vec_reserve o
 vec_set_capacity o

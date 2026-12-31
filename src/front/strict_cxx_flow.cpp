@@ -1691,7 +1691,7 @@ struct CxxFlow {
         if (!(c.ctor ? obj && obj->borrows : ty.borrows(rt))) return out;
         const bool result_writes = c.ctor ? obj->writes : ty.writes(rt);
         // Nothing says what a member of such a class gives back.
-        if (obj && obj->keeps_all && !c.op_assign && !(c.ctor && first < n && x.cls(ty, first) == obj)) {
+        if (obj && obj->keeps_all && !c.op_assign && !(c.ctor && first < n && x.cls(ty, first) == obj && !ty.takes_any(CxxTypes::bare(f->cls)->sd))) {
             for (usize i = self + c.ctor; i < n; ++i) cxx_add(out, gives(x, i, CxxTypes::bare(f->cls)));
             return out;
         }
@@ -2885,8 +2885,8 @@ struct CxxFlow {
     static const Expr* flagged(const Expr* x, Vec<const Expr*>& rest) {
         if (x->kind != ExprKind::Comma) return nullptr;
         const Expr* t = strip(x->b);
-        if (t->kind != ExprKind::Ne || t->b->kind != ExprKind::Int || t->b->ival) return nullptr;
-        for (x = x->a, t = strip(t->a); x->kind == ExprKind::Comma; x = x->a) rest.insert(rest.begin(), x->b);
+        if (t->kind == ExprKind::Ne && t->b->kind == ExprKind::Int && !t->b->ival) t = strip(t->a);
+        for (x = x->a; x->kind == ExprKind::Comma; x = x->a) rest.insert(rest.begin(), x->b);
         return x->kind == ExprKind::Assign && x->a->kind == ExprKind::Var && x->a->var->is_temp && t->kind == ExprKind::Var && t->var == x->a->var ? strip(x->b) : nullptr;
     }
     // Evaluates e; st becomes the state when it is true, f when it is false.
@@ -2967,6 +2967,16 @@ struct CxxFlow {
         return e->kind == ExprKind::Var && e->var->is_temp ? e->var : nullptr;
     }
 
+    // The array behind 'il = {a, b}', which lives as long as the variable.
+    static const Var* braced(const Expr* e) {
+        const Expr* list = strip(e->kind == ExprKind::Assign ? e->b : e);
+        while (list->kind == ExprKind::Comma) {
+            if (const Expr* x = strip(list->a); x->kind == ExprKind::Comma && x->a->kind == ExprKind::Comma)
+                if (const Expr* start = strip(x->a->b); start->kind == ExprKind::Assign && start->a->kind == ExprKind::Member && !start->a->ival) return bound_temp(start->b);
+            list = strip(list->b);
+        }
+        return nullptr;
+    }
     void leave(const Vec<const Var*>& gone) {
         for (const Var* v : gone) {
             end([&](const CxxLoan& l) { return l.place.root == v; }, CxxEnd::Scope, {});
@@ -3130,7 +3140,7 @@ struct CxxFlow {
         if (ref && from_exception(s->expr)) return void(caught.insert(v));
         declared_refused(s, v, at);
         if (v->ty->kind == TypeKind::Ptr && library_pointer(s->expr)) iterators.insert(v);
-        const Var* t = ref ? bound_temp(s->expr) : nullptr;
+        const Var* t = ref ? bound_temp(s->expr) : ty.is(v->ty, CxxIs::InitList) ? braced(s->expr) : nullptr;
         if (t) {
             kept.insert(t);
             if (!scopes.empty()) scopes.back().push_back(t);

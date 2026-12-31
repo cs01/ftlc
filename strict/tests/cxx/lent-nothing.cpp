@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 struct Node { std::vector<Node> children; int n = 0; };
 const Node &at(const Node &root, const std::vector<std::size_t> &path) { // accepted
@@ -37,3 +38,10 @@ void i1(std::vector<std::string> &v) { v.emplace(v.begin(), "b"); } // accepted
 void i2(std::vector<std::string> &v) { const char text[] = {'a', 'b'}; v.emplace(v.begin(), text); } // refused
 bool b1(std::optional<std::string> a, std::string x) { return !a || (a->size() == 1 && a->substr(0) != "b" && a->size() < x.size()); } // accepted
 bool b2(std::optional<std::string> a, std::string x) { return (a || x.substr(1) != "b") && a->size() < x.size(); } // refused
+struct Fd { int n = -1; explicit Fd(int k) : n(k) {} Fd(Fd &&o) : n(std::exchange(o.n, -1)) {} ~Fd() {} };
+void v1(std::vector<Fd> &v) { for (int i = 0; i < 4; ++i) v.push_back(Fd(i)); } // accepted
+int v2(std::vector<Fd> &v) { Fd &r = v[0]; v.push_back(Fd(1)); return r.n; } // refused
+void v3(std::vector<Fd> &v) { for (int i = 0; i < 4; ++i) v.push_back(std::move(v[0])); } // refused
+int g1(int n) { auto il = {n, n, n}; int t = 0; for (int x : il) t += x; return t; } // accepted
+int g2(int n) { std::initializer_list<int> il; il = {n, n, n}; return int(il.size()); } // refused
+int g3(int n) { std::initializer_list<int> il; { std::initializer_list<int> in = {n, n}; il = in; } return int(il.size()); } // refused
