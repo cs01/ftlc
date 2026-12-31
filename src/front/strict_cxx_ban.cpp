@@ -261,6 +261,7 @@ struct CxxTokens {
             else if (a == Ann::Nullable) cxx_unit.nullable_vars.insert(CxxUnit::key(t[d.at].loc()));
             return;
         }
+        if (a == Ann::Unsafe && !cls.empty() && !code && d.what == 'v') cxx_unit.classes[cls].unsafe_fields.insert(t[d.at].sym);
         if (n == "lifetime" && r.args.size() > 2) {
             if (!cls.empty() && d.what == 'v') cxx_unit.classes[cls].field_lifetime[t[d.at].sym] = word(r.args[2]);
             return;
@@ -538,6 +539,12 @@ struct CxxTokens {
                         refuse(j, 204, "written for one type outside the class, this could change what the class's __unsafe methods rely on: write it in the class for every type");
                         break;
                     }
+            // 'template <class T> box<T>::box(box&&) = default;'
+            if (k == Tok::Assign && n == Tok::KwDefault && p == Tok::RParen)
+                if (usize c = open(i - 1); c > 3 && t[c - 2].kind == Tok::ColonColon) {
+                    if (c -= 3; t[c].kind == Tok::Gt) while (c && t[c--].kind != Tok::Lt) {}
+                    if (owner_class(c)) refuse(i, 193, "'= default' copies the raw storage, and both destructors would free it: write it as __unsafe code, or '= delete' it");
+                }
             if ((k == Tok::Dot || k == Tok::Arrow) && n == Tok::Tilde) refuse(i, 119, "the object is destroyed again where it ends: use a block, or std::optional and reset()");
             if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, 220, "an expansion statement is not checked: use a loop or a fold");
         }

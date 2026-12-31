@@ -404,7 +404,8 @@ struct CxxRules {
         const auto whole = [](const Type* t) { return CxxTypes::element_of(CxxTypes::pointee(t))->is_integer(); };
         if (c.does(CxxAct::Truncates) && !(whole(CxxTypes::result(f, c)) && whole(f->ty->params.back())))
             return report(e->loc, 28, "a floating-point count may not fit a whole number, which is undefined: convert the count yourself, once it is known to be in range");
-        if (c.std && c.effect == CxxEffect::Banned) return report(e->loc, 28, "'" + c.cls + "::" + c.member + "' cannot be used safely: use another member");
+        // Called on no object, it changes something for the whole program.
+        if (c.std && c.effect == CxxEffect::Banned) return report(e->loc, f->is_static ? 46 : 28, "'" + c.cls + "::" + c.member + "' cannot be used safely: use another member");
         if (c.std && c.does(CxxAct::Binds))
             return report(e->loc, 28, "nothing follows what std::" + c.member + " copies into its result: use a lambda");
         if (c.does(CxxAct::Swaps, CxxAct::Exchanges))
@@ -864,6 +865,10 @@ struct CxxRules {
             case ExprKind::Member:
                 if (const StructDef* of = CxxTypes::pointee(e->a->ty)->sd; of && (of = declares(of, u32(e->ival))) && ty.cls(of).facts && ty.cls(of).facts->owner && !written_in(of))
                     report(e->loc, 94, "the class's __unsafe methods rely on what its own methods keep true of this field: use a method of the class");
+                else if (const CxxClass* in = nullptr; const Field* f = of ? ty.field_at(CxxTypes::pointee(e->a->ty)->sd, u32(e->ival), &in) : nullptr)
+                    // A constructor starts with the values written at the fields.
+                    if (const int code = in->std || in->closure || (fn && fn->is_ctor && !cxx_unit.names.contains(CxxUnit::key(e->loc))) ? 0 : ty.raw_field(*in, *f))
+                        report(e->loc, code, "only the class's __unsafe code keeps this field valid: use it in a method annotated __unsafe, or keep a value or an index in it");
                 // The borrow in 'm.insert(k).first' is in a class that could not be a variable either.
                 if (const Expr* o = strip(e->a); o->kind == ExprKind::Var && o->var->is_temp && ty.borrows(e->ty) && !ty.followed(o->ty)) report(e->loc, CxxTypes::not_followed);
                 break;
@@ -1202,22 +1207,8 @@ void Parser::strict_cxx_globals() {
             say(vloc, 198, "this points to something that is not a constant table, which could change or end: point only to constants, or store an index");
         if (!fixed && !(v->tls && !v->undefined && t->is_arith()) && !(k && !v->undefined && k->is(CxxIs::Atomic)))
             say(vloc, 24, "any function could change this while another has a reference into it: pass it as a parameter, make it const, or use std::atomic for a number");
-        if (k && !k->unsafe && ty.ends_with_code(t, true))
+        if (k && !k->unsafe && !ty.plain_static(t))
             say(vloc, 25, "statics are destroyed in an order nothing checks, and this destructor could read one that is gone: make it a local of main");
-    }
-    for (const Func* f : prog_.funcs) {
-        if (!f || !f->cls || f->method != S_dtor || !f->loc.line || f->defaulted || f->implicit || !f->cls->sd || f->cls->sd->is_closure) continue;
-        const StructDef* sd = f->cls->sd;
-        if (!std::ranges::any_of(sd->fields, [](const Field& x) { return x.ty->kind == TypeKind::Ptr && x.ty->base->kind != TypeKind::Func; })) continue;
-        int copies = 0;
-        for (const Func* m : sd->methods)
-            if ((m->is_ctor || cxx_operator(interner().name(m->method)) == CxxOp::Assign) && !m->implicit && m->ty->params.size() == usize(m->hidden) + 1)
-                if (const Type* t = m->ty->params.back(); t->kind == TypeKind::Ref && CxxTypes::pointee(t) == CxxTypes::bare(f->cls)) ++copies;
-        const SrcLoc at = toks_[sd->def_pos].loc();
-        if (sd->deleted_members || (sd->sm.declared && sd->sm.deleted) || sd->def_pos < user_start_ || ty.built_in(sd) || ty.built_in(f)) continue;
-        if (copies < 4 && cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line) && told.insert(CxxUnit::key(at)).second)
-            cxx_error(at, 15, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and "
-                      "assignments, or '= delete' them");
     }
 }
 

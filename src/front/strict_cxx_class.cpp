@@ -92,6 +92,19 @@ struct CxxClassRules {
         }
         if (!sd->bases.empty()) plain(p.toks_[sd->def_pos].loc(), "a base class");
     }
+    // Two objects would free what a class frees through a raw pointer, had the compiler written the copy.
+    void copies(const StructDef* sd, const CxxClass& k) {
+        const bool frees = sd->dtor && !sd->dtor->implicit && !sd->dtor->defaulted, owner = k.facts && k.facts->owner;
+        if (!(owner && frees) && !((owner || frees) && std::ranges::any_of(sd->fields, [](const Field& x) { return raw_pointer(x.ty); }))) return;
+        // Out of the class, as a function of a class template is too, '= default' leaves nothing behind but its tokens.
+        int declared = 0;
+        bool written = false;
+        for (const Func* m : sd->methods)
+            if ((m->is_ctor || cxx_operator(interner().name(m->method)) == CxxOp::Assign) && !m->implicit && m->ty->params.size() == usize(m->hidden) + 1 && m->ty->params.back()->kind == TypeKind::Ref && CxxTypes::pointee(m->ty->params.back())->sd == sd)
+                ++declared, written |= m->defaulted;
+        if ((owner && written) || (declared < 4 && !sd->deleted_members && !(sd->sm.declared && sd->sm.deleted)))
+            say(p.toks_[sd->def_pos].loc(), owner ? 193 : 15, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and assignments, or '= delete' them");
+    }
     static bool has_field(const StructDef* sd, u32 name, int depth = 0) {
         return std::ranges::any_of(sd->fields, [&](const Field& f) { return f.name == name; })
             || (depth < 16 && std::ranges::any_of(sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && has_field(b.ty->sd, name, depth + 1); }));
@@ -242,6 +255,7 @@ struct CxxClassRules {
         const bool viewing = !k.unsafe && ty.view_class(sd);
         fields(sd, k, viewing);
         constructors(sd);
+        copies(sd, k);
         for (usize i = 0; i < sd->fields.size(); ++i)
             if (usize b = sd->fields[i].init_pos) {
                 const auto& t = p.toks_;

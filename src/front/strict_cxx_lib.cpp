@@ -439,6 +439,7 @@ static constexpr struct { CxxIs is; StringView of; } cxx_traits[] = {
     {CxxIs::Tuple, "tuple"},
     {CxxIs::Inline, "array pair tuple optional"},
     {CxxIs::Single, "optional unique_ptr shared_ptr function"},
+    {CxxIs::Choice, "variant"},
     {CxxIs::Function, "function"},
     {CxxIs::Movable, "::safe::task"},
     {CxxIs::TakesTurns, "::safe::guarded ::safe::synchronized"},

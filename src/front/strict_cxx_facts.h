@@ -48,7 +48,7 @@ struct CxxClassFacts {
     bool owner = false, view = false, unsafe = false, trusted = false, shareable = false, one_thread = false, noted = false;
     Vec<u32> lifetimes; // [[clang::lifetime_params(...)]]
     UnorderedMap<u32, u32> field_lifetime;
-    UnorderedSet<u32> nullable_fields;
+    UnorderedSet<u32> nullable_fields, unsafe_fields;
 };
 
 struct CxxUnit {
@@ -188,6 +188,7 @@ enum class CxxIs : u8 {
     Pair, Tuple,
     Inline,        // has its elements in itself, so changing it frees only what they free
     Single,        // holds one value at most
+    Choice,        // holds one of several
     Function,      // keeps something to call
     Erased,        // holds a value of any type
     Traits,        // says what the library is to believe about its elements
