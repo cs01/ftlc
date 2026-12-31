@@ -943,7 +943,12 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool ctor_defaults_changed_ = false;
     static constexpr char op_what[] = "operator";
     Func* x87_math_target(Func* f, const Vec<Expr*>& args);
-    Expr* call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first = false);
+    Expr* call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first = false) {
+        const bool to_const = strict_rules && strict_returns_const(f, args);
+        Expr* e = call_declared(f, std::move(args), loc, obj_first);
+        return to_const && e->ty->is_ptr() ? cast(e, ptr(Types::qual(e->ty->base, Type::cv_const))) : e;
+    }
+    Expr* call_declared(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first);
     bool cmath_bool_fn(const Func* f);
     bool implicit_move_suppressed(StructDef* sd);
     Vec<Expr*> noproto_calls_;
@@ -2236,6 +2241,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         if (!strict_rules || cxx() || soft_depth || in_runtime()) return;
         if (e->ty->kind == TypeKind::Array) strict_.addresses.push_back({e, nullptr, loc});
     }
+    bool strict_returns_const(const Func* f, const Vec<Expr*>& args);
     void strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
     void strict_library_definition(const Func* f, SrcLoc loc);
     void strict_out_argument(const Expr* a, StringView name);
@@ -2284,7 +2290,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     const Func* strict_named(const Expr* e) const; // the function whose address e is
     void strict_fn_convert(const StrictType* to, const Expr* e);
     void strict_refuse(SrcLoc loc, SafeC code, const char* text) const; // unless inside __unsafe
-    void strict_keeps_void(const Expr* v);
+    void strict_keeps_void(const Type* to, const Expr* v);
     bool strict_nocopy(const Type* t);
     void strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc);
     void strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr*>& args, SrcLoc loc);

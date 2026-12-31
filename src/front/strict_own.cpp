@@ -778,11 +778,15 @@ void OwnFlow::call(u32 res) {
         && (Libc::has(name, Libc::ReadsOnly) || r.any_decl(callee, [](const OwnFnDecl& d) { return d.pure; }));
     // A call may reuse the buffer an earlier one returned.
     used.clear();
-    if (!reads_only) {
+    // One 'printf' is several calls here: the last ends what an earlier call returned, and was given what they all were.
+    const bool printf_part = callee && Libc::Runtime::printf_part(OwnRules::name(callee));
+    if (!printf_part) printing.clear();
+    printing.insert(printing.end(), args.begin(), args.end());
+    if (!reads_only && (!printf_part || i.k)) {
         for (OwnV t : temporaries)
             if (t != res && node(t)) used.push_back(t);
         for (OwnV t : used)
-            if (none_of(args, [&](OwnV a) { return a == t || (val(a) && val(a)->of && ancestor(*s, t, val(a)->of)); })) {
+            if (none_of(printing, [&](OwnV a) { return a == t || (val(a) && val(a)->of && ancestor(*s, t, val(a)->of)); })) {
                 kill_descendants(t, "a later call, which may reuse the library's buffer");
                 kill(t, "a later call, which may reuse the library's buffer");
             }

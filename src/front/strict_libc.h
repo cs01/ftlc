@@ -42,13 +42,17 @@ enum Fact : u32 {
     StopsAtEnd = 1u << 21, // stops at the terminator or at its limit, whichever comes first
     Scans = 1u << 22, // writes to its extra arguments what a format string says
     AnySize = 1u << 23, // takes back memory of any size
+    SharedText = 1u << 24, // returns text any thread may be handed, so nobody may change it; headers leave out the 'const'
+    MayCreate = 1u << 25, // its last named argument holds flags, and some of them make it read a file mode after that
 };
+// O_CREAT and what O_TMPFILE adds to O_DIRECTORY, on every Linux FTLC compiles for.
+constexpr i64 creates = 0100 | 020000000;
 
 // Why no call is allowed; the texts are in 'reasons'.
 enum class Ban : u8 {
     None, AnyLength, WholePath, Remembers, TempName, Address, SharedTime, SharedResult, Setting, Conversion,
     Generator, Signgam, HashTable, SharedList, Environment, Transform, KeepsBuffer, Uncounted, NotZeroed,
-    Vfork, Break, Reopen, Jumps, TooBig, ErrorText,
+    Vfork, Break, Reopen, Jumps, TooBig, ErrorText, Unlocked,
 };
 struct Reason {
     StringView why, instead;
@@ -104,6 +108,8 @@ constexpr Reason reasons[] = {
      "use 'strtol'"},
     {"may write its text into one buffer every thread shares", // ErrorText
      "use 'strerror_r', or 'perror'", SafeC::SharedMutable},
+    {"uses a stream without its lock, which another thread may be using", // Unlocked
+     "use the function whose name doesn't end in '_unlocked'"},
 };
 
 // A buffer whose size the header doesn't say: the parameter, the one holding
@@ -197,6 +203,7 @@ constexpr Fn functions[] = {
     {"ceill", AnyThread},
     {"chdir", ReadsString},
     {"clearerr", 0, OwnLib::Reads},
+    {"clearerr_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"clock", AnyThread},
     {"clock_gettime", 0, OwnLib::Reads},
     {"clock_gettime_nsec_np", AnyThread},
@@ -235,15 +242,23 @@ constexpr Fn functions[] = {
     {"fdopen", 0, OwnLib::Owner, Ban::None, "fclose"},
     {"feclearexcept", AnyThread}, {"fegetround", AnyThread},
     {"feof", 0, OwnLib::Reads},
+    {"feof_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"feraiseexcept", AnyThread},
     {"ferror", 0, OwnLib::Reads},
+    {"ferror_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"fesetround", AnyThread}, {"fetestexcept", AnyThread},
     {"fflush", WritesArguments, OwnLib::Reads},
+    {"fflush_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"ffs", AnyThread}, {"ffsl", AnyThread}, {"ffsll", AnyThread},
     {"fgetc", ReturnsCharacter, OwnLib::Reads},
+    {"fgetc_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"fgetpos", 0, OwnLib::Reads},
     {"fgets", 0, OwnLib::InsideFirst, Ban::None, "", {{0, 1}}},
+    {"fgets_unlocked", 0, OwnLib::None, Ban::Unlocked},
+    {"fgetwc_unlocked", 0, OwnLib::None, Ban::Unlocked},
+    {"fgetws_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"fileno", 0, OwnLib::Reads},
+    {"fileno_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"flock", AnyThread}, {"floor", AnyThread}, {"floorf", AnyThread}, {"floorl", AnyThread}, {"fls", AnyThread},
     {"flsl", AnyThread}, {"flsll", AnyThread}, {"fma", AnyThread}, {"fmaf", AnyThread}, {"fmal", AnyThread},
     {"fmax", AnyThread}, {"fmaxf", AnyThread}, {"fmaxl", AnyThread}, {"fmin", AnyThread}, {"fminf", AnyThread},
@@ -252,8 +267,13 @@ constexpr Fn functions[] = {
     {"fork", AnyThread}, {"fpathconf", AnyThread},
     {"fprintf", TakesStrings | ReadsString | Prints | CompilerKnows, OwnLib::Reads},
     {"fputc", WritesArguments, OwnLib::Reads},
+    {"fputc_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"fputs", WritesArguments | TakesStrings | ReadsString, OwnLib::Reads},
+    {"fputs_unlocked", 0, OwnLib::None, Ban::Unlocked},
+    {"fputwc_unlocked", 0, OwnLib::None, Ban::Unlocked},
+    {"fputws_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"fread", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}, {}, 2},
+    {"fread_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"free", WritesNothing | CompilerKnows | AnySize, OwnLib::Frees},
     {"freopen", MayBeNull | ReadsString, OwnLib::None, Ban::Reopen},
     {"frexp", CompilerKnows, OwnLib::Reads},
@@ -265,14 +285,15 @@ constexpr Fn functions[] = {
     {"ftell", 0, OwnLib::Reads},
     {"ftruncate", AnyThread}, {"funmount", AnyThread},
     {"fwrite", WritesArguments | CompilerKnows, OwnLib::Reads, Ban::None, "", {{0, 1, 2}}, {}, 2},
+    {"fwrite_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"gai_strerror", ReturnsString},
     {"getc", ReturnsCharacter, OwnLib::Reads},
-    {"getc_unlocked", NotYours},
+    {"getc_unlocked", NotYours, OwnLib::None, Ban::Unlocked},
     {"getchar", ReturnsCharacter | AnyThread | NotYours},
-    {"getchar_unlocked", NotYours},
+    {"getchar_unlocked", NotYours, OwnLib::None, Ban::Unlocked},
     {"getcwd", 0, OwnLib::InsideFirst, Ban::None, "", {{0, 1}}},
     {"getdtablesize", AnyThread}, {"getegid", AnyThread},
-    {"getenv", MayBeNull | ReadsString | OtherResult | ReturnsString, OwnLib::UntilNextCall},
+    {"getenv", MayBeNull | ReadsString | OtherResult | ReturnsString | SharedText, OwnLib::UntilNextCall},
     {"geteuid", AnyThread}, {"getgid", AnyThread},
     {"gethostbyaddr", 0, OwnLib::None, Ban::SharedResult},
     {"gethostbyname", 0, OwnLib::None, Ban::SharedResult},
@@ -286,7 +307,10 @@ constexpr Fn functions[] = {
     {"getsockopt", 0, OwnLib::Reads},
     {"gettid", AnyThread},
     {"gettimeofday", 0, OwnLib::Reads},
-    {"getuid", AnyThread}, {"getumask", AnyThread}, {"getwchar", AnyThread},
+    {"getuid", AnyThread}, {"getumask", AnyThread},
+    {"getwc_unlocked", 0, OwnLib::None, Ban::Unlocked},
+    {"getwchar", AnyThread},
+    {"getwchar_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"getwd", 0, OwnLib::None, Ban::WholePath},
     {"gmtime", 0, OwnLib::UntilNextCall, Ban::SharedTime},
     {"gmtime_r", 0, OwnLib::InsideSecond},
@@ -372,7 +396,7 @@ constexpr Fn functions[] = {
     {"nearbyintf", AnyThread}, {"nearbyintl", AnyThread}, {"nextafter", AnyThread}, {"nextafterf", AnyThread},
     {"nextafterl", AnyThread}, {"nexttoward", AnyThread}, {"nexttowardf", AnyThread}, {"nexttowardl", AnyThread},
     {"nice", AnyThread}, {"ntohl", AnyThread}, {"ntohs", AnyThread},
-    {"open", ReadsString, OwnLib::Reads},
+    {"open", ReadsString | MayCreate, OwnLib::Reads},
     {"opendir", 0, OwnLib::Owner, Ban::None, "closedir"},
     {"pause", AnyThread},
     {"pclose", 0, OwnLib::Frees},
@@ -395,10 +419,14 @@ constexpr Fn functions[] = {
     {"ptsname", 0, OwnLib::None, Ban::SharedResult},
     {"ptsname_r", 0, OwnLib::Reads},
     {"putc", WritesArguments, OwnLib::Reads},
+    {"putc_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"putchar", AnyThread},
+    {"putchar_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"putenv", KeepsString, OwnLib::None, Ban::Environment},
     {"puts", TakesStrings | ReadsString, OwnLib::Reads},
+    {"putwc_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"putwchar", AnyThread},
+    {"putwchar_unlocked", 0, OwnLib::None, Ban::Unlocked},
     {"pwrite", 0, OwnLib::Reads, Ban::None, "", {{1, 2}}},
     {"qos_class_main", AnyThread}, {"qos_class_self", AnyThread},
     {"qsort", 0, OwnLib::Callback},
@@ -443,7 +471,7 @@ constexpr Fn functions[] = {
     {"sethostent", 0, OwnLib::None, Ban::SharedList},
     {"sethostid", AnyThread}, {"setiopolicy_np", AnyThread},
     {"setjmp", CompilerKnows, OwnLib::None, Ban::Jumps},
-    {"setlocale", MayBeNull | ReturnsString, OwnLib::UntilNextCall, Ban::Setting},
+    {"setlocale", MayBeNull | ReturnsString | SharedText, OwnLib::UntilNextCall, Ban::Setting},
     {"setlogmask", 0, OwnLib::None, Ban::Setting},
     {"setnetent", 0, OwnLib::None, Ban::SharedList},
     {"setnetgrent", 0, OwnLib::None, Ban::SharedList},
@@ -599,6 +627,8 @@ constexpr StringView sink_open = "__ftl_sink_open", sink_close = "__ftl_sink_clo
 constexpr StringView scan = "__ftl_scanf";                                                 // a scanf whose format says more than simple numbers
 constexpr bool puts(StringView n) { return n.starts_with("__ftl_put_"); }                   // one argument of a printf
 constexpr bool prints(StringView n) { return puts(n) || n.starts_with("__ftl_sink_"); }     // writes only to the buffer sink_open is given
+// One of the calls a 'printf' becomes, which all have its place in the source.
+constexpr bool printf_part(StringView n) { return prints(n) || n == "__ftl_out_begin" || n.starts_with("__ftl_fprint_"); }
 constexpr bool wide(StringView n) { return n.starts_with("__ftl_u128_"); }                  // arithmetic on 128-bit integers
 constexpr bool wide_type(StringView n) { return n == "__ftl_u128" || n == "__ftl_i128"; }
 constexpr bool wide_compares(StringView n) { return wide(n) && n.ends_with("cmp"); }

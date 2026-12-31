@@ -212,7 +212,7 @@ struct ConstEval {
     bool off_end = false;
     bool trace = false;
     bool recorded = false;
-    bool open_bcp = false;
+    bool open_bcp = strict_rules && !p->ice_; // --strict checks both ways a branch on it may go
     const bool cxx = p->cxx() || p->rt_folding_;
     Stmt* seek = nullptr;
 
@@ -2879,7 +2879,7 @@ Parser::ConstVal Parser::const_value(Expr* e, ConstVal::Mode mode) {
     if (no_reads && reads_object(e)) return {};
     ConstEval ev{this};
     ev.no_reads = no_reads;
-    ev.open_bcp = mode == ConstVal::Arm;
+    ev.open_bcp |= mode == ConstVal::Arm;
     bool lvalue = mode == ConstVal::Address;
     bool sv = exchange(ce_no_ptr_int_, false);
     i64 v = lvalue ? ev.addr(e) : ev.eval(e);

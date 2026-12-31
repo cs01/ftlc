@@ -124,6 +124,7 @@ struct OwnFlow {
     Vec<const Var*> exit_held, kept_held;
     OwnState* s = nullptr;
     u32 cur = 0;
+    Vec<OwnV> printing; // what the call being run was given, with a 'printf' as one call
     Vec<OwnV> temporaries, used; // results that end at the next call, and those the last call ended
     OwnV next_id;
 

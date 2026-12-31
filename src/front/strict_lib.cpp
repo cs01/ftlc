@@ -172,13 +172,19 @@ struct LibCheck {
                 e = e->a;
                 continue;
             }
-            const Expr* q = e->kind == ExprKind::Deref ? lib_from(e->a) : nullptr;
-            if (!q || q->kind != ExprKind::AddrOf || q->a->ty->kind != TypeKind::Array) return nullptr;
+            if (e->kind != ExprKind::Deref) return nullptr;
+            // 'arr[i]' and '(&hits)[0]' are in what the address was taken of.
+            const Expr* q = lib_from(e->a);
+            if (q->kind != ExprKind::AddrOf) return nullptr;
             e = q->a;
         }
     }
     const StrictLevel* guarded_argument(const Expr* a, String& name) const {
-        while (a->kind == ExprKind::Cast && a->a->ty->is_ptr()) a = a->a;
+        for (;; a = a->a) {
+            // The tree has '&arr[1]' as 'arr + 1'.
+            if (auto it = p.strict_.address_of.find(a); it != p.strict_.address_of.end()) return guard(it->second, name);
+            if (a->kind != ExprKind::Cast || !a->a->ty->is_ptr()) break;
+        }
         if (a->kind == ExprKind::Cast && a->a->ty->kind == TypeKind::Array) return guard(a->a, name);
         return a->kind == ExprKind::AddrOf ? guard(a->a, name) : nullptr;
     }
@@ -521,7 +527,7 @@ struct LibCheck {
         // What fgets and getcwd return is the buffer, which can still be changed.
         if (!used || !library(g) || !lib_text(g->ty->base) || OwnRules::to_const({g->ty->base, nullptr, 0})) return;
         const StringView n = OwnRules::plain(OwnRules::name(g));
-        if (n != "fgets" && n != "getcwd" && n != "fgets_unlocked") return;
+        if (n != "fgets" && n != "getcwd") return;
         if (!args.empty() && Parser::null_ptr_const(args[0])) return;
         refuse(e->loc, SafeC::Terminator,
                "the result of '" + String(n) + "' is a string inside a buffer that can still be changed: only test it, and read the "
@@ -589,6 +595,13 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
         return refuse(loc, SafeC::UncheckedCall,
                       "'" + name + "' may use memory the whole program shares, and nothing says that any thread may call it: declare it in "
                       "a types file, or call it from a small '__unsafe' function");
+    if (const usize named = f->ty->params.size(); known && (known->facts & Libc::MayCreate) && args.size() == named) {
+        i64 flags = Libc::creates;
+        if (constant_int(args.back(), &flags); flags & Libc::creates)
+            return refuse(loc, SafeC::UncheckedCall,
+                          "'" + name + "' may create the file here and reads its mode from an argument that is not passed: add it ('0600'), or "
+                          "'0' if the file is never created");
+    }
     if (n == "fcntl" && args.size() > 2 && args[2]->ty->is_ptr())
         return refuse(loc, SafeC::UncheckedCall,
                       "nothing says how much memory 'fcntl' accesses with this command: call it from a small '__unsafe' function that checks it");
@@ -639,15 +652,6 @@ void Parser::strict_library_call(const Func* f, const Vec<Expr*>& args, SrcLoc l
                 t && t->kind == TypeKind::Struct && !t->sd->complete && named_here(t->sd->name))
                 refuse(a->loc, SafeC::LengthUnknown,
                        "'" + Types::display(t) + "' is not complete here, so nothing says how much memory this points to");
-    if (n != "free")
-        for (usize i = 0; i < args.size() && i < f->ty->params.size(); ++i) {
-            const Type* t = original_pointee(args[i]);
-            while (t && t->kind == TypeKind::Array) t = t->base;
-            if (t && t->atomic && f->ty->params[i]->is_ptr() && !f->ty->params[i]->base->atomic)
-                refuse(args[i]->loc, SafeC::AtomicBypassed,
-                       "a pointer to an '_Atomic' object used as a plain pointer makes accesses other threads race with: keep "
-                       "the '_Atomic' type, and assign it");
-        }
 }
 
 // A number the compiler or library writes whole through a pointer nothing checks.

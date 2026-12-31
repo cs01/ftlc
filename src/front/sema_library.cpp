@@ -4267,7 +4267,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         if (x->kind == ExprKind::Int || x->kind == ExprKind::Float || lit->kind == ExprKind::Str
             || (x->ty->is_arith() && const_value(x, ConstVal::Ice).kind != ConstVal::None))
             return temps_.resize(tmark), int_lit(1, int_type, loc);
-        if (!lex_options.optimize || !fn_ || cxx() || !x->ty->is_scalar() || has_effects(x))
+        if ((!lex_options.optimize && !strict_rules) || !fn_ || cxx() || !x->ty->is_scalar() || has_effects(x))
             return temps_.resize(tmark), int_lit(0, int_type, loc);
         Expr* cp = mk(ExprKind::Syscall, long_type, loc);
         cp->ival = asm_imm(AsmOp::ConstantP);
