@@ -3137,7 +3137,7 @@ Expr* Parser::floatn_call(StringView name, SrcLoc loc) {
     return nullptr;
 }
 
-Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
+Expr* Parser::call_declared(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
     if (fold_wide() && !cxx() && f->c_runtime && !rt_folding_ && !in_runtime() && !unevaluated())
         if (Expr* e = rt_fold(f, args, loc)) return e;
     if (f->attrs & FnAttr::Deprecated) warn_deprecated_call(f, loc);

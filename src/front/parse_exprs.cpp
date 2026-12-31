@@ -5080,6 +5080,11 @@ Expr* Parser::primary_full() {
         return r;
     }
     next();
+    if (strict_rules && name == "__ftl_lock_init") {
+        Expr* zero = int_lit(0, int_type, loc);
+        strict_.lock_inits.insert(zero);
+        return zero;
+    }
     if ((name == "__func__" || name == "__FUNCTION__") && fn_) return str_literal(func_name(), loc);
     if ((name == "__null" || name == "NULL") && cxx()) return int_lit(0, long_type, loc);
     if (name == "__PRETTY_FUNCTION__") {

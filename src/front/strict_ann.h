@@ -177,6 +177,7 @@ struct StrictTables {
 
     usize flushed = 0; // records before this one are attached or reported
 
+    UnorderedSet<const Expr*> lock_inits; // the zeros of PTHREAD_MUTEX_INITIALIZER
     UnorderedSet<const Expr*> zero_lists; // checked braced lists in which nobody wrote a null pointer
     // Null passed to a parameter with no annotation: an error unless the function takes null there.
     struct NullArg {

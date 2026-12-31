@@ -43,6 +43,12 @@ struct Parser::BoundsRules : Parser::BoundsBase {
         switch (e->kind) {
             case ExprKind::Var: return void(e->var->global ? (void)(x.mem_read = true) : x.reads.push_back(e->var));
             case ExprKind::Member: x.field_reads.push_back({e->a->ty->sd, field_key(e)}); break;
+            case ExprKind::AddrOf: {
+                // Taking an address reads what leads to the place, not the place.
+                const Expr* at = e->a;
+                while (at->kind == ExprKind::Member) at = at->a;
+                return at->kind == ExprKind::Var ? void() : effects(at->kind == ExprKind::Deref ? at->a : at, x);
+            }
             case ExprKind::Deref: x.mem_read |= e->a->ty->kind != TypeKind::Ref; break;
             case ExprKind::Assign: wrote_to(e->a), effects(e->b, x); if (e->a->kind != ExprKind::Var) effects(e->a, x); return;
             case ExprKind::PreInc:
@@ -452,6 +458,10 @@ struct Parser::BoundsRules : Parser::BoundsBase {
     // call is over: nothing keeps the pointer, returns it, or can write to the buffer meanwhile.
     void as_string(const Call& c, u32 i, const Ptr& x) {
         const Expr* src = c.arg(i);
+        // What finds or returns a place in an array that is declared to keep its terminator returns a string.
+        const Expr* whole = bare(src);
+        const StrictDecl* kept = whole->kind == ExprKind::Var && whole->ty->kind == TypeKind::Array ? p.strict_ann(whole->var) : nullptr;
+        const bool string = kept && kept->type.array.has(Ann::NullTerminated);
         Vec<Pair<const Func*, u32>> seen;
         if (!c.pointer && !only_for_call(c.fn, i, seen)) {
             const Var* param = c.where[i] < c.fn->params.size() ? c.fn->params[c.where[i]] : c.type && i < c.type->vars.size() ? c.type->vars[i] : nullptr;
@@ -464,7 +474,10 @@ struct Parser::BoundsRules : Parser::BoundsBase {
         const Type* result = c.e->ty;
         const StrictType* ret = c.type ? &c.type->ret : nullptr;
         if (c.system) {
-            if (result->is_ptr() && result->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
+            const bool stores_end = c.lib && c.lib->own == OwnLib::EndOut && !string && c.where.size() > 1 && !Parser::null_ptr_const(c.arg(1));
+            if (stores_end)
+                made_up(c.loc(i), SafeC::Terminator, "'{}' would set a pointer into '{}', which can still be changed, so it is not a string; pass NULL for the end, or a string", c.said, text(src));
+            if (!string && result->is_ptr() && result->base->kind == TypeKind::Char && !Libc::has(c.name, Libc::OtherResult))
                 made_up(c.loc(i), SafeC::Terminator, "what '{}' returns points into '{}', which can still be changed, so it is not a string; search a string instead", c.said, text(src));
         } else if (!outside(ret) && (result->is_struct() || (result->is_ptr() && said(ret, 0, result).kind == Ptr::Terminated))) {
             bool first = true;

@@ -71,8 +71,8 @@ OwnT OwnRules::field(const StructDef* sd, usize i) const {
 }
 bool OwnRules::mine(const StructDef* sd) const {
     if (sd && described.contains(sd)) return true;
-    const SrcLoc loc = sd && sd->def_pos ? p.toks_[sd->def_pos].loc() : SrcLoc{};
-    return mine(loc);
+    const usize at = !sd ? 0 : sd->def_pos ? sd->def_pos : sd->decl_pos;
+    return at >= p.user_start_ && at < p.toks_.size() && mine(p.toks_[at].loc());
 }
 bool OwnRules::mine(const Func* f) const {
     auto it = of.find(f);
@@ -532,7 +532,10 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
                     while (k < it->at && !(t[k].kind == Tok::Ident && t[k].sym == f->name)) ++k;
                     i32 nth = 0;
                     for (int depth = 0; found < 0 && ++k < it->at;) {
-                        if (t[k].kind == Tok::LParen) ++depth;
+                        // The parameters of a parameter have names of their own.
+                        if (t[k].kind == Tok::LParen && depth && t[k - 1].kind == Tok::RParen) {
+                            for (int in = 1; in && ++k < it->at;) in += t[k].kind == Tok::LParen ? 1 : t[k].kind == Tok::RParen ? -1 : 0;
+                        } else if (t[k].kind == Tok::LParen) ++depth;
                         else if (t[k].kind == Tok::RParen && !--depth) break;
                         else if (t[k].kind == Tok::Comma && depth == 1) ++nth;
                         else if (t[k].kind == Tok::Ident && t[k].sym == w.sym) found = nth;

@@ -77,7 +77,8 @@ struct OwnIns {
     const Func* fn = nullptr;
     const StructDef* sd = nullptr; // Field: the struct, and which field
     i32 field = -1;
-    i64 k = 0; // Num: the value, when known. Choose: the Phi that gets its operand. If: 1 always, -1 never
+    i64 k = 0; // Num: the value, when known. Choose: the Phi that gets its operand. If: 1 always, -1 never.
+                // Call: 1 for the last call one 'printf' became
     Vec<u32> in;
 };
 struct OwnSlot {

@@ -989,6 +989,10 @@ struct OwnLower {
             }
         b.entry = u32(b.ins.size());
         for (u32 i = 0; i < in.blocks.size(); ++i) block(i);
+        UnorderedSet<u64> printed;
+        for (usize i = b.ins.size(); i-- > b.entry;)
+            if (OwnIns& c = b.ins[i]; c.op == OwnOp::Call && c.fn && Libc::Runtime::printf_part(OwnRules::name(c.fn)))
+                c.k = printed.insert(u64{c.loc.line} << 32 | c.loc.col).second;
         b.edges.assign(in.edges.begin(), in.edges.end());
         for (Edge& e : b.edges) b.edge_locs.push_back(e.by.loc()), e.label = e.by = {};
     }

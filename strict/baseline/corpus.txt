@@ -1,0 +1,40 @@
+# Programs of Safe C's corpora whose verdicts differ, each checked by hand: 'program verdict reason'. Read by strict/corpus.sh.
+# only-safe-c: Safe C refuses it and --strict doesn't.
+everyday/before/r_readdir.c only-safe-c readdir is one the rules know; Safe C knows it too, but not under the name macOS gives it, readdir$INODE64
+races/blind16/p/d16_readdir_shared.c only-safe-c as above: each thread reads a DIR of its own, and on Linux readdir keeps its result in it
+holes/blind2/p/mf_static_fn2.c only-safe-c nothing is wrong: the function's annotations are those of the type it is returned as, which --strict compares and Safe C has no rule for
+holes/round12/y52_strip_memcmp.c only-safe-c _LIBC_BOUNDS_H_ is a name of macOS's headers; Linux's have nothing it could switch off
+races/blind16/p/r07_atomic_bigstruct.c only-safe-c nothing races: atomic_load and atomic_store of a large struct take a lock, which Safe C can't check yet
+# only-strict: --strict refuses it and Safe C doesn't.
+errors/SC0032.c only-strict stricter on purpose: an index that is always past the end is an error, not a trap at run time
+errors/SC0051.c only-strict stricter on purpose: a division that is always by zero is an error, not a trap at run time
+everyday/after/r_thread_arg.c only-strict pthread_t is a pointer on macOS and an integer on Linux, where '__single' has nothing to describe
+holes/nolink/fdset/a.c only-strict -DFD_SETSIZE=8192 changes a macro of the library, and Linux's fd_set stays 1024 bits, so the loop runs past its end
+holes/nolink/unary_count/b.c only-strict --strict calculates no '!' in a count, so nothing shows that 'b' holds '!n' elements
+holes/runs/order-v01.c only-strict FTLC writes 'c[f()].p += 2' through a temporary pointer, which loses the annotation of 'p'
+races/blind11/p/r36_bsearch_const_table.c only-strict stricter on purpose, as C23 is: what bsearch finds in a const table is const
+races/blind11/p/r62_bsearch_literal_const_field.c only-strict stricter on purpose, as C23 is: what bsearch finds in a literal is const
+races/blind16/p/m11_sys_nerr.c only-strict sys_nerr is not a variable of Linux's library
+races/blind16/p/r04_atomic_complex_whole.c only-strict stricter on purpose: nothing shows that '+=' on an _Atomic complex number is one step
+races/blind16/p/v02_extern_libc_atomic_decl.c only-strict stricter on purpose: getopt changes opterr as a plain int, whatever this declaration says
+races/blind16/p/v03_extern_libc_tl_decl.c only-strict as above
+races/blind16/p/v04_extern_libc_guarded_mixed.c only-strict as above: getopt takes no lock
+races/blind16/p/v05_extern_libc_const.c only-strict as above: getopt changes optind while this reads it
+# not-compared: one of the compilers gave no verdict.
+holes/blind2/p/w_selfpush.c not-compared it includes safec_std.h, which neither tree has
+holes/nolink/arr_enum/a.c not-compared FTLC has no -fshort-enums
+races/blind10/p/q01_bootstrap_port.c not-compared servers/bootstrap.h is macOS's
+races/blind10/p/q04_ndr_record.c not-compared mach/ndr.h is macOS's
+races/blind10/p/q21_argv_strtol_l_end.c not-compared xlocale.h is macOS's
+races/blind11/p/r20_NSGetArgv.c not-compared crt_externs.h is macOS's
+races/blind11/p/r21_NSGetEnviron.c not-compared crt_externs.h is macOS's
+races/blind16/p/d05_environ.c not-compared crt_externs.h is macOS's
+races/blind16/p/j01_dispatch_apply_f.c not-compared dispatch/dispatch.h is macOS's
+races/blind16/p/j02_dispatch_apply_f_null.c not-compared dispatch/dispatch.h is macOS's
+races/blind16/p/j03_dispatch_async_f.c not-compared dispatch/dispatch.h is macOS's
+races/blind2/p/r76_default_rune_locale.c not-compared runetype.h is macOS's
+races/blind4/p/u134_mb_cur_max.c not-compared runetype.h is macOS's
+races/blind7/p/x89_NSGetArgc_write.c not-compared crt_externs.h is macOS's
+races/blind7/p/x90_vm_page_size_write.c not-compared mach/vm_page_size.h is macOS's
+races/blind7/p/x92_getfsent_iterator.c not-compared FTLC's library has no fstab.h
+races/blind8/p/y67_getttyent_iterator.c not-compared FTLC's library has no ttyent.h

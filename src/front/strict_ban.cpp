@@ -806,7 +806,10 @@ void Parser::strict_function(Func* f, usize from) {
             for (usize k = 1; k < it->args.size(); ++k) now.alloc += spell_token(lx_, it->args[k]);
     }
 
-    const bool again = was.def.line != 0;
+    // A library function's first declaration is in its header, or built in.
+    if (f->runtime)
+        was.bits |= (f->attrs & FnAttr::NoReturn || Libc::has(name, Libc::Ends) ? PromNoreturn : 0) | (f->attrs & FnAttr::Pure ? PromPure : 0) | (f->attrs & FnAttr::Const ? PromConst : 0);
+    const bool again = was.def.line != 0 || f->runtime;
     // Added after the body, these would be believed without the body having been checked. As in Clang, they don't count.
     if (again && was.defined && !body) {
         now.bits &= ~u32(PromPure | PromConst);
@@ -1088,11 +1091,12 @@ void Parser::strict_ban_end() {
 // Whether values of this type hold no pointers and no other type whose bytes
 // can't be just anything, at any depth.
 bool Parser::strict_plain(const StructDef* sd, bool void_is) const {
-    return none_of(sd->fields, [&](const Field& f) {
-        const StrictDecl* d = f.ty->kind == TypeKind::Array ? strict_ann(sd, f) : nullptr;
-        // One of its bytes is the terminator.
-        return !strict_plain(f.ty, void_is) || (d && (d->type.array.has(Ann::NullTerminated) || d->type.array.has(Ann::TerminatedBy)));
-    });
+    return none_of(sd->fields, [&](const Field& f) { return !strict_plain(f.ty, void_is) || strict_terminated(sd, f); });
+}
+// Whether one of the elements of this array is its terminator, so they can't be just anything.
+bool Parser::strict_terminated(const StructDef* sd, const Field& f) const {
+    const StrictDecl* d = f.ty->kind == TypeKind::Array ? strict_ann(sd, f) : nullptr;
+    return d && (d->type.array.has(Ann::NullTerminated) || d->type.array.has(Ann::TerminatedBy));
 }
 bool Parser::strict_plain(const Type* t, bool void_is) const {
     switch (t->kind) {
@@ -1251,7 +1255,59 @@ bool Parser::strict_single(const Expr* e) const {
 
 static StringView name_of(const Func* f) { return interner().name(f->name); }
 
+// What the pointer an argument was made from points to; an array counts as its elements.
+static Type* original_pointee(const Expr* e) {
+    while (e->kind == ExprKind::Cast && (e->a->ty->is_ptr() || e->a->ty->kind == TypeKind::Array)) e = e->a;
+    if (!e->ty->is_ptr() && e->ty->kind != TypeKind::Array) return nullptr;
+    Type* t = Types::unqual(e->ty->base);
+    while (t->kind == TypeKind::Array) t = Types::unqual(t->base);
+    return t;
+}
+
+static bool writes_void(const Type* t) {
+    return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Void && !t->const_pointee && !(t->pcv & Type::cv_const);
+}
+
+// Whether this pointer and one of type 'to' disagree on '_Atomic', so accesses through one race with the other's.
+static bool strict_drops_atomic(const Expr* e, const Type* to) {
+    auto element = [](const Type* t) {
+        for (t = t->base; t->kind == TypeKind::Array;) t = t->base;
+        return t;
+    };
+    if (!to->is_ptr() || (!e->ty->is_ptr() && e->ty->kind != TypeKind::Array)) return false;
+    const Type *from = element(e->ty), *now = element(to);
+    return from->atomic != now->atomic && from->kind != TypeKind::Void;
+}
+static const char* const strict_atomic_text = "a pointer to an '_Atomic' object used as a plain pointer makes accesses other threads race with: keep "
+                                              "the '_Atomic' type, and assign it";
+
 static bool is_volatile(const Expr* e) { return obj_vol(e) || e->ty->vol || (e->ty->cv & Type::cv_volatile); }
+
+// An atomic operation reads and writes this argument as a plain variable.
+void Parser::strict_plain_argument(const Expr* e, SrcLoc loc) {
+    if (in_runtime() || soft_depth || !e->ty->is_ptr() || !strict_drops_atomic(e, e->ty->atomic ? e->ty : ptr(void_type)) || !strict_refuses(loc)) return;
+    strict_error(loc, SafeC::AtomicBypassed, strict_atomic_text);
+}
+
+// Whether what a library function returns points to memory that must not change, which C's headers can't say of 'strchr' and
+// don't say of 'getenv'. Such a call has a pointer to 'const' as its type.
+bool Parser::strict_returns_const(const Func* f, const Vec<Expr*>& args) {
+    if (cxx() || in_runtime() || !f->ty->base->is_ptr() || strict_own().mine(f)) return false;
+    const Libc::Fn* k = Libc::find(name_of(f));
+    if (k && (k->facts & Libc::SharedText)) return true;
+    // What these find is in what they were given to search.
+    const usize i = !k ? args.size() : k->own == OwnLib::InsideFirst ? 0 : k->own == OwnLib::InsideSecond ? 1 : args.size();
+    if (i >= args.size()) return false;
+    const Expr* a = args[i];
+    const Type* last = nullptr;
+    for (;; a = a->a) {
+        if (a->ty->is_ptr()) last = a->ty;
+        if (a->kind != ExprKind::Cast || !(a->a->ty->is_ptr() || a->a->ty->kind == TypeKind::Array)) break;
+    }
+    if (a->kind == ExprKind::Str || string_literal_type(a)) return true;
+    if (a->kind == ExprKind::AddrOf || a->ty->kind == TypeKind::Array) return c_const_obj(a->kind == ExprKind::AddrOf ? a->a : a);
+    return last && (last->const_pointee || (last->pcv & Type::cv_const));
+}
 
 bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
     if (e->ty->is_float() && to->is_integer()) {
@@ -1313,24 +1369,7 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                           "compiler takes pointers to them as never pointing at the same memory: copy the member to a variable");
     }
 
-    // What these find is in what they were given to search.
-    auto found_in_const = [&](const Expr* c) {
-        while (c->kind == ExprKind::Cast && c->a->ty->is_ptr()) c = c->a;
-        if (cxx() || c->kind != ExprKind::Call || !c->fn) return false;
-        const StringView n = name_of(c->fn);
-        const usize i = n == "bsearch" ? 1 : one_of(n, {"strchr", "strrchr", "strstr", "strpbrk", "memchr", "wcschr", "wcsrchr", "wcsstr", "wcspbrk", "wmemchr"}) ? 0 : 9;
-        if (i >= c->args().size()) return false;
-        const Expr* a = c->args()[i];
-        const Type* last = nullptr;
-        for (;; a = a->a) {
-            if (a->ty->is_ptr()) last = a->ty;
-            if (a->kind != ExprKind::Cast || !(a->a->ty->is_ptr() || a->a->ty->kind == TypeKind::Array)) break;
-        }
-        if (a->kind == ExprKind::Str || string_literal_type(a)) return true;
-        if (a->kind == ExprKind::AddrOf || a->ty->kind == TypeKind::Array) return c_const_obj(a->kind == ExprKind::AddrOf ? a->a : a);
-        return last && (last->const_pointee || (last->pcv & Type::cv_const));
-    };
-    const bool string = !cxx() && (string_literal_type(src) || found_in_const(src));
+    const bool string = !cxx() && string_literal_type(src);
     const bool from_const = from->const_pointee || (from->pcv & Type::cv_const) || string || (at && c_const_obj(at));
     if (from_const && !(to->const_pointee || (to->pcv & Type::cv_const)) && tb->kind != TypeKind::Func)
         return refuse(SafeC::ConstRemoved,
@@ -1345,6 +1384,10 @@ bool Parser::strict_convert(Expr* e, Type* to, SrcLoc loc, bool written) {
                           "'" + String(name_of(named)) + "' has a '_Pre', which a call through a pointer would not prove: point to a "
                           "function without one that checks the condition itself");
 
+    // In a body, StrictBody knows where an unwritten 'void *' goes: 'free' may be given one.
+    if ((tb->kind != TypeKind::Void || written || !fn_) && strict_drops_atomic(src, to) && !strict_.forges.contains(src)
+        && !(tb->atomic && fb->kind == TypeKind::Char)) // refused below, for its alignment or its type
+        return refuse(SafeC::AtomicBypassed, strict_atomic_text);
     if (tb->kind == TypeKind::Void) {
         // In a body, StrictBody knows whether it is only for one call.
         if (!fn_ && !(to->const_pointee || (to->pcv & Type::cv_const)) && fb->kind != TypeKind::Func && !strict_plain(fb, true)
@@ -1516,6 +1559,7 @@ void Parser::strict_fn_convert(const StrictType* to, const Expr* e) {
     while (e->kind == ExprKind::Cast && !strict_.casts.contains(e)) e = e->a;
     if (e->kind == ExprKind::Cond) return strict_fn_convert(to, e->b), strict_fn_convert(to, e->c);
     if (e->kind == ExprKind::Comma) return strict_fn_convert(to, e->b);
+    if (e->kind == ExprKind::StmtExpr) return strict_fn_convert(to, e->a);
     const Type* t = e->kind == ExprKind::FuncRef ? e->fn->ty : e->ty->kind == TypeKind::Ptr ? e->ty->base : e->ty;
     if (t->kind != TypeKind::Func || null_ptr_const(e)) return;
     if (const Func* f = cxx() ? nullptr : strict_named(e)) {
@@ -1573,12 +1617,15 @@ void Parser::strict_refuse(SrcLoc loc, SafeC code, const char* text) const {
     if (strict_refuses(loc)) strict_error(loc, code, text);
 }
 
-void Parser::strict_keeps_void(const Expr* v) {
+// A value of another type goes somewhere it is kept as a 'void *'.
+void Parser::strict_keeps_void(const Type* to, const Expr* v) {
+    if (to->kind != TypeKind::Ptr || to->base->kind != TypeKind::Void) return;
     const Expr* top = v;
     while (v->kind == ExprKind::Cast && v->a->ty->is_ptr() && v->ty->base->kind == TypeKind::Void) v = v->a;
-    if (v->kind == ExprKind::Cond) return strict_keeps_void(v->b), strict_keeps_void(v->c);
-    if (v->kind == ExprKind::Comma) return strict_keeps_void(v->b);
-    if (!v->ty->is_ptr() || null_ptr_const(v)) return;
+    if (v->kind == ExprKind::Cond) return strict_keeps_void(to, v->b), strict_keeps_void(to, v->c);
+    if (v->kind == ExprKind::Comma) return strict_keeps_void(to, v->b);
+    if (strict_drops_atomic(v, to)) return strict_error(top->loc, SafeC::AtomicBypassed, strict_atomic_text);
+    if (!writes_void(to) || !v->ty->is_ptr() || null_ptr_const(v)) return;
     const Type* b = v->ty->base;
     if (b->kind == TypeKind::Void || b->kind == TypeKind::Func || strict_plain(b, true)) return;
     strict_error(top->loc, SafeC::PointerCast,
@@ -1614,18 +1661,6 @@ bool Parser::strict_counts_itself(const Type* t) {
     return it != strict_ban().flexible.end() && it->second.count;
 }
 
-// What the pointer an argument was made from points to; an array counts as its elements.
-static Type* original_pointee(const Expr* e) {
-    while (e->kind == ExprKind::Cast && (e->a->ty->is_ptr() || e->a->ty->kind == TypeKind::Array)) e = e->a;
-    if (!e->ty->is_ptr() && e->ty->kind != TypeKind::Array) return nullptr;
-    Type* t = Types::unqual(e->ty->base);
-    while (t->kind == TypeKind::Array) t = Types::unqual(t->base);
-    return t;
-}
-
-static bool writes_void(const Type* t) {
-    return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Void && !t->const_pointee && !(t->pcv & Type::cv_const);
-}
 
 void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
     if (soft_depth || in_runtime() || f->cls) return;
@@ -1665,7 +1700,10 @@ void Parser::strict_call(const Func* f, const Vec<Expr*>& args, SrcLoc loc) {
         refuse(given, SafeC::NotTheOwner, "'" + name + "' frees what it is given, and this is the address of a variable, which no allocator made");
         return true;
     });
-    const auto& ps = f->ty->params;
+    const auto ps = std::span(f->ty->params).subspan(f->hidden && !f->ty->params.empty()); // no argument is written for a struct result
+    for (usize i = 0; n != "free" && i < args.size() && i < ps.size(); ++i)
+        if (ps[i]->is_ptr() && ps[i]->base->kind == TypeKind::Void && strict_drops_atomic(args[i], ps[i]))
+            refuse(args[i], SafeC::AtomicBypassed, strict_atomic_text);
     // Its count says how long its own array is, so other bytes there would let accesses past the end.
     for (usize i = 0; !one_of(n, {"free", "realloc", "reallocf"}) && i < args.size() && i < ps.size(); ++i) {
         Type* t = ps[i]->is_ptr() && !ps[i]->const_pointee && !(ps[i]->pcv & Type::cv_const) ? original_pointee(args[i]) : nullptr;
@@ -1756,8 +1794,8 @@ void Parser::strict_call_pointer(const Expr* fp, const Type* fty, const Vec<Expr
     const StrictPlace callee = strict_place(fp);
     for (usize i = 0; i < args.size() && i < fty->params.size(); ++i) {
         const Type* to = fty->params[i];
-        if (writes_void(to)) strict_keeps_void(args[i]);
-        else if (to->is_ptr() && to->base->kind == TypeKind::Func)
+        strict_keeps_void(to, args[i]);
+        if (to->is_ptr() && to->base->kind == TypeKind::Func)
             strict_fn_convert(callee.t && callee.t->fn && i < callee.t->fn->params.size() ? &callee.t->fn->params[i] : nullptr, args[i]);
     }
 }
@@ -1925,12 +1963,16 @@ void Parser::strict_init(const Type* ty, const Expr* list) {
         const Type* t = fs[i].ty;
         const bool many = t->kind == TypeKind::Array;
         while (t->kind == TypeKind::Array) t = t->base;
-        if (!written(as[i]) || !t->is_ptr() || t->base->kind != TypeKind::Func || !strict_refuses(at(as[i]))) continue;
+        if (!written(as[i]) || !t->is_ptr() || !strict_refuses(at(as[i]))) continue;
         const StrictDecl* d = strict_ann(ty->sd, fs[i]);
-        if (!many) strict_fn_convert(d ? &d->type : nullptr, as[i]);
+        auto set = [&](const Expr* e) {
+            if (t->base->kind == TypeKind::Func) strict_fn_convert(d ? &d->type : nullptr, e);
+            else strict_keeps_void(t, e);
+        };
+        if (!many) set(as[i]);
         else
             for (const Expr* e : as[i]->args())
-                if (written(e)) strict_fn_convert(d ? &d->type : nullptr, e);
+                if (written(e)) set(e);
     }
     if (on && on->has(Ann::Private))
         for (usize i = 0; i < as.size() && i < fs.size(); ++i)
@@ -2287,7 +2329,7 @@ struct Parser::StrictBody {
         }
         if (to->kind != TypeKind::Ptr || v->kind == ExprKind::InitList) return;
         if (to->base->kind == TypeKind::Func) return p.strict_fn_convert(ann, v);
-        if (writes_void(to)) p.strict_keeps_void(v);
+        p.strict_keeps_void(to, v);
     }
 
     void check(const Expr* e) {
@@ -2411,12 +2453,14 @@ struct Parser::StrictBody {
                              "'{}' is a field of '{}', which is '_Private', so it is used only inside '__unsafe', by the functions that keep "
                              "its promises: call one of them", field, String(interner().name(u->name)));
             }
-        if (!u || p.strict_plain(e->ty, true)) return;
+        if (!u) return;
         const Field* m = nullptr;
         for (const Field& x : u->fields)
             if ((u->is_union || x.in_union) && x.offset == u32(e->ival) && x.ty == Types::unqual(e->ty)) m = &x;
+        const bool ends = m && p.strict_terminated(u, *m);
+        if (!m || (!ends && p.strict_plain(e->ty, true))) return;
         for (const Field& o : u->fields)
-            if (m && (u->is_union || (o.in_union && o.anon_of == m->anon_of)) && !p.same_type(o.ty, m->ty))
+            if ((u->is_union || (o.in_union && o.anon_of == m->anon_of)) && (!p.same_type(o.ty, m->ty) || p.strict_terminated(u, o) != ends))
                 return strict_error(e->loc, SafeC::UnionMember,
                                     "'{}' is a member of a union whose members have different types, so reading it can read memory as a pointer "
                                     "it does not hold: use a struct with one field per member", String(interner().name(m->name)));

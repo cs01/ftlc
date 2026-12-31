@@ -878,6 +878,8 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                         no_odr_use_fn_ = sv_op;
                         if (!cxx() && n != "typeof_unqual" && c_const_obj(e)) ds.is_const = ds.const_kw = true;
                         base = !cxx() && n == "typeof_unqual" ? unqualified_type(e->ty, false) : e->ty;
+                        // C 6.3.2.1: a value has the type its variable has without the qualifiers.
+                        if (!cxx() && (e->kind == ExprKind::Comma || e->kind == ExprKind::Cond || !e->is_lvalue())) base = unqualified_type(base, true);
                         if (e->kind == ExprKind::FuncRef && e->fn && base->kind == TypeKind::Func)
                             base = visible_func_type(e->fn);
                         if (e->kind == ExprKind::Var && !vla_types_.empty())
@@ -1638,6 +1640,7 @@ Type* Parser::struct_spec() {
         slot = arena().make<Type>();
         slot->kind = TypeKind::Struct;
         slot->sd = sd;
+        sd->decl_pos = u32(pos_);
         sd->is_union = is_union;
         sd->shadows_lib = own_class
             || (cxx() && !anon && !in_runtime() && !cur_ns_ && !sd->outer && depth() == 0 && interner().name(name) == "string");
@@ -4343,8 +4346,11 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                 if (!more_params()) break;
                 continue;
             }
-            Expr* size_effects = !cxx() && params && pt->kind == TypeKind::Array && pt->vla() && has_effects(pt->vla())
-                ? pt->vla() : nullptr;
+            Expr* size_effects = !cxx() && pt->kind == TypeKind::Array && pt->vla() && has_effects(pt->vla()) ? pt->vla() : nullptr;
+            if (size_effects && strict_rules && strict_refuses(peek().loc()))
+                strict_error(peek().loc(), SafeC::LengthUnknown, "the length of this array parameter changes something or calls a function, and it is "
+                             "evaluated at each call or never: pass the length as a parameter of its own");
+            if (!params) size_effects = nullptr;
             if (pt->kind == TypeKind::Array && !cxx() && params && pname && static_extent(pos_, pname)) [[unlikely]]
                 param_rare_ |= u32(min(max<i64>(pt->vla() ? 1 : pt->count, 1), i64{1} << 16)
                                     * std::clamp<i64>(pt->base->size, 1, 1 << 12));
