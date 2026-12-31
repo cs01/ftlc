@@ -633,8 +633,15 @@ template <class T, class P, class C> T* __ftl_hoare_split(T* lo, T* hi, P& pv, C
   T* up = lo + 1;
   T* down = hi - 1;
   for (;;) {
-    do ++up; while (cmp(*up, pv));
-    do --down; while (cmp(pv, *down));
+    // The pivots placed at both ends stop these loops, unless the comparison contradicts itself.
+    do {
+      ++up;
+      if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index(up - lo, hi - lo);
+    } while (cmp(*up, pv));
+    do {
+      --down;
+      if constexpr (__builtin_ftl_hardened()) (void)__ftl_hard_index(down - lo, hi - lo);
+    } while (cmp(pv, *down));
     if (up >= down) break;
     __ftl_adl_swap(*up, *down);
   }

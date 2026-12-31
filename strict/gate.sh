@@ -22,7 +22,7 @@ done
 
 # Old scores must not stand in for a suite that did not run.
 rm -f build/strict-suite.tsv build/strict-suite-cxx.tsv
-runners="ann flow ban null bounds own cxx end"
+runners="ann flow ban null bounds own cxx end sort"
 for t in $runners; do (bash strict/$t-test.sh > "$tmp/$t" 2>&1; echo $? > "$tmp/$t.rc") & done
 wait
 for t in $runners; do
