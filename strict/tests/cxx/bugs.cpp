@@ -50,7 +50,7 @@ int k29() { const int &r = *std::make_shared<const int>(1); return r; } // refus
 int k30() { const std::string &r = std::string("a").append("b"); return (int)r.size(); } // refused
 std::vector<int> mk();
 struct H { std::vector<int> d; const std::vector<int> &get() const { return d; } }; H mh();
-int k34() { for (int x : mh().get()) if (x) return 1; return 0; } // refused
+int k34() { for (int x : mh().get()) if (x) return 1; return 0; } // accepted
 int k35() { std::vector<int> v{1}; std::span<const int> s{v.data(), 10}; return s[5]; } // refused
 int k36() { std::string_view w("abc", 10); return w[5]; } // refused
 int k38() { int a[3] = {1, 2, 3}; return *(std::begin(a) + 5); } // refused

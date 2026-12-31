@@ -401,6 +401,8 @@ struct CxxTokens {
             if (n == name) return says;
         if (n.starts_with("__atomic_") || n.starts_with("__c11_atomic_") || n.starts_with("__sync_"))
             return {220, "atomic builtins are not checked: use std::atomic"};
+        if (n.starts_with("__builtin_") && !cxx_lib_function_listed(n.substr(10)) && n != "__builtin_trap" && n != "__builtin_unreachable" && n != "__builtin_assume" && n != "__builtin_expect" && n != "__builtin_is_constant_evaluated")
+            return {28, "this compiler builtin is not on the list of functions known to be safe: use the library's function"};
         return {};
     }
 
@@ -413,6 +415,24 @@ struct CxxTokens {
         return false;
     }
 
+    // Whether the class around i is a [[gsl::Owner]], whose __unsafe methods answer for its storage.
+    bool owned_storage(usize i) const {
+        while (i > from && t[i].kind != Tok::LBrace) {
+            --i;
+            for (int depth = t[i].kind == Tok::RBrace || t[i].kind == Tok::RParen; depth && i > from;) {
+                --i;
+                depth += t[i].kind == Tok::RBrace || t[i].kind == Tok::RParen;
+                depth -= t[i].kind == Tok::LBrace || t[i].kind == Tok::LParen;
+            }
+        }
+        while (i > from && t[i].kind != Tok::Semi && t[i].kind != Tok::RBrace && t[i].kind != Tok::KwClass && t[i].kind != Tok::KwStruct) --i;
+        while (t[i].kind != Tok::Ident && t[i].kind != Tok::LBrace && t[i].kind != Tok::Eof) ++i;
+        return owner_class(i);
+    }
+    bool owner_class(usize i) const {
+        const String name(t[i].kind == Tok::Ident ? interner().name(t[i].sym) : StringView());
+        return !name.empty() && std::ranges::any_of(cxx_unit.classes, [&](auto& c) { return c.second.owner && (c.first == name || c.first.ends_with("::" + name)); });
+    }
     void bans() {
         auto covered = [&](usize i) { return strict_covered(lx, from, i); };
         u32 line = 0;
@@ -446,7 +466,7 @@ struct CxxTokens {
                     const bool op = i > from && t[i - 1].kind == Tok::Ident && t[i - 1].sym == S_operator;
                     if (op) refuse(i, 167, "an allocation function of our own is trusted for memory it may not have: remove it");
                     else if (p != Tok::Dot && p != Tok::Arrow && p != Tok::ColonColon
-                             && !(t[i].sym == S_delete && p == Tok::Assign) && !(t[i].sym == S_union && n == Tok::Semi))
+                             && !(t[i].sym == S_delete && p == Tok::Assign) && !(t[i].sym == S_union && (n == Tok::Semi || (n == Tok::LBrace && owned_storage(i)))))
                         refuse(i, banned.code, banned.text);
                 }
                 // A label.
@@ -509,6 +529,12 @@ struct CxxTokens {
                 && (p == Tok::Semi || p == Tok::LBrace || p == Tok::RBrace || p == Tok::LParen || p == Tok::Comma || p == Tok::Assign || p == Tok::KwReturn))
                 refuse(i, 150, "an operator of a base class called by name is not checked: hold the object as a member and write object[i]");
             if (k == Tok::KwTemplate) own_fields(i, refuse);
+            if (k == Tok::KwTemplate && n == Tok::Lt && kind(i + 2) == Tok::Gt)
+                for (usize j = i + 3; kind(j) != Tok::LBrace && kind(j) != Tok::Semi && kind(j) != Tok::Eof; ++j)
+                    if (kind(j) == Tok::Ident && kind(past_angles(j + 1)) == Tok::ColonColon && owner_class(j)) {
+                        refuse(j, 204, "written for one type outside the class, this could change what the class's __unsafe methods rely on: write it in the class for every type");
+                        break;
+                    }
             if ((k == Tok::Dot || k == Tok::Arrow) && n == Tok::Tilde) refuse(i, 119, "the object is destroyed again where it ends: use a block, or std::optional and reset()");
             if (k == Tok::KwTemplate && n == Tok::KwFor) refuse(i, 220, "an expansion statement is not checked: use a loop or a fold");
         }
@@ -763,7 +789,8 @@ void strict_cxx_facts(LexResult& lx, usize from) {
         const u64 k = CxxUnit::key(lx.tokens[i].loc());
         cxx_unit.sites.insert(k);
         if (lx.tokens[i].kind == Tok::Ident) cxx_unit.names[k] = lx.tokens[i].sym;
-        if (cxx_sign(lx.tokens[i].kind)) cxx_unit.signs.insert(k);
+        // '-1' stands where the library's own arithmetic can seem to.
+        if (cxx_sign(lx.tokens[i].kind) && (i == from || cxx_ends_operand(lx.tokens[i - 1]))) cxx_unit.signs.insert(k);
     }
     if (strict_apinotes) {
         UnorderedSet<String> dirs;

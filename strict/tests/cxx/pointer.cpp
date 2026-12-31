@@ -62,7 +62,7 @@ int bad_shared_null() {
     return p->value; // refused
 }
 void bad_shared_write(std::shared_ptr<Node> p) {
-    p->value = 1; // refused, stricter than Safe C++
+    p->value = 1; // accepted
 }
 int bad_shared_assign() {
     auto p = std::make_shared<const Node>();

@@ -37,7 +37,7 @@ void b33(A a) { auto x = std::move(a.p); } // refused
 void b34() { A a; auto x = std::move(a.p); } // refused
 struct B13 { std::unique_ptr<B13> _Nullable next; int v = 0; int sum() const { return v + (next ? next->sum() : 0); } };
 int b101(const B13 &n) { if (n.next && n.next->next) return n.next->next->v; return 0; } // refused
-int b105(B13 &n) { if (n.next) { n.next = std::make_unique<B13>(); return n.next->v; } return 0; } // refused
-int b106(B13 &n) { n.next = std::make_unique<B13>(); return n.next->v; } // refused
+int b105(B13 &n) { if (n.next) { n.next = std::make_unique<B13>(); return n.next->v; } return 0; } // accepted, looser than Safe C++: it was just made
+int b106(B13 &n) { n.next = std::make_unique<B13>(); return n.next->v; } // accepted, looser than Safe C++: it was just made
 int b107(B13 &n) { n.next = std::make_unique<B13>(); other(); return n.next->v; } // refused
 int b110(int *_Nullable p) { return *p; } // refused

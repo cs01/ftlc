@@ -107,7 +107,7 @@ bool strict_covered(const LexResult& lx, usize from, usize at) {
 // Whether the parser's current code is checked: written by the user, not in a
 // system header, not tried speculatively, and not inside __unsafe.
 bool Parser::strict_refuses(SrcLoc loc) const {
-    return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && !diag_line_in_system_header(loc.line)
+    return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && (!strict_cxx || cxx_unit.sites.contains(CxxUnit::key(loc))) && !diag_line_in_system_header(loc.line)
         && !covered_by_unsafe(toks_, lx_.strict_recs, user_start_, pos_, true);
 }
 

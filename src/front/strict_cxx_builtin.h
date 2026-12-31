@@ -111,15 +111,8 @@
     void front_end_loop(const Expr* e) {
         if (!e) return;
         if (e->kind == ExprKind::Var && e->var->is_temp) loop_temps.insert(var_of(e));
-        // A temporary that is the range itself lives as long as the loop.
-        if (e->kind == ExprKind::Assign) {
-            const Expr* o = strip(e->b);
-            while (o->kind == ExprKind::Comma) o = strip(o->b);
-            if (const Expr* s = cxx_string_data(o)) o = s;
-            else if (const Expr* w = cxx_owner_word(o)) o = w;
-            else if (o->kind == ExprKind::AddrOf) o = strip(o->a);
-            if (o->kind == ExprKind::Var && o->var->is_temp) kept.insert(var_of(o));
-        }
+        // The temporaries in the range live as long as the loop, as C++23 says and this compiler does for every version.
+        if (e->kind == ExprKind::Var && e->var->is_temp && kept.insert(var_of(e)).second && ty.owns(e->var->ty) && !scopes.empty()) scopes.back().push_back(var_of(e));
         front_end_loop(e->a), front_end_loop(e->b);
         for (const Expr* x : e->args()) front_end_loop(x);
     }
@@ -173,7 +166,7 @@
         if (e->kind == ExprKind::Var) return iterators.contains(e->var);
         if (e->kind != ExprKind::Call || !e->fn || e->fn->ty->base->kind != TypeKind::Ptr) return false;
         const CxxCallee& c = ty.callee(e->fn, e);
-        return c.std && c.system && ty.built_in_call(e->fn) && c.op != CxxOp::Arrow && !c.does(CxxAct::PointsAt);
+        return c.std && c.system && ty.built_in_call(e->fn) && c.op != CxxOp::Arrow && !c.does(CxxAct::PointsAt, CxxAct::Terminated, CxxAct::Lasting);
     }
     bool library_iterator(const Type* t) {
         const CxxClass* k = ty.cls(CxxTypes::pointee(t));
@@ -201,6 +194,8 @@
         const Var* v = iterator_in(e, &any);
         if (!any && itself && e->kind == ExprKind::Var && library_iterator(e->var->ty)) any = true, v = var_of(e);
         if (!any || (v && loop_temps.contains(v))) return;
+        if (!v && !moved)
+            if (const Spot at_start = spot(e); at_start.kind == 'b' && holds_element(at_start.of)) return;
         const Type* t = CxxTypes::pointee(v ? v->ty : e->ty);
         if (ty.unchecked_iterator(t)) return report(at, CxxTypes::no_bounds);
         if (!v || moved || !st.in_range.contains(v)) report(at, 145, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
@@ -218,8 +213,9 @@
         const Var* v = iterator_in(e->a, &any);
         if (v) st.in_range.erase(v);
         // ++*p writes as *p = 1 does.
-        const CxxLoans through = e->a->ty->is_ptr() ? CxxLoans() : quietly([&] { CxxLoans l; places(e->a, &l); return l; });
-        for (const CxxHeld& h : through) frozen(h.loan, e->loc);
+        const Var* via = nullptr;
+        const CxxLoans through = e->a->ty->is_ptr() ? CxxLoans() : quietly([&] { CxxLoans l; places(e->a, &l, &via); return l; });
+        written_there(through, e->a->ty, via, e->loc);
         if (const Expr* x = strip(e->a); x->kind == ExprKind::Var) st.sizes.drop({var_of(x), {}});
         if (!any && e->a->ty->is_ptr() && !(strip(e->a)->kind == ExprKind::Var && strip(e->a)->var->is_temp))
             report(e->loc, 55, "the result of pointer arithmetic can point outside the object: use std::span, or an index into a container");
@@ -328,9 +324,11 @@
             return;
         }
         if (args.size() <= self || !ty.built_in_call(e->fn)) return;
+        // So does front().
+        const bool read = c.method && c.does(CxxAct::Ends);
         usize count = self;
         while (count < args.size() && count < e->fn->ty->params.size() && !e->fn->ty->params[count]->is_integer()) ++count;
-        if (!c.does(CxxAct::Adds) && !(c.does(CxxAct::AddsCount) && count < args.size() && strip(args[count])->kind == ExprKind::Int && strip(args[count])->ival > 0)) return;
+        if (!read && !c.does(CxxAct::Adds) && !(c.does(CxxAct::AddsCount) && count < args.size() && strip(args[count])->kind == ExprKind::Int && strip(args[count])->ival > 0)) return;
         if (const CxxLoans l = value_quiet(args[self]).loans; l.size() == 1) st.some[l[0].loan.place] = true;
     }
 
@@ -339,7 +337,31 @@
     struct Spot {
         char kind = '?'; // b: begin() of a container, e: its end(), v: a variable at an element
         CxxLoans of;
+        const Expr *on = nullptr, *made = nullptr; // the container as written, and what makes the temporaries in it
     };
+    // Whether two expressions name one object: the same variables, fields and library accessors, with the same numbers.
+    bool same_object(const Expr* a, const Expr* in_a, const Expr* b, const Expr* in_b) {
+        const auto open = [&](const Expr*& e, const Expr*& in) {
+            for (const Expr* x; e;)
+                if (e->kind == ExprKind::Cast && e->a) e = e->a;
+                else if (e->kind == ExprKind::Comma) in = e->a, e = e->b;
+                else if (e->kind == ExprKind::Var && e->var->is_temp && (x = maker(in, e->var))) e = x;
+                else return;
+        };
+        open(a, in_a), open(b, in_b);
+        if (!a || !b) return a == b;
+        if (a->kind != b->kind || a->ival != b->ival) return false;
+        if (a->kind == ExprKind::Var) return !a->var->is_temp && a->var == b->var;
+        if (a->kind == ExprKind::Int) return true;
+        if (a->kind == ExprKind::Call) {
+            if (!a->fn || a->fn != b->fn || !ty.callee(a->fn, a).std || a->args().size() != b->args().size()) return false;
+            for (usize i = 0; i < a->args().size(); ++i)
+                if (!same_object(a->args()[i], in_a, b->args()[i], in_b)) return false;
+            return true;
+        }
+        return (a->kind == ExprKind::AddrOf || a->kind == ExprKind::Deref || a->kind == ExprKind::Member || a->kind == ExprKind::Add || a->kind == ExprKind::Mul)
+            && same_object(a->a, in_a, b->a, in_b) && (!a->b || !b->b ? a->b == b->b : same_object(a->b, in_a, b->b, in_b));
+    }
     // What makes the temporary t in e.
     const Expr* maker(const Expr* e, const Var* t) {
         if (!e) return nullptr;
@@ -353,17 +375,23 @@
     Spot spot(const Expr* e, const Expr* made = nullptr) {
         e = strip(e);
         if (e->kind == ExprKind::Comma) {
-            const Spot s = spot(e->b, e->a);
+            // What the first part leaves in a temporary is asked for in the second.
+            const Spot s = quietly([&] { return value(e->a), spot(e->b, e->a); });
             return s.kind == '?' && made ? spot(e->b, made) : s;
         }
         if (e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref || (e->kind == ExprKind::Member && !e->ival)) return spot(e->a, made);
         if (e->kind == ExprKind::Var) {
             if (e->var->is_temp) {
                 const Expr* x = maker(made, e->var);
-                return x ? spot(x) : Spot{};
+                return x ? spot(x, made) : Spot{};
             }
             const Var* v = var_of(e);
-            if (auto it = st.held.find(v); st.in_range.contains(v) && it != st.held.end()) return {'v', it->second};
+            if (auto it = st.held.find(v); st.in_range.contains(v) && it != st.held.end()) {
+                CxxLoans in = it->second; // the container is one step out from the element
+                for (CxxHeld& h : in)
+                    if (!h.loan.place.path.empty() && CxxPlace::any_elem(h.loan.place.path.back())) h.loan.place.path.pop_back();
+                return {'v', in};
+            }
             return {};
         }
         if (e->kind != ExprKind::Call || !e->fn) return {};
@@ -371,20 +399,52 @@
         const usize self = usize(max(c.sret, 0));
         if (!c.std || e->args().size() <= self) return {};
         if ((c.ctor && e->args().size() > self + 1) || c.does(CxxAct::Wraps, CxxAct::Same)) return spot(e->args()[self + c.ctor]);
+        // begin() + i, where i has been compared with the size.
+        if (c.op == CxxOp::Plus && e->args().size() == self + 2) {
+            const Spot from = spot(e->args()[self]);
+            CxxPlace of;
+            return from.kind == 'b' && container_at(from.of, &of) && inside(term(e->args()[self + 1]), of, false) ? Spot{'v', from.of} : Spot{};
+        }
         const char k = c.does(CxxAct::First) ? 'b' : c.does(CxxAct::Last) ? 'e' : '?';
         if (k == '?') return {};
-        return {k, value_quiet(e->args()[self]).loans};
+        return {k, value_quiet(e->args()[self]).loans, e->args()[self], made};
     }
-    static bool one_container(const Spot& a, const Spot& b) {
-        const auto root = [](const Spot& s) {
-            CxxPlace p = s.of[0].loan.place;
-            while (!p.path.empty() && CxxPlace::any_elem(p.path.back())) p.path.pop_back();
-            return p;
-        };
-        return a.of.size() == 1 && b.of.size() == 1 && root(a) == root(b);
+    bool one_container(const Spot& a, const Spot& b) {
+        return a.of.size() == 1 && b.of.size() == 1 && a.of[0].loan.place == b.of[0].loan.place
+            && (one_object(a.of[0].loan.place) || (a.on && b.on && same_object(a.on, a.made, b.on, b.made)));
+    }
+    // Whether a place names one object: g[0] and g[1] are both 'an element of g', and *p is one object.
+    bool one_object(const CxxPlace& x) {
+        const Type* t = CxxTypes::pointee(x.root->ty);
+        for (usize i = 0; i < x.path.size(); ++i) {
+            const CxxClass* k = ty.cls(t);
+            if (x.path[i] == CxxPlace::target) continue;
+            if (CxxPlace::any_elem(x.path[i])) {
+                if (!smart(k) && !fallible(k)) return false;
+                t = CxxTypes::element_of(CxxTypes::bare(t));
+            } else {
+                const CxxClass* of = nullptr;
+                const Field* m = k && t->sd ? ty.field_at(CxxTypes::bare(t)->sd, x.path[i], &of) : nullptr;
+                if (!m) return false;
+                t = CxxTypes::pointee(m->ty);
+            }
+        }
+        return true;
+    }
+    // Iterators given to a function that may loop from one to the next: an end belongs to the container of the one before it.
+    void iterator_pairs(const CxxSite& site) {
+        const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
+        for (usize i = first, last = n; i < n; ++i) {
+            if (!library_iterator(CxxTypes::pointee(f->ty->params[i]))) continue;
+            const Spot y = spot(e->args()[i]);
+            if (last < n && y.kind == 'e' && !one_container(spot(e->args()[last]), y))
+                return report(e->args()[last]->loc, 3, "a loop from one of these iterators to the other could run off the end, and nothing shows they are of one container: pass the whole container");
+            last = i;
+        }
     }
     void library_iterators(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
+        if (!c.std && !c.system) return iterator_pairs(site);
         if (!ty.built_in_call(f)) return;
         // They may be compared and assigned.
         if (!c.ctor && !c.dtor && c.op != CxxOp::Equal && c.op != CxxOp::Unequal && !c.op_assign)
@@ -401,14 +461,15 @@
         const CxxClass* made = c.ctor ? ty.cls(f->cls) : nullptr;
         for (usize i = first; i < n; ++i) {
             // A container or span made from a pointer, for as many elements as it is told.
-            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && (n - first > 1 || !ends_in_zero(e->args()[i])))
+            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && ((i + 1 < n && f->ty->params[i + 1]->is_integer()) || !ends_in_zero(e->args()[i]))
+                && !(i + 1 < n && main_arguments(e->args()[i], e->args()[i + 1])))
                 return report(e->args()[i]->loc, 30, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
             const SrcLoc at = e->args()[i]->loc;
             if (ty.unchecked_iterator(f->ty->params[i])) return report(at, CxxTypes::no_bounds);
             const Spot x = spot(e->args()[i]);
             const bool text = c.method && !c.ctor && ty.is(f->cls, CxxIs::Text), position = c.method && !c.ctor && !c.does(CxxAct::TakesRange) && i == first;
-            if (i + 1 < n && iter(i + 1) && !(position && !c.does(CxxAct::Cuts))) {
+            if (i + 1 < n && iter(i + 1) && !c.does(CxxAct::SwapsAt) && !(position && !c.does(CxxAct::Cuts))) {
                 usize last = i + 1;
                 Spot y = spot(e->args()[last]);
                 if (last + 1 < n && iter(last + 1) && c.does(CxxAct::Middle)) {
@@ -421,7 +482,7 @@
                 continue;
             }
             if (position) {
-                const Spot here{'b', value_quiet(e->args()[self]).loans};
+                const Spot here{'b', value_quiet(e->args()[self]).loans, e->args()[self]};
                 const bool adds = c.does(CxxAct::Inserts);
                 const bool ok = !text && one_container(x, here) && (adds ? x.kind == 'b' || x.kind == 'e' : x.kind == 'v' || (x.kind == 'b' && holds_element(here.of)));
                 if (!ok) return report(at, 133, adds ? "nothing checks that this position is inside the container: insert at begin() or end()" : "nothing checks that there is an element at this position: compare the iterator with end() first, or use std::erase");
@@ -527,6 +588,7 @@
     void library_field(const Expr* e) {
         const CxxClass* k = ty.cls(e->a->ty);
         if (!k || !k->std || k->view || k->closure || !ty.built_in(CxxTypes::bare(e->a->ty)->sd) || CxxTypes::bare(e->a->ty)->is_owning()) return;
+        if (std::ranges::any_of(CxxTypes::bare(e->a->ty)->sd->bases, [&](const BaseSpec& b) { return b.ty == CxxTypes::bare(e->ty); })) return; // the object, as its base class
         if (!k->is(CxxIs::OpenFields)) no_rule(e->loc, "this use of '" + k->name + "'");
     }
 
@@ -570,7 +632,10 @@
             return r;
         }
         const Vec<Expr*>& args = e->args();
-        const StringView rule = cxx_runtime_effects(name.substr(0, name.find('<')));
+        // '__ftl_arr<T>::member' is under both names, any other template under its own.
+        const usize args_at = name.find('<'), member_at = name.rfind(">::");
+        StringView rule = member_at == name.npos ? StringView() : cxx_runtime_effects(String(name.substr(0, args_at)) + String(name.substr(member_at + 1)));
+        if (rule.empty()) rule = cxx_runtime_effects(name.substr(0, args_at));
         // Nothing says what the function behind a pointer keeps or gives back, so only numbers go through one.
         if (c.does(CxxAct::ThroughPointer)) {
             const auto carries = [&](const Type* t) { return t->kind == TypeKind::Ref && !t->copy_in ? !CxxTypes::pointee(t)->is_scalar() : ty.borrows(t); };

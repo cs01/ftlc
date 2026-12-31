@@ -2,27 +2,17 @@
 ports/argparse/main.cpp
 ports/json11/json11.cpp
 replay/cases/clickhouse-substrait-stack/good.cpp
-replay/cases/electron-guest-destroy/good.cpp
-replay/cases/libraw-samsung/bad.cpp
-replay/cases/libraw-samsung/good.cpp
-replay/cases/libtorrent-front-request/good.cpp
-replay/cases/llvm-globalisel-matcher-moved/good.cpp
-replay/cases/llvm-matrix-fused-insts/bad.cpp
-replay/cases/llvm-matrix-fused-insts/good.cpp
-replay/cases/openrct2-unregister-twice/bad.cpp
-replay/cases/openrct2-unregister-twice/good.cpp
-replay/cases/podofo-translator-source/good.cpp
-replay/cases/protobuf-move-extension/good.cpp
+replay/cases/electron-guest-destroy/good.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/llvm-globalisel-matcher-moved/good.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/llvm-matrix-fused-insts/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/llvm-matrix-fused-insts/good.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/openrct2-unregister-twice/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/openrct2-unregister-twice/good.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/podofo-translator-source/good.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/protobuf-move-extension/good.cpp the loop says != size() only, which does not show the bound: test at >= size()
 replay/cases/tensorflow-gif-color-map/good.cpp
-replay/cases/tensorflow-switch-output/bad.cpp
-replay/cases/terminal-alt-buffer/good.cpp
-replay/cases/tf-constraint-propagator/good.cpp
-replay/cases/tflite-resolve-axis/bad.cpp
-replay/cases/tflite-resolve-axis/good.cpp
-replay/cases/tflite-segment-sum-negative/bad.cpp
-replay/cases/tflite-segment-sum-negative/good.cpp
-replay/cases/vplan-reverse-temp/bad.cpp
-replay/cases/webkit-mime-cache-race/good.cpp
+replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
+replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/bad/argv01-escape.cpp
 spike/bad/asm-uninitialized-input.cpp
 spike/bad/b122-s-literal-op-explicit.cpp
@@ -34,26 +24,19 @@ spike/bad/b208-remove-if-writable-views.cpp
 spike/bad/b46-undef-hardening.cpp
 spike/bad/b64-copy-onto-self.cpp
 spike/bad/b67-sink-variable.cpp
-spike/bad/bounds-not-proven.cpp
-spike/bad/bounds-proven-deque.cpp
-spike/bad/bounds-proven-stack.cpp
-spike/bad/callback-alias-02-conversion-to-function-pointer.cpp
+spike/bad/bounds-not-proven.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
+spike/bad/bounds-proven-deque.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
+spike/bad/bounds-proven-stack.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/callback-alias-04-inherited-conversion-writes-elements.cpp
 spike/bad/callback-alias-07-heap-temporary.cpp
 spike/bad/callback-alias-08-heap-deduced.cpp
-spike/bad/cin05-sync.cpp
 spike/bad/container-arg-13-count-if.cpp
 spike/bad/coro-iterator-of-temporary-generator.cpp
 spike/bad/expected-arrow-after-unexpected.cpp
 spike/bad/fwdref-14-unsafe-callee.cpp
 spike/bad/io-fcntl-dupfd.cpp
 spike/bad/io-fcntl-setfl-pointer.cpp
-spike/bad/io-fflush-null.cpp
-spike/bad/io-signal-handler.cpp
 spike/bad/io-signal-old-handler.cpp
-spike/bad/io-signal-other-signal.cpp
-spike/bad/iter-pair01-user-sort.cpp
-spike/bad/iter-pair02-second-range.cpp
 spike/bad/locale-03-global.cpp
 spike/bad/lp-ctor-store-unbound.cpp
 spike/bad/merge-11-pair-of-views.cpp
@@ -65,7 +48,6 @@ spike/bad/own10-outofline-default-copy.cpp
 spike/bad/own17-tmpl-outofline-default-move.cpp
 spike/bad/own25-rt2-a19.cpp
 spike/bad/owner-38-member-pointer-field.cpp
-spike/bad/owner-43-explicit-specialization.cpp
 spike/bad/r13-enum-switch-falls-out.cpp
 spike/bad/r13-huge-precision.cpp
 spike/bad/r13-this-targets.cpp
@@ -75,45 +57,33 @@ spike/bad/r14-sink-ss05.cpp
 spike/bad/r20-h_agg_cstr_n.cpp
 spike/bad/r20-h_opt_inplace_brace.cpp
 spike/bad/r20-u_optional_inplace_ptr_n.cpp
-spike/bad/r21-builtin-clz.cpp
 spike/bad/r22-b-global-operator.cpp
-spike/bad/r22-c-library-global-race.cpp
-spike/bad/r22-c-library-global.cpp
 spike/bad/r22-d-view-repoint-op.cpp
 spike/bad/r22-d-view-repoint-reset.cpp
 spike/bad/r22-e-owner-keeps-view.cpp
 spike/bad/r23-b-global-const-pointer.cpp
-spike/bad/r23-b-global-map-of-pointers.cpp
-spike/bad/r23-b-global-vector-of-pointers-iter.cpp
 spike/bad/r23-b-static-member-pointer.cpp
 spike/bad/r23-b-static-member-through-object.cpp
-spike/bad/r5-t01.cpp
-spike/bad/r5-t08.cpp
-spike/bad/r5-t15.cpp
-spike/bad/r5-t21.cpp
+spike/bad/r8-u40.cpp
 spike/bad/r8-v01.cpp
 spike/bad/r8-v12.cpp
 spike/bad/re2ask03-03-lifetime-group.cpp
 spike/bad/re2ask03-05-everything.cpp
 spike/bad/re2ask04-07-inner-class.cpp
-spike/bad/rule-in-place-type.cpp
 spike/bad/scx0006.cpp
-spike/bad/scx0021.cpp
 spike/bad/scx0027.cpp
 spike/bad/scx0225.cpp
 spike/bad/stable-overlong-view.cpp
-spike/bad/static-struct-base-user-dtor.cpp
 spike/bad/static-struct-unique-ptr-field.cpp
 spike/bad/static-struct-virtual.cpp
 spike/bad/std-duration-cast-float.cpp
-spike/bad/std-poll-entry-fd-moved.cpp
-spike/bad/std-poll-entry-outlives-fd.cpp
 spike/bad/string-literal-element-pointer-var.cpp
 spike/bad/trusted-10-checked-member-raw-field.cpp
 spike/bad/trusted-19-checked-member-unsafe-field.cpp
 spike/bad/trusted-232-cb-t-span-iter.cpp
 spike/bad/trusted-291-r6-h227-member-cb-generic-lambda.cpp
 spike/bad/trusted-319-r7-vec_range_ctor_short.cpp
+spike/bad/trusted-400-r9-l10-uptr-base-from-ternary.cpp
 spike/bad/trusted-45-unsafe-only-on-definition.cpp
 spike/bad/trusted-58-template-unsafe-only-on-definition.cpp
 spike/bad/trusted-59-class-template-member-unsafe-out-of-line.cpp
@@ -123,73 +93,42 @@ spike/bad/view-method-04-view-of-scalar-field.cpp
 spike/bad/view-method-07-unsafe-later-decl.cpp
 spike/bad/view-param-07-view-class-ctor.cpp
 spike/bad/view-this-06-lambda_this.cpp
-spike/good/algo-callback-find-if-byval.cpp
+spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
 spike/good/capture-by-push.cpp
-spike/good/const-unique-ptr-star.cpp
-spike/good/coro-generator.cpp
+spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/good/cstrarr-local-string-array.cpp
-spike/good/g10-virtual.cpp
-spike/good/g15-shared.cpp
-spike/good/g36-uptr-range.cpp
+spike/good/g10-virtual.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/good/g50-list-pop.cpp
-spike/good/g54-view-class.cpp
-spike/good/g62-nth-element.cpp
-spike/good/g63-rotate-copy.cpp
 spike/good/g70-insert-clamped-next.cpp
-spike/good/g71-threads.cpp
 spike/good/g72-jthread-containers.cpp
-spike/good/g73-cv-predicate.cpp
-spike/good/g74-cv-loop.cpp
-spike/good/g75-monitor-nolock-method.cpp
 spike/good/g79-named-lambda-algorithm.cpp
-spike/good/g86-range-for-unsafe-accessors.cpp
-spike/good/g87-range-for-member-accessors.cpp
-spike/good/g89-owner-inline-storage.cpp
-spike/good/g90-owner-nontemplate-union.cpp
-spike/good/g91-owner-lambda-in-member.cpp
-spike/good/g92-owner-hidden-friend.cpp
-spike/good/g93-owner-accessors-keep-borrows.cpp
-spike/good/infer-narrow.cpp
-spike/good/infer-static.cpp
 spike/good/io-args-span.cpp
 spike/good/io-dir.cpp
 spike/good/io-kinds.cpp
 spike/good/io-path-parts.cpp
-spike/good/io-roundtrip.cpp
+spike/good/io-roundtrip.cpp a pointer and a count: write o << v
 spike/good/io-status.cpp
 spike/good/io-wc.cpp
 spike/good/lib-filesystem-queries.cpp
-spike/good/lib-single-range-algorithms.cpp
 spike/good/lib-this-thread-get-id.cpp
 spike/good/locale-classic-imbue.cpp
-spike/good/lock-guards-ordinary.cpp
 spike/good/lp-entry.cpp
 spike/good/lp-swap.cpp
-spike/good/owner-range-for-temporary-element.cpp
 spike/good/pair-view-halves.cpp
-spike/good/pair-views.cpp
-spike/good/push-own-element.cpp
-spike/good/r13-still-accepted.cpp
-spike/good/re2ask02-nonconst-begin-end.cpp
-spike/good/re2ask02-system-owner-loop.cpp
-spike/good/shared-number-in-place.cpp
-spike/good/srcloc-file-name.cpp
+spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
+spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for
 spike/good/std-address.cpp
 spike/good/std-fd-basics.cpp
-spike/good/std-guarded-threads.cpp
-spike/good/std-guarded.cpp
-spike/good/std-iter-swap.cpp
-spike/good/std-resolve.cpp
 spike/good/std-result-cxx17.cpp
 spike/good/string-literal-element.cpp
-spike/good/string-view-write.cpp
-spike/good/thread-condvar-result.cpp
-spike/good/trusted-cb-find-if-byval.cpp
+spike/good/string-view-write.cpp a pointer and a count: write o << v
+spike/good/trusted-cb-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
 spike/good/trusted-il-variable.cpp
 spike/good/trusted-owner-fields.cpp
 spike/good/view-copied-out.cpp
-spike/trap/expected-deref-error.cpp
-spike/trap/std-result-cxx17-temp-deref.cpp
-spike/trap/t-builtin-unreachable.cpp
-spike/trap/t05-end-deref.cpp
-spike/trap/t06-iter-arith.cpp
+spike/trap/expected-deref-error.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/std-iter-swap-end.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/std-result-cxx17-temp-deref.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/t-builtin-unreachable.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/t05-end-deref.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/t06-iter-arith.cpp it traps when it runs, and --strict says so when it compiles

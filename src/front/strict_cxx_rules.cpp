@@ -246,6 +246,21 @@ struct CxxRules {
     CxxTypes& ty;
     UnorderedSet<u32> reported;
 
+    // The class or base class that declares the field at an offset.
+    static const StructDef* declares(const StructDef* sd, u32 at) {
+        for (const BaseSpec& b : sd->bases)
+            if (b.ty && b.ty->sd && at >= b.offset && at < b.offset + b.ty->size && !b.ty->sd->fields.empty()) return declares(b.ty->sd, at - b.offset);
+        return sd;
+    }
+    // Whether the function is one of the class's own, or stands between its braces: a friend, or a lambda in a method.
+    bool written_in(const StructDef* sd) const {
+        if (!fn || (fn->cls && fn->cls->sd == sd)) return true;
+        usize i = sd->def_pos;
+        while (p.toks_[i].kind != Tok::LBrace && p.toks_[i].kind != Tok::Eof) ++i;
+        const u64 at = CxxUnit::key(fn->loc);
+        return at > CxxUnit::key(p.toks_[i].loc()) && at < CxxUnit::key(p.toks_[p.closer(i)].loc());
+    }
+
     SrcLoc now{};
     void report(SrcLoc at, const CxxSays& s) { report(at, s.code, s.text); }
     void report(SrcLoc at, int code, const String& text) {
@@ -338,13 +353,25 @@ struct CxxRules {
         const CxxClass* obj = !c.method ? nullptr : c.on ? &ty.cls(c.on) : ty.cls(CxxTypes::bare(f->cls));
 
         // The front end makes calls of memset and memcpy itself, to clear and copy objects.
-        const auto written = [&, n = interner().intern(c.member)] { return std::ranges::any_of(cxx_unit.names, [&](auto& x) { return x.second == n; }); };
+        const auto written = [&, n = interner().intern(c.member)] { return std::ranges::any_of(cxx_unit.names, [&](auto& x) { return x.second == n && x.first >> 32 == e->loc.line; }); };
+        if (const CxxOnlyWith* only = !c.system && !c.std ? nullptr : cxx_only_with(c.member)) {
+            StringView rest = only->arguments;
+            for (usize i = first; i < n; ++i) {
+                const Expr* a = strip(e->args()[i]);
+                StringView allowed = cxx_word(rest, " ");
+                bool ok = a->kind == ExprKind::Int && allowed == String(std::to_string(a->ival));
+                while (!ok && a->kind == ExprKind::Var && !allowed.empty()) ok = cxx_word(allowed, "|") == interner().name(a->var->name);
+                if (!ok) return report(e->loc, only->says);
+            }
+        }
         const bool described = c.facts && (c.facts->trusted || c.effect != CxxEffect::Unknown), built_in = ty.built_in_call(f);
         if (!f->cls && c.cls.empty() && c.system && !described && (built_in ? written() : f->extern_c || f->c_linkage) && !cxx_reserved(c.member) && !cxx_lib_function_listed(c.member) && !c.does(CxxAct::Raw) && !c.unsafe && c.op == CxxOp::None)
             return report(e->loc, 28, "'" + c.member + "' is not on the list of library functions known to be safe: write a loop, or use a listed one");
         // begin() of a loop over the object is not written, and its bounds are the loop's.
-        if (const Type* r = CxxTypes::bare(f->ty->base); c.system && !c.std && !built_in && !f->runtime && !c.unsafe && !c.cls.empty() && c.op != CxxOp::Arrow && r->kind == TypeKind::Ptr && r->base->kind != TypeKind::Func && p.toks_[cxx_token(p.toks_, p.user_start_, e->loc)].kind != Tok::KwFor)
+        if (const Type* r = CxxTypes::bare(f->ty->base); c.system && !c.std && !built_in && !f->runtime && (c.cls.empty() ? c.unsafe : !c.unsafe) && c.op != CxxOp::Arrow && r->kind == TypeKind::Ptr && r->base->kind != TypeKind::Func && p.toks_[cxx_token(p.toks_, p.user_start_, e->loc)].kind != Tok::KwFor)
             return report(e->loc, obj && obj->owner ? 123 : 125, "nothing says how much there is behind the raw pointer that '" + c.member + "' gives back: use a function that returns a reference, a std::span or a std::string_view");
+        if (!f->cls && c.system && !c.std && c.unsafe && !(c.facts && c.facts->says_borrows()) && (f->ty->base->kind == TypeKind::Ref || (ty.cls(f->ty->base) && ty.cls(f->ty->base)->view)))
+            return report(e->loc, 114, "nothing says what the result refers to, which may be an object that every caller and thread shares: call a function that returns a value");
         if (!f->cls && c.cls.empty() && c.system) {
             if (c.does(CxxAct::Closes)) return report(e->loc, 63, "a raw descriptor could be closed twice, or used after it is closed: keep it in safe::fd, whose destructor closes it");
             if (built_in && written())
@@ -353,7 +380,7 @@ struct CxxRules {
                     if (pt->kind != TypeKind::Ptr || pt->base->kind != TypeKind::Char) continue;
                     const Expr* a = strip(e->args()[i]);
                     if (a->kind == ExprKind::AddrOf) a = strip(a->a);
-                    if (!ty.ends_in_zero(a)) return report(e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
+                    if (!ty.ends_in_zero(a) || a->kind == ExprKind::Int) return report(e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
                 }
             if (c.does(CxxAct::Raw))
                 for (usize i = 0; i < n; ++i)
@@ -403,6 +430,8 @@ struct CxxRules {
         if (unique(obj) && (c.ctor || c.op_assign) && n > first)
             if (const Type* from = CxxTypes::pointee(f->ty->params[first]); unique(ty.cls(from)) && from->sd != CxxTypes::bare(f->cls)->sd)
                 if (const Type* base = CxxTypes::bare(CxxTypes::element_of(f, c)); base->is_struct() && !virtual_destructor(base->sd)) return report(e->loc, 141, "deleting through this base class would skip the rest of the object: make the base's destructor virtual");
+        if (obj && obj->is(CxxIs::Shared, CxxIs::Weak) && (c.ctor || c.op_assign))
+            for (usize i = first; i < n; ++i) forgets_owners(e->args()[i], CxxTypes::bare(f->cls), CxxTypes::pointee(f->ty->params[i]));
         const Type* made = CxxTypes::constructed(f, c);
         if (made && ty.is(made, CxxIs::Thread))
             for (usize i = first; i < n; ++i)
@@ -430,6 +459,7 @@ struct CxxRules {
                     return report(e->loc, 143, "the exception can outlive what this points to: put a value in it");
                 const Type* own = f->ty->params[i]->kind == TypeKind::Ref ? CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) : CxxTypes::bare(f->ty->params[i]);
                 if ((own->kind == TypeKind::Array || (own->kind == TypeKind::Ptr && !own->nullp && own->base->kind != TypeKind::Func)) && !literal(e->args()[i]) && !own_position(e->args()[i])
+                    && !(CxxTypes::bare(own->base)->kind == TypeKind::Char && !(i + 1 < n && f->ty->params[i + 1]->is_integer()) && ty.ends_in_zero(strip(e->args()[i])))
                     && !(own->kind == TypeKind::Array && c.does(CxxAct::Moves)) && !c.does(CxxAct::Size) && !(c.does(CxxAct::Makes) && ty.is(CxxTypes::result(f, c), CxxIs::Smart)))
                     return report(e->args()[i]->loc, 30, "nothing checks the bounds of a raw pointer or C array in the library: use std::array or std::span");
             }
@@ -598,7 +628,10 @@ struct CxxRules {
                 const char k = c.does(CxxAct::First) ? 'b' : c.does(CxxAct::Last) ? 'e' : '?';
                 if (k != '?' && x->args().size() > usize(max(c.sret, 0))) {
                     const Expr* o = strip(x->args()[usize(max(c.sret, 0))]);
-                    while (o->a && (o->kind == ExprKind::AddrOf || o->kind == ExprKind::Member || o->kind == ExprKind::Deref || o->kind == ExprKind::Cast)) o = o->a;
+                    for (;;)
+                        if (o->a && (o->kind == ExprKind::AddrOf || o->kind == ExprKind::Member || o->kind == ExprKind::Deref || o->kind == ExprKind::Cast)) o = o->a;
+                        else if (o->kind == ExprKind::Call && o->fn && ty.is(o->fn->cls, CxxIs::Smart) && ty.callee(o->fn, o).op == CxxOp::Arrow) o = strip(o->args()[0]);
+                        else break;
                     if (o->kind == ExprKind::Var) r = {o->var, k};
                     return;
                 }
@@ -615,14 +648,19 @@ struct CxxRules {
             for (usize i = first + 1; i < n; ++i)
                 if (iter(i)) return report(e->args()[first]->loc, 34, "this iterator could be left in another container, which may die first: advance it by a number, or assign the bound to it");
         if (c.op != CxxOp::None || c.does(CxxAct::Walks, CxxAct::SwapsAt, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves)) return;
+        const bool followed = ty.built_in_call(f); // the flow knows which container each is of
         for (usize i = first; i < n; ++i) {
             if (!iter(i)) continue;
             if (builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n))
                 return report(e->args()[i]->loc, 32, "an iterator is handed to a constructor nothing here sees, which may keep it: build the value first");
+            if (followed) continue;
             const auto x = origin(e->args()[i]);
             if (i + 1 < n && iter(i + 1)) {
                 const auto y = origin(e->args()[i + 1]);
-                if ((x.second == 'b' && y.second == 'e' && x.first != y.first) || x.second == 'e' || (x.second == 'b' && y.second == 'b' && !c.method))
+                // A position between the two, as std::rotate takes.
+                const auto z = i + 2 < n && iter(i + 2) ? origin(e->args()[i + 2]) : Pair<const Var*, char>{nullptr, '?'};
+                const bool middle = y.second == 'b' && z.second == 'e' && x.first && x.first == y.first && y.first == z.first;
+                if ((x.second == 'b' && y.second == 'e' && x.first != y.first) || x.second == 'e' || (x.second == 'b' && y.second == 'b' && !c.method && !middle))
                     return report(e->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
                 if (x.second == 'b' && y.second == 'e') ++i;
                 continue;
@@ -682,18 +720,25 @@ struct CxxRules {
             }
             const Func* maker = ty.called(e->args()[i], f->ty->params[i]);
             const bool folds = c.does(CxxAct::Folds) || (c.does(CxxAct::StoresResult) && n > first + 2 && !(maker && maker->ty->params.size() == maker->hidden));
+            const auto through_pointer = [&](const Type* sig, SrcLoc at) {
+                if (folds && ty.borrows(sig->base) && ty.cls(CxxTypes::pointee(sig->base))) report(at, 136, "the library stores this result over an argument it may refer to: return by value");
+                if (sig->params.size() >= 2 && !c.does(CxxAct::Each) && std::ranges::any_of(sig->params, [&](const Type* q) { return ty.type_writes(q); }))
+                    report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+            };
             const Expr* plain = strip(e->args()[i]);
             if (plain->kind == ExprKind::AddrOf) plain = strip(plain->a);
             if (c.std && folds && plain->kind == ExprKind::FuncRef && ty.borrows(plain->fn->ty->base) && ty.cls(CxxTypes::pointee(plain->fn->ty->base)))
                 report(at, 136, "the library stores this result over an argument it may refer to: return by value");
             if (const Type* sig = pt->kind == TypeKind::Ptr ? CxxTypes::bare(pt->base) : pt; c.std && !c.ctor && !c.method && !sd && sig->kind == TypeKind::Func) {
-                if (folds && ty.borrows(sig->base) && ty.cls(CxxTypes::pointee(sig->base))) report(at, 136, "the library stores this result over an argument it may refer to: return by value");
-                if (sig->params.size() >= 2 && !c.does(CxxAct::Each) && std::ranges::any_of(sig->params, [&](const Type* q) { return ty.type_writes(q); }))
-                    report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
+                through_pointer(sig, at);
                 continue;
             }
             if (!sd && (!c.std || (k && k->std))) continue;
             op = ty.called(e->args()[i], f->ty->params[i]);
+            // One that is called through the function pointer it converts to.
+            if (pt->is_struct() && pt->sd && !pt->sd->is_closure)
+                for (const Func* m : pt->sd->methods)
+                    if (const Type* p = CxxTypes::bare(m->ty->base); interner().name(m->method).starts_with("operator ") && p->kind == TypeKind::Ptr && p->base->kind == TypeKind::Func) through_pointer(p->base, at);
             if (!op) continue;
             if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure))
                 report(at, 215, "a lambda that captures by reference may be kept past the end of this function: capture by value, or loop here");
@@ -761,7 +806,7 @@ struct CxxRules {
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* t = fn->ty->params[i];
             const SrcLoc at = ty.param_loc(fn, facts, i - fn->hidden);
-            if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.shareable(t)))
+            if (ty.borrows(t) && ty.param_writes(fn, i) && !(t->kind == TypeKind::Ref && ty.cls(t->base) && ty.cls(t->base)->facts && ty.cls(t->base)->facts->shareable))
                 report(at, 223, "the coroutine could write through this later, while its caller has a reference to the same object: take it by value or by const reference");
             else if (task && !ty.sendable(t))
                 report(at, 223, "the task may run on another thread, which would share this without a lock: take it by value");
@@ -803,8 +848,13 @@ struct CxxRules {
                 if (e->var->global && ty.built_in_var(e->var) && cxx_one_of(interner().name(e->var->name), {"cout", "cerr", "clog", "wcout", "wcerr", "wclog"}))
                     report(e->loc, 46, "every thread shares this stream's formatting state unlocked: use std::println");
                 //@end
+                else if (const Type* t = CxxTypes::pointee(e->var->ty); e->var->global && !ty.built_in_var(e->var) && diag_line_in_system_header(e->var->loc.line)
+                    && (ty.borrows(t) || t->kind == TypeKind::Ptr || !(e->var->is_const || CxxTypes::is_const(t) || (e->var->cv & Var::obj_const))))
+                    report(e->loc, 47, "every thread shares this variable of a library, and nothing follows what refers to it: call a function that returns the value");
                 break;
             case ExprKind::Member:
+                if (const StructDef* of = CxxTypes::pointee(e->a->ty)->sd; of && (of = declares(of, u32(e->ival))) && ty.cls(of).facts && ty.cls(of).facts->owner && !written_in(of))
+                    report(e->loc, 94, "the class's __unsafe methods rely on what its own methods keep true of this field: use a method of the class");
                 // The borrow in 'm.insert(k).first' is in a class that could not be a variable either.
                 if (const Expr* o = strip(e->a); o->kind == ExprKind::Var && o->var->is_temp && ty.borrows(e->ty) && !ty.followed(o->ty)) report(e->loc, CxxTypes::not_followed);
                 break;
@@ -822,7 +872,7 @@ struct CxxRules {
                 break;
             case ExprKind::Deref:
                 if (const Expr* z = strip(e->a); z->kind == ExprKind::Add && CxxTypes::bare(e->ty)->kind == TypeKind::Bool && z->a)
-                    if (const Expr* v = strip(z->a); v->kind == ExprKind::Member && CxxTypes::bare(v->a->ty)->is_vector())
+                    if (const Expr* v = strip(z->a); v->kind == ExprKind::Member && CxxTypes::bare(v->a->ty)->is_vector() && !(v->a->kind == ExprKind::Var && v->a->var->is_temp))
                         report(e->loc, 26, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
                 if (const Expr* z = strip(e->a); z->kind == ExprKind::Int && !z->ival) report(e->loc, 216, "this reads through a null pointer: refer to an object");
                 else if (z->kind == ExprKind::Call && z->fn && z->fn->ty->base->kind == TypeKind::Ptr)
@@ -896,6 +946,7 @@ struct CxxRules {
     }
     // What callers are checked against holds for an __unsafe function too.
     void unsafe_signature() {
+        lends_copies();
         const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
         const Type* r = ty.callee(fn).sret > 0 ? fn->ty->params[0]->base : fn->ty->base;
         const CxxClass* in = fn->cls ? ty.cls(CxxTypes::bare(fn->cls)) : nullptr;
@@ -962,8 +1013,27 @@ struct CxxRules {
         }
         if (alias) report(fn->loc, 170, "the library calls this with an object and itself, which it may not handle: use the standard one, which moves member by member");
     }
+    // A shared_ptr made from one of another type: what threads may do is judged by its own type, so that has to say as much.
+    void forgets_owners(const Expr* e, const Type* to, const Type* from) {
+        if (!ty.is(from, CxxIs::Shared, CxxIs::Weak) || from->sd == to->sd) return;
+        const Type *given = CxxTypes::element_of(from), *kept = CxxTypes::element_of(to);
+        const Expr* x = e;
+        while (x->a && (x->kind == ExprKind::Cast || x->kind == ExprKind::AddrOf || x->kind == ExprKind::Comma)) x = x->a; // what makes a temporary comes first
+        const bool fresh = x->kind == ExprKind::Call && x->fn && ty.callee(x->fn, x).does(CxxAct::Makes);
+        if (CxxTypes::is_const(kept) && !CxxTypes::is_const(given) && !fresh)
+            report(e->loc, 112, "an owner that may change the object is left, and a thread given this one would read while it does: make it from std::make_shared directly");
+        else if (CxxTypes::bare(kept)->sd != CxxTypes::bare(given)->sd && !ty.sendable(given) && ty.sendable(kept))
+            report(e->loc, 33, "this type hides what the object shares with this thread: keep the derived type");
+    }
+    void lends_copies() {
+        const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
+        for (usize i = fn->hidden; facts && i < fn->ty->params.size(); ++i)
+            if (const Type* t = fn->ty->params[i]; facts->bound >> min(i - fn->hidden + 1, usize(63)) & 1 && (t->kind != TypeKind::Ref || t->copy_in) && !ty.borrows(t))
+                say(ty.param_loc(fn, facts, i - fn->hidden), 161, "this parameter is a copy, which is gone when the function returns: take a reference");
+    }
     void signature(const Stmt* body, SrcLoc end, bool falls) {
         declaration();
+        lends_copies();
         const CxxFnFacts* facts = cxx_unit.fn(fn->loc);
         const Type* r = fn->ty->base;
         const String n = String(interner().name(fn->name));
@@ -1013,7 +1083,7 @@ static bool cxx_const_table(const Var* v, int depth = 0) {
 // The field a begin() or end() takes its iterator from: its place, or -1 when it is not plain to see.
 // Whether all that says how much there is in this class asks one member of it: each is '{ return member.begin(); }' with its
 // own name. A class that says none of it is the range its library base is.
-static bool cxx_one_container(const Vec<Token>& t, usize from, CxxTypes& ty, const StructDef* sd, const Vec<const Func*>& all) {
+static bool cxx_one_container(CxxTypes& ty, const StructDef* sd, const Vec<const Func*>& all) {
     std::function<bool(const StructDef*)> silent = [&](const StructDef* d) {
         return ty.in_library(d) || ty.built_in(d)
             || (std::ranges::none_of(all, [&](const Func* m) { return m->cls ? m->cls->sd == d : CxxTypes::pointee(m->ty->params.back())->sd == d; })
@@ -1028,13 +1098,10 @@ static bool cxx_one_container(const Vec<Token>& t, usize from, CxxTypes& ty, con
             continue;
         }
         if (m->cls->sd != sd) continue;
-        usize i = m->is_virtual ? 0 : cxx_token(t, from, m->loc);
-        while (i && t[i].kind != Tok::LBrace && t[i].kind != Tok::Semi && t[i].kind != Tok::Eof) ++i;
-        if (!i || t[i].kind != Tok::LBrace || t[++i].kind != Tok::KwReturn) return false;
-        if (t[i + 1].kind == Tok::Ident && t[i + 1].sym == S_this) i += 2;
-        if (t[++i].kind != Tok::Ident || (field && t[i].sym != field)) return false;
-        field = t[i].sym;
-        if (t[i + 1].kind != Tok::Dot || t[i + 2].sym != m->method || t[i + 3].kind != Tok::LParen || t[i + 4].kind != Tok::RParen || t[i + 5].kind != Tok::Semi) return false;
+        if (const CxxFnFacts* f = cxx_unit.fn(m->loc); f && f->unsafe && !m->is_virtual) continue; // its author answers for it
+        const u32 name = ty.handed_on(m);
+        if (!name || (field && name != field)) return false;
+        field = name;
     }
     return true;
 }
@@ -1059,7 +1126,7 @@ void Parser::strict_cxx_globals() {
                 if (b.ty && b.ty->sd) add(b.ty->sd);
         };
         add(r.sd);
-        if (!cxx_unit.sites.contains(CxxUnit::key(r.at)) || cxx_unit.in_unsafe(r.at) || cxx_one_container(toks_, user_start_, ty, r.sd, ranged)) continue;
+        if (!cxx_unit.sites.contains(CxxUnit::key(r.at)) || cxx_unit.in_unsafe(r.at) || cxx_one_container(ty, r.sd, ranged)) continue;
         if (told.insert(CxxUnit::key(r.at)).second)
             cxx_error(r.at, 37, "begin() and end() of this class could come from different containers, and a loop between them runs off the first: have each return that of one member, or use the member");
     }
@@ -1124,7 +1191,7 @@ void Parser::strict_cxx_globals() {
             if ((m->is_ctor || cxx_operator(interner().name(m->method)) == CxxOp::Assign) && !m->implicit && m->ty->params.size() == usize(m->hidden) + 1)
                 if (const Type* t = m->ty->params.back(); t->kind == TypeKind::Ref && CxxTypes::pointee(t) == CxxTypes::bare(f->cls)) ++copies;
         const SrcLoc at = toks_[sd->def_pos].loc();
-        if (sd->deleted_members || (sd->sm.declared && sd->sm.deleted) || sd->def_pos < user_start_) continue;
+        if (sd->deleted_members || (sd->sm.declared && sd->sm.deleted) || sd->def_pos < user_start_ || ty.built_in(sd) || ty.built_in(f)) continue;
         if (copies < 4 && cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line) && told.insert(CxxUnit::key(at)).second)
             cxx_error(at, 15, "a copy the compiler writes would copy the raw pointer, and both destructors would free it: declare the copy and move constructors and "
                       "assignments, or '= delete' them");
