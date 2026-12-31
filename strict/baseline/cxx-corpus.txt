@@ -13,17 +13,11 @@ replay/cases/tensorflow-gif-color-map/good.cpp
 replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
 spike/bad/b147-range-for-cow-begin.cpp
-spike/bad/b193-generic-comparator-writable-views.cpp
-spike/bad/b207-heap-comparator-writes-one-reads-other.cpp
-spike/bad/b208-remove-if-writable-views.cpp
 spike/bad/b64-copy-onto-self.cpp
 spike/bad/b67-sink-variable.cpp
 spike/bad/bounds-not-proven.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/bounds-proven-deque.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/bounds-proven-stack.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
-spike/bad/callback-alias-04-inherited-conversion-writes-elements.cpp
-spike/bad/callback-alias-07-heap-temporary.cpp
-spike/bad/callback-alias-08-heap-deduced.cpp
 spike/bad/container-arg-13-count-if.cpp
 spike/bad/coro-iterator-of-temporary-generator.cpp
 spike/bad/expected-arrow-after-unexpected.cpp

@@ -303,7 +303,6 @@ struct CxxRules {
     bool mutates_shared(const Func* op, const Type* target) { return mutates(op) || ty.open_through_const(target); }
     bool iterator(const Type* t) { return ty.is(CxxTypes::pointee(t), CxxIs::Iterator); }
     static bool unique(const CxxClass* k) { return k && k->is(CxxIs::Smart) && !k->is(CxxIs::Shared); }
-    static const Func* call_operator(const StructDef* sd) { return CxxTypes::call_operator(sd); }
 
     // A class whose author says it can be used from checked code.
     bool vouched(const Type* t) {
@@ -469,6 +468,10 @@ struct CxxRules {
             for (usize i = first; i < n; ++i)
                 if (const Type* pt = f->ty->params[i]; ty.borrows(pt->kind == TypeKind::Ref ? pt->base : pt) && !literal(e->args()[i]))
                     return report(e->args()[i]->loc, 109, "nothing would know that the std::any holds something that points elsewhere: put a value in it");
+        if (made && ty.cls(made) && ty.cls(made)->std && ty.compares_writing(made)) return report(e->loc, 20, "the library may give this function one element as both arguments, and it can write through one of them: take const references");
+        if (c.does(CxxAct::Compacts, CxxAct::Removes) && !c.method)
+            for (usize i = first; i < n; ++i)
+                if (ty.writes_to_owner(CxxTypes::element_of(CxxTypes::pointee(f->ty->params[i])))) return report(e->loc, 139, "the library copies one view over another and keeps both, and each can free what the other refers to: build a new container of the views to keep");
         callables(e, f, c, obj, self, first, n);
         views_handed_on(e, f, c, first, n);
         if (c.std) iterators(e, f, c, first, n);
@@ -581,7 +584,7 @@ struct CxxRules {
 
     void kept_target(const Type* t, SrcLoc at) {
         const CxxClass* k = ty.cls(t);
-        const Func* op = call_operator(CxxTypes::bare(t)->sd);
+        const Func* op = ty.call_operator(CxxTypes::bare(t)->sd);
         if (!k || !op || k->is(CxxIs::Function)) return;
         if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
         else if (mutates_shared(op, t)) report(at, 188, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
@@ -731,7 +734,7 @@ struct CxxRules {
             if (obj && obj->is(CxxIs::Shared) && i > first && k && k->borrows && (c.ctor || c.does(CxxAct::Resets)))
                 return report(e->args()[i]->loc, 109, "a std::shared_ptr's deleter or allocator that holds a reference, view or iterator can outlive what it points to: hold values");
             const StructDef* sd = closure(e->args()[i], f->ty->params[i]);
-            const Func* op = pt->is_struct() && pt->sd ? call_operator(pt->sd) : nullptr;
+            const Func* op = pt->is_struct() && pt->sd ? ty.call_operator(pt->sd) : nullptr;
             const SrcLoc at = e->args()[i]->loc;
             if (wraps && k && !k->is(CxxIs::Function)) {
                 if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
@@ -756,10 +759,10 @@ struct CxxRules {
             }
             if (!sd && (!c.std || (k && k->std))) continue;
             op = ty.called(e->args()[i], f->ty->params[i]);
-            // One that is called through the function pointer it converts to.
-            if (pt->is_struct() && pt->sd && !pt->sd->is_closure)
-                for (const Func* m : pt->sd->methods)
-                    if (const Type* p = CxxTypes::bare(m->ty->base); interner().name(m->method).starts_with("operator ") && p->kind == TypeKind::Ptr && p->base->kind == TypeKind::Func) through_pointer(p->base, at);
+            if (const Type* sig = k && !k->std ? ty.wrapped(pt) : nullptr) through_pointer(sig, at);
+            if (sd && c.std && !c.ctor && !c.method && !c.does(CxxAct::Each)
+                && ty.generic_writes(sd, std::ranges::any_of(f->ty->params, [&](const Type* q) { q = CxxTypes::element_of(CxxTypes::pointee(q)); return q && ty.type_writes(q); })))
+                report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
             if (!op) continue;
             if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure))
                 report(at, 215, "a lambda that captures by reference may be kept past the end of this function: capture by value, or loop here");

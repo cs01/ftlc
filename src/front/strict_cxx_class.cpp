@@ -70,6 +70,7 @@ struct CxxClassRules {
             if (k.unsafe) continue;
             if (ty.holds_pmr(t)) say(at, 214, "nothing says which memory resource the containers inside " + n + " are on: use a std::pmr container for it too");
             if (const String bad = ty.unlisted(t); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+            if (ty.compares_writing(t)) say(at, 20, "the library may give this function one element as both arguments, and it can write through one of them: take const references");
             if (viewing) {
                 if (t->kind == TypeKind::Ref && ty.borrows(t->base)) say(at, 189, "this refers to a view, which may be a temporary: hold the view itself");
                 else if (t->kind == TypeKind::Array) say(at, 19, "a class that holds a view holds views and plain values only: move this array into a class of its own");

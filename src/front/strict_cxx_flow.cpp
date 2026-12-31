@@ -748,17 +748,55 @@ struct CxxTypes {
         }
         return fn->loc;
     }
-    static const Func* call_operator(const StructDef* sd, int depth = 0) {
+    const Func* call_operator(const StructDef* sd, int depth = 0) {
         for (const Func* m : sd->methods)
             if (cxx_operator(interner().name(m->method)) == CxxOp::Call) return m;
         for (const BaseSpec& b : sd->bases)
             if (const Func* m = b.ty && b.ty->sd && depth < 64 ? call_operator(b.ty->sd, depth + 1) : nullptr) return m;
         return nullptr;
     }
-    // The signature a std::function is called with; null for a class that is not one, or a wrapper of any other callable.
-    const Type* wrapped(const Type* t) { return is(t, CxxIs::Function) && t->base && t->base->kind == TypeKind::Func ? t->base : nullptr; }
+    // Whether a generic lambda can write through one of two or more elements it is given. It has no types before the library
+    // calls it, so its parameters are read as they are written.
+    bool generic_writes(const StructDef* sd, bool element_writes) const {
+        const auto g = p.generic_lambdas_.find(const_cast<StructDef*>(sd));
+        if (g == p.generic_lambdas_.end()) return false;
+        int depth = 0, commas = 0;
+        bool fixed = false, refers = false, writes = false;
+        for (usize i = g->second->param_pos; i < p.toks_.size(); ++i) {
+            const Tok k = p.toks_[i].kind;
+            if (k == Tok::LParen || k == Tok::LBrace) ++depth;
+            const bool closes = k == Tok::RParen || k == Tok::RBrace;
+            if (depth == 1 && (k == Tok::Comma || closes)) writes |= refers ? !fixed : element_writes, commas += k == Tok::Comma, fixed = refers = false;
+            fixed |= k == Tok::KwConst, refers |= k == Tok::Amp || k == Tok::AmpAmp;
+            if (closes && !--depth) break;
+        }
+        return commas && writes;
+    }
+    // The signature a std::function is called with, or a class that converts to a function pointer; null for any other.
+    const Type* wrapped(const Type* t) {
+        if (is(t, CxxIs::Function)) return t->base && t->base->kind == TypeKind::Func ? t->base : nullptr;
+        if (!t->is_struct() || !t->sd || t->sd->is_closure) return nullptr;
+        for (const Func* m : t->sd->methods)
+            if (const Type* to = bare(m->ty->base); interner().name(m->method).starts_with("operator ") && to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func) return to->base;
+        for (const BaseSpec& b : t->sd->bases)
+            if (const Type* sig = b.ty ? wrapped(bare(b.ty)) : nullptr) return sig;
+        return nullptr;
+    }
+    // A library class made for a function that can write through one of the two elements it is given to compare.
+    bool compares_writing(const Type* t) {
+        return any_part(t, [&](const Type* t, const CxxClass& k) {
+            if (k.std && !k.is(CxxIs::Function)) return Look;
+            const Func* g = k.std ? nullptr : call_operator(t->sd);
+            if (!g || g->ty->params.size() < usize(g->hidden) + 2) return No;
+            for (usize i = g->hidden; i < g->ty->params.size(); ++i)
+                if (param_writes(g, i)) return Yes;
+            return No;
+        });
+    }
+    // Moving such an element over another leaves two that can write to, and free, the same memory.
+    bool writes_to_owner(const Type* t) { return is(t, CxxIs::Span) && writes(t) && owns(element_of(t)); }
     // The function that runs when the library calls this argument, if it is one.
-    static const Func* called(const Expr* e, const Type* t) {
+    const Func* called(const Expr* e, const Type* t) {
         while ((e->kind == ExprKind::Cast || e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref || e->kind == ExprKind::Comma) && e->a) e = e->kind == ExprKind::Comma ? e->b : e->a;
         if (e->kind == ExprKind::FuncRef) return e->fn;
         t = pointee(t);
@@ -1901,7 +1939,7 @@ struct CxxFlow {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
         if (!c.std || c.ctor || (c.method && c.op != CxxOp::Call)) return;
         for (usize i = first; i < n; ++i) {
-            const bool writes = ty.called_writes(e->args()[i], f->ty->params[i]), result = c.does(CxxAct::StoresResult) && CxxTypes::called(e->args()[i], f->ty->params[i]);
+            const bool writes = ty.called_writes(e->args()[i], f->ty->params[i]), result = c.does(CxxAct::StoresResult) && ty.called(e->args()[i], f->ty->params[i]);
             if (!writes && !result) continue;
             for (usize j = first; j < n; ++j) {
                 // The results go to the range or position named just before the function.
@@ -1921,7 +1959,7 @@ struct CxxFlow {
         for (usize i = first; i < n; ++i) {
             const Type* t = f->ty->params[i];
             const CxxClass* k = ty.cls(CxxTypes::pointee(t));
-            const bool result = c.does(CxxAct::StoresResult) && (CxxTypes::called(e->args()[i], t) || (k && k->is(CxxIs::Function)));
+            const bool result = c.does(CxxAct::StoresResult) && (ty.called(e->args()[i], t) || (k && k->is(CxxIs::Function)));
             const bool value = c.does(CxxAct::StoresValue) && i + 1 == n; // copied into them
             if (!result && !value && !ty.called_writes(e->args()[i], t, true)) continue;
             CxxLoans in = inner[i];

@@ -351,7 +351,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::ShrinksTo, "__ftl_str_resize_zeroed"},
     {CxxAct::Resizes, ".resize .assign"},
     {CxxAct::Fills, ".fill"},
-    {CxxAct::Removes, ".erase .extract .splice"},
+    {CxxAct::Removes, ".erase .extract .splice erase erase_if"},
     {CxxAct::Splices, ".merge .splice"},
     {CxxAct::Builds, ".emplace .emplace_back .emplace_front .emplace_hint .try_emplace .insert_or_assign"},
     {CxxAct::Checks, "__ftl_hard_index"},
