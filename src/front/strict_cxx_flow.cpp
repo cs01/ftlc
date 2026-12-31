@@ -73,6 +73,25 @@ struct CxxCallee {
     bool reaches() const { return std && (op == CxxOp::Star || op == CxxOp::Arrow || does(CxxAct::Reaches)); }
 };
 
+// Every expression in one, or in a statement, the outer before the inner, and every statement in one.
+template <class F> static void cxx_each_stmt(const Stmt* s, const F& f) {
+    if (!s) return;
+    f(s);
+    cxx_each_stmt(s->init, f), cxx_each_stmt(s->body, f), cxx_each_stmt(s->else_stmt(), f);
+    for (const Stmt* x : s->list()) cxx_each_stmt(x, f);
+}
+template <class F> static void cxx_each(const Stmt* s, const F& f);
+template <class F> static void cxx_each(const Expr* e, const F& f) {
+    if (!e) return;
+    f(e);
+    cxx_each(e->a, f), cxx_each(e->b, f), cxx_each(e->third(), f);
+    for (const Expr* x : e->args()) cxx_each(x, f);
+    cxx_each(e->body_stmt(), f);
+}
+template <class F> static void cxx_each(const Stmt* s, const F& f) {
+    cxx_each_stmt(s, [&](const Stmt* x) { cxx_each(x->expr, f), cxx_each(x->step_expr(), f); });
+}
+
 struct CxxTypes {
     const Parser& p;
     UnorderedMap<const StructDef*, CxxClass> classes;
@@ -136,6 +155,9 @@ struct CxxTypes {
                 // Where checked code holds a raw pointer, that is refused.
                 if (f.ty->kind != TypeKind::Ptr || c.closure || library) c.borrows |= borrows(f.ty);
             }
+        // What an owner's raw storage holds is what it owns.
+        if (!c.std && c.owner)
+            for (const Field& f : sd->fields) c.borrows |= f.ty->kind == TypeKind::Ptr && cls(f.ty->base) && borrows(f.ty->base);
         // A class whose constructor says that the object borrows an argument, whatever its fields are.
         if (!c.std && !c.owner)
             for (const Func* m : sd->methods)
@@ -179,7 +201,7 @@ struct CxxTypes {
         t = pointee(t);
         const CxxClass* k = cls(t);
         // A class written here that holds a borrow and does not say so.
-        if (k && !k->std && k->borrows && !k->closure && !k->owner && !k->unsafe && t->sd->def_pos >= p.user_start_ && !in_library(t->sd) && !view_class(t->sd)
+        if (k && !k->std && k->borrows && !k->closure && !k->unsafe && t->sd->def_pos >= p.user_start_ && !in_library(t->sd) && !view_class(t->sd)
             && !(k->facts && !k->facts->field_lifetime.empty()) && !cxx_unit.coroutine_types.contains(k->name)) return false;
         if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 64 || (k->lib && k->lib->kind == 'n') || k->is(CxxIs::NoViews)) return true;
         if (t->sd->fields.empty() && t->sd->bases.empty()) return true;
@@ -195,24 +217,81 @@ struct CxxTypes {
         });
         return ok;
     }
+    // Whether an object of this type, or anything it is made of, is what 'f' looks for. 'f' is asked of each class: Look goes on
+    // to what a library class or an owner is given, and to the fields and bases of a class written in the program.
+    enum Part { No, Yes, Look };
+    template <class F> bool any_part(const Type* t, const F& f, usize deepest = 16) {
+        t = bare(t);
+        while (t->kind == TypeKind::Array) t = bare(t->base);
+        const CxxClass* k = cls(t);
+        if (!k || asked.size() > deepest) return k;
+        return look_into(t, false, [&] {
+            const Part own = f(t, *k);
+            bool any = own == Yes;
+            const auto in = [&](const Type* a) { any = any || (a && any_part(a, f, deepest)); };
+            if (own == Look && (k->std || k->owner)) each_bound(t->sd, in);
+            if (own != Look || k->std) return any;
+            for (const Field& x : t->sd->fields) in(x.ty);
+            for (const BaseSpec& b : t->sd->bases) in(b.ty);
+            return any;
+        });
+    }
+    Vec<const StructDef*> asked; // classes being looked into, for a class that holds its own type
+    template <class F> bool look_into(const Type* t, bool again, F&& f) {
+        if (std::ranges::contains(asked, t->sd)) return again;
+        asked.push_back(t->sd);
+        const bool r = f();
+        asked.pop_back();
+        return r;
+    }
     // The first library class in t that is not on the list.
     String unlisted(const Type* t, int depth = 0) {
         t = pointee(t);
         while (t->kind == TypeKind::Array || t->kind == TypeKind::Ptr) t = bare(t->base);
         const CxxClass* k = cls(t);
-        if (!k || !k->std || depth > 12) return {};
+        if (!k || !k->std || listed.contains(t->sd)) return {};
+        if (depth > 64) return "a type nested this deeply";
         const String last = k->name.substr(k->name.rfind(':') + 1);
         if (k->is(CxxIs::Refused) || (!k->view && !k->closure && !cxx_reserved(last) && !cxx_lib_type_listed(last))) return k->name;
         String r;
         each_bound(t->sd, [&](const Type* a) { if (r.empty()) r = unlisted(a, depth + 1); });
+        if (r.empty()) listed.insert(t->sd);
         return r;
     }
+    UnorderedSet<const StructDef*> listed;
     // A std::function inside another library object: nothing says what it captured, and no annotation can.
     bool hides_function(const Type* t) {
+        return !is(t, CxxIs::Function) && any_part(t, [](const Type*, const CxxClass& k) { return !k.std ? No : k.is(CxxIs::Function) ? Yes : Look; });
+    }
+    // An __unsafe object whose destructor may use a borrow. A container of several ends them in an order nothing checks.
+    bool drops_borrow(const Type* t) {
+        return any_part(t, [](const Type* t, const CxxClass& k) { return k.unsafe ? (t->sd->dtor && !(k.facts && k.facts->owner) ? Yes : No) : k.std || k.owner ? Look : No; });
+    }
+    bool drops_several(const Type* t) {
+        t = pointee(t);
+        if (t->kind == TypeKind::Array) return drops_borrow(t);
         const CxxClass* k = cls(t);
-        bool hides = false;
-        if (k && k->std && !k->is(CxxIs::Function)) each_bound(bare(t)->sd, [&](const Type* a) { hides |= is(a, CxxIs::Function) || hides_function(a); });
-        return hides;
+        if (!k || k->unsafe || !(k->is(CxxIs::Holder) || (!k->std && k->owner))) return false;
+        bool several = false;
+        each_bound(t->sd, [&](const Type* a) { several |= k->is(CxxIs::Single, CxxIs::Weak, CxxIs::Choice) ? drops_several(a) : drops_borrow(a); });
+        return several;
+    }
+    // The rule that keeps a field to the __unsafe code of its class; 0 when any code of the class may name it.
+    int raw_field(const CxxClass& k, const Field& f) {
+        const Type* t = bare(f.ty);
+        if (k.facts && k.facts->owner && (f.in_union || (t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func))) return 203;
+        if (!k.unsafe) return 0;
+        // Its own objects of an __unsafe class are followed as a local that holds them is.
+        const CxxClass *h = cls(t), *e = h && h->is(CxxIs::Smart, CxxIs::Counted) && !h->is(CxxIs::Shared) ? cls(element_of(t)) : nullptr;
+        const bool owned = e && e->unsafe && h->owner && !drops_several(t);
+        return f.in_union || f.is_mutable || k.facts->unsafe_fields.contains(f.name) || (borrows(t) && !owned) || !unlisted(t).empty() ? 202 : 0;
+    }
+    // Whether a static of this type is destroyed without any code of the program running.
+    bool plain_static(const Type* t) {
+        return !any_part(t, [](const Type* t, const CxxClass& k) {
+            if (k.std) return k.is(CxxIs::Smart, CxxIs::Weak, CxxIs::Function) ? Yes : Look;
+            return (t->sd->dtor && (t->sd->polymorphic || !(t->sd->dtor->implicit || t->sd->dtor->defaulted))) ? Yes : Look;
+        });
     }
     struct CxxSite site(const Expr* e);
     // The type a call gives back, by value or not.
@@ -287,14 +366,6 @@ struct CxxTypes {
         return k && k->borrows && !k->closure && (!k->std || k->view || k->is(CxxIs::Repointed));
     }
     static constexpr CxxSays repoints = {34, "this could make a view point at something shorter-lived where nothing follows it: assign the views one at a time, with a third variable"};
-    Vec<const StructDef*> asked; // classes being looked into, for a class that holds its own type
-    template <class F> bool look_into(const Type* t, bool again, F&& f) {
-        if (std::ranges::contains(asked, t->sd)) return again;
-        asked.push_back(t->sd);
-        const bool r = f();
-        asked.pop_back();
-        return r;
-    }
     Vec<std::unique_ptr<CxxFnFacts>> both; // of functions with annotations and API notes
     // The field at this offset and the class that declares it, which may be a base.
     const Field* field_at(const StructDef* sd, u32 at, const CxxClass** in) {
@@ -381,37 +452,41 @@ struct CxxTypes {
         if (t->kind == TypeKind::Array) return starts_unset(t->base, depth + 1);
         if (const CxxClass* k = cls(t)) {
             if (k->is(CxxIs::Array)) return element_of(t) != t && starts_unset(element_of(t), depth + 1);
-            return k->is(CxxIs::Unset);
+            return k->is(CxxIs::Unset) || (k->is(CxxIs::Atomic) && diag_cxx_std() < 2020); // C++20 made it start at zero
         }
         return t->is_scalar();
     }
+    // The library view at this offset of a static's value.
+    const Type* view_at(const Type* t, u32 at) {
+        t = bare(t);
+        if (t->kind == TypeKind::Array) return view_at(t->base, at % max(u32(bare(t->base)->size), u32(1)));
+        if (is(t, CxxIs::Counted, CxxIs::TextView)) return at ? nullptr : t;
+        if (t->is_struct() && t->sd)
+            for (const Field& f : t->sd->fields)
+                if (f.ty && at >= f.offset && at < f.offset + f.ty->size) return view_at(f.ty, at - f.offset);
+        return nullptr;
+    }
+    // Whether a view in a static, made when compiling, says that it is longer than what it points into.
+    bool overlong(const Var* v) {
+        return std::ranges::any_of(v->relocs(), [&](const Var::Reloc& r) {
+            const Type* t = view_at(v->ty, r.offset);
+            const i64 there = r.string_index >= 0 ? i64((*p.prog_.strings)[usize(r.string_index)].size()) : r.target ? i64(r.target->ty->size) : 0;
+            i64 n = 0;
+            if (!t || usize(r.offset) + 16 > v->data().size() || t->sd->fields.empty() || !t->sd->fields[0].ty->is_ptr()) return false;
+            std::memcpy(&n, v->data().data() + r.offset + 8, sizeof n);
+            return n * i64(bare(t->sd->fields[0].ty->base)->size) > there - r.addend;
+        });
+    }
+    static constexpr CxxSays says_longer = {30, "this view says that it is longer than what it points to: leave the length out"};
     // Whether changing a value of this type can free memory.
     bool owns(const Type* t) {
-        t = bare(t);
-        while (t->kind == TypeKind::Array) t = bare(t->base);
-        const CxxClass* k = cls(t);
-        return k && !k->view && look_into(t, false, [&] { return parts_own(t, k); });
-    }
-    bool parts_own(const Type* t, const CxxClass* k) {
-        if (k->std && k->owner && !k->is(CxxIs::Inline)) return true;
-        if (k->std) {
-            bool any = false;
-            each_bound(t->sd, [&](const Type* a) { any |= owns(a); });
-            return any;
-        }
-        return k->owner || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && owns(f.ty); });
+        return any_part(t, [](const Type*, const CxxClass& k) { return k.view ? No : k.owner && !k.is(CxxIs::Inline) ? Yes : Look; });
     }
     // Whether destroying an object of this type may read what it borrows.
     bool drop_reads(const Type* t) {
-        t = bare(t);
-        while (t->kind == TypeKind::Array) t = bare(t->base);
-        const CxxClass* k = cls(t);
-        if (!k || !k->borrows || k->closure) return false;
-        if (!k->std) return !k->plain;
-        return look_into(t, false, [&] {
-            bool reads = k->is(CxxIs::Lock);
-            each_bound(t->sd, [&](const Type* a) { reads |= drop_reads(a); });
-            return reads;
+        return any_part(t, [](const Type*, const CxxClass& k) {
+            if (!k.borrows || k.closure || (!k.std && k.plain)) return No;
+            return !k.std || k.is(CxxIs::Lock) ? Yes : Look;
         });
     }
     // Whether an object reached through a const value of this type can still be changed, other than a number or an enum:
@@ -523,27 +598,17 @@ struct CxxTypes {
             || std::ranges::any_of(t->sd->bases, [&](const BaseSpec& b) { return b.ty && lends_itself(b.ty, depth + 1); }));
     }
     // Whether the type of something in it is known only when the program runs.
-    bool erases(const Type* t, int depth = 0) {
-        const CxxClass* k = cls(pointee(t));
-        if (!k || !k->std || k->is(CxxIs::Function) || depth > 6) return false;
-        bool any = k->is(CxxIs::Erased);
-        each_bound(pointee(t)->sd, [&](const Type* a) { any |= erases(a, depth + 1); });
-        return any;
+    bool erases(const Type* t) {
+        return any_part(pointee(t), [](const Type*, const CxxClass& k) { return !k.std || k.is(CxxIs::Function) ? No : k.is(CxxIs::Erased) ? Yes : Look; });
     }
     // Whether code of the program can run when an object of this type ends.
     // 'derived' also asks what an owner by pointer could hold: an object of a class derived from the one it names.
-    bool ends_with_code(const Type* t, bool derived = false, int depth = 0) {
-        t = bare(t);
-        while (t->kind == TypeKind::Array) t = bare(t->base);
-        return cls(t) && look_into(t, false, [&] { return ends_with_code(t, cls(t), derived, depth); });
-    }
-    bool ends_with_code(const Type* t, const CxxClass* k, bool derived, int depth) {
-        if (depth > 16) return true;
-        bool any = false;
-        if (derived && k->is(CxxIs::Smart, CxxIs::Shared)) each_bound(t->sd, [&](const Type* a) { any |= bare(a)->is_struct() && bare(a)->sd && bare(a)->sd->polymorphic; });
-        if (k->std) each_bound(t->sd, [&](const Type* a) { any |= ends_with_code(a, derived, depth + 1); });
-        else any = (t->sd->dtor && !t->sd->dtor->implicit && !t->sd->dtor->defaulted) || std::ranges::any_of(t->sd->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && ends_with_code(b.ty, derived, depth + 1); }) || std::ranges::any_of(t->sd->fields, [&](const Field& f) { return f.ty->kind != TypeKind::Ref && ends_with_code(f.ty, derived, depth + 1); });
-        return any;
+    bool ends_with_code(const Type* t, bool derived = false) {
+        return any_part(t, [&](const Type* t, const CxxClass& k) {
+            bool any = !k.std && t->sd->dtor && !t->sd->dtor->implicit && !t->sd->dtor->defaulted;
+            if (derived && k.is(CxxIs::Smart)) each_bound(t->sd, [&](const Type* a) { any |= bare(a)->is_struct() && bare(a)->sd && bare(a)->sd->polymorphic; });
+            return any ? Yes : Look;
+        });
     }
     bool built_in_var(const Var* v) const { return !cxx_unit.sites.contains(CxxUnit::key(v->loc)); }
     bool built_in_call(const Func* f) const { return built_in(f) || (f->cls && f->cls->sd && built_in(f->cls->sd)); }
@@ -1361,10 +1426,13 @@ struct CxxFlow {
             case ExprKind::InitList:
                 for (const Expr* x : e->args()) cxx_add(r.loans, value(x).loans);
                 return r;
-            case ExprKind::Syscall: // inline assembly: an operand given by address is an output
-                for (const Expr* x : e->args())
-                    if (const Expr* o = strip(x); o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var) st.unset.erase(o->a->var);
-                    else value(x);
+            case ExprKind::Syscall: // inline assembly: an operand given by address is an output, and one with '+' is read first
+                for (const Expr* x : e->args()) {
+                    const Expr* o = strip(x);
+                    const usize at = o->kind == ExprKind::AddrOf ? cxx_token(p.toks_, p.user_start_, o->a->loc) : 0;
+                    if (!at || (p.toks_[at - 2].kind == Tok::StrLit && p.lx_.strings[p.toks_[at - 2].str].contains('+'))) value(at ? o->a : x);
+                    if (at && o->a->kind == ExprKind::Var) st.unset.erase(o->a->var);
+                }
                 return r;
             default:
                 if (e->a) value(e->a);
@@ -1395,6 +1463,24 @@ struct CxxFlow {
                 if (!h.loan.place.root->global) return report(at, 198, "a static variable outlives what it would borrow from here: keep a std::string, or a copy of the object");
     }
     UnorderedMap<const Var*, u32> field_from; // in a constructor, the field that borrows from a parameter
+    // What a constructor keeps of its arguments: nothing tells a caller's borrows in one object apart, so each field has an
+    // argument to itself, and a field with a lifetime one that the constructor says has it.
+    void into_field(const CxxPlace& x, const CxxLoans& l, SrcLoc at) {
+        if (!fn->is_ctor || x.path.size() < 2 || !std::ranges::contains(fn->params, x.root)) return;
+        const CxxClass* in = nullptr;
+        const Field* f = field_of(x, &in);
+        for (const CxxHeld& h : l) {
+            const Var* from = h.loan.place.root;
+            if (!h.loan.place.from_caller() || from == x.root) continue;
+            of_view(h.loan.place, at);
+            if (auto [it, first] = field_from.try_emplace(from, x.path[1]); !first && it->second != x.path[1])
+                report(at, 159, "two fields borrow from " + name(from) + ", and a change through one is not seen by the other: keep one, or give each its own parameter");
+            const auto of = f && in->facts ? in->facts->field_lifetime.find(f->name) : UnorderedMap<u32, u32>::const_iterator();
+            const CxxFnFacts* said = cxx_unit.fn(fn->loc); // one that says nothing lends all it is given to every field
+            if (f && in->facts && said && !said->binds.empty() && of != in->facts->field_lifetime.end() && !(std::ranges::contains(said->binds, Pair<u32, u32>{of->second, from->name})))
+                report(at, 8, "this field has a lifetime that " + name(from) + " is not said to have: annotate the constructor with [[clang::lifetimes(name = parameter)]]");
+        }
+    }
     void store(const Expr* to, const CxxLoans& l, SrcLoc at) {
         to = strip(to);
         prove(to);
@@ -1411,12 +1497,7 @@ struct CxxFlow {
         const Vec<CxxPlace> dst = places(to, &through, &via);
         written_there(through, to->ty, via, at);
         for (const CxxPlace& x : dst) {
-            // Nothing tells a caller's borrows in one object apart, so each field has an argument to itself.
-            if (fn->is_ctor && x.path.size() >= 2 && std::ranges::contains(fn->params, x.root))
-                for (const CxxHeld& h : l)
-                    if (h.loan.place.from_caller() && h.loan.place.root != x.root)
-                        if (auto [it, first] = field_from.try_emplace(h.loan.place.root, x.path[1]); !first && it->second != x.path[1])
-                            report(at, 159, "two fields borrow from " + name(h.loan.place.root) + ", and a change through one is not seen by the other: keep one, or give each its own parameter");
+            into_field(x, l, at);
             if (x.path.empty()) set(x.root, l);
             else {
                 std::erase_if(st.moved, [&](auto& m) { return m.first.within(x); });
@@ -1709,8 +1790,15 @@ struct CxxFlow {
                 const CxxLoans holds = held(at.root);
                 // [[clang::lifetime_capture_by(this)]] can say an object of any class keeps a borrow.
                 if (!holder && at.path.empty() && !copy_of_ref(at.root)) use(holds);
-                for (const CxxHeld& y : holds)
-                    if (holder && !apart(at, y) && (y.loan.place.root != at.root || !copy_of_ref(at.root) || copy_param(at.root))) cxx_add(inner[i], {y});
+                for (CxxHeld y : holds) {
+                    if (!holder || apart(at, y)) continue;
+                    // What the caller's view refers to is not the view.
+                    if (y.loan.place.root == at.root && copy_of_ref(at.root) && !copy_param(at.root)) {
+                        if (c.std || !at.from_caller() || !(k && k->borrows)) continue;
+                        y.loan.place = y.loan.place.step(CxxPlace::target);
+                    }
+                    cxx_add(inner[i], {y});
+                }
             }
             if (holder) use(inner[i]);
         }
@@ -1990,6 +2078,7 @@ struct CxxFlow {
             if (h.loan.place.path.empty()) set(h.loan.place.root, out);
             else {
                 std::erase_if(st.moved, [&](auto& m) { return m.first.within(h.loan.place); });
+                into_field(h.loan.place, out, e->loc);
                 if (!out.empty()) keep(h.loan.place.root, out, e->loc);
             }
         }
@@ -2326,11 +2415,14 @@ struct CxxFlow {
     }
     // A string or view made from, or compared with, a pointer to text reads up to a zero.
     void texts_end(const CxxSite& x) {
-        if (!x.c.std || !x.obj || !x.obj->is(CxxIs::Text, CxxIs::TextView) || !ty.built_in_call(x.f)) return;
+        const bool text = x.obj && x.obj->is(CxxIs::Text, CxxIs::TextView);
+        if (!x.c.std || !x.obj || (!text && (!x.obj->is(CxxIs::BuildsPart) || x.obj->borrows)) || !ty.built_in_call(x.f)) return;
         for (usize i = x.first; i < x.n; ++i) {
             const Type* t = CxxTypes::bare(x.f->ty->params[i]);
             if (t->kind == TypeKind::Ref) t = CxxTypes::bare(t->base);
-            if ((!t->is_ptr() && t->kind != TypeKind::Array) || t->nullp || ends_in_zero(x.e->args()[i]) || (i + 1 < x.n && x.f->ty->params[i + 1]->is_integer())) continue;
+            if ((!t->is_ptr() && t->kind != TypeKind::Array) || t->nullp || !CxxTypes::bare(t->base)->is_arith()) continue;
+            const bool ends = ends_in_zero(x.e->args()[i]), counted = i + 1 < x.n && CxxTypes::pointee(x.f->ty->params[i + 1])->is_integer();
+            if (text ? ends || counted : ends && !(counted && x.obj->is(CxxIs::Single))) continue;
             return report(x.e->args()[i]->loc, 30, "nothing checks where the text at this raw pointer ends: use a std::string_view");
         }
     }
@@ -2910,6 +3002,7 @@ struct CxxFlow {
         const SrcLoc at = cxx_unit.sites.contains(CxxUnit::key(v->loc)) ? v->loc : s->loc;
         if (!v->is_temp && is_local(v) && !scopes.empty()) scopes.back().push_back(v);
         if (const String bad = v->is_temp || v->ty->kind == TypeKind::Ref ? String() : ty.unlisted(v->ty); !bad.empty()) report(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
+        if (ty.drops_several(v->ty)) report(at, 27, "the destructor of one of the __unsafe objects in here could free what another still borrows: hold them in variables of their own, or in one std::optional each");
         if (!ty.followed(v->ty) && !own_temp(v)) report(at, CxxTypes::not_followed);
         if (!s->expr || (v->ty->is_struct() && s->expr->kind == ExprKind::Int)) {
             st.held.erase(v);
@@ -3257,7 +3350,7 @@ struct CxxFlow {
     u64 given_back = 0; // the parameters a result has borrowed from, from the first that is not the result itself
     // Leaves for the callers which arguments the result borrows from.
     void lends(const Type* result) {
-        if (frame || cxx_gave_up || (fn->cls && fn->cls->sd->is_closure)) return;
+        if (frame || cxx_gave_up || fn->is_ctor || (fn->cls && fn->cls->sd->is_closure)) return; // an object keeps what it was built from
         if (const CxxClass* k = ty.cls(result); k && cxx_unit.coroutine_types.contains(k->name)) return; // its frame keeps them all
         // What a view behind a reference refers to is not known here.
         for (usize i = 0, at = 0; i < fn->params.size(); ++i)
@@ -3265,12 +3358,22 @@ struct CxxFlow {
                 given_back |= u64(v && v->ty->kind != TypeKind::Struct && !copy_param(v) && ty.borrows(CxxTypes::pointee(v->ty))) << min(at++, usize(63));
         cxx_unit.returned[fn] = given_back;
     }
+    // Callers keep alive what a view refers to, and not the view: a method may hand out a reference to its object's own field,
+    // which its caller sees made, and nothing else may hand on a borrow taken through a reference to a view.
+    void of_view(const CxxPlace& x, SrcLoc at) {
+        const CxxClass* k = x.root->ty->kind == TypeKind::Struct ? nullptr : ty.cls(CxxTypes::pointee(x.root->ty));
+        if (!k || k->std || k->closure || copy_param(x.root) || x.path.size() < 2 || !ty.view_class(CxxTypes::pointee(x.root->ty)->sd) || (k->facts && !k->facts->lifetimes.empty())) return;
+        if (x.root->name != S_this) report(at, 6, "what " + name(x.root) + " refers to may be a temporary view: take the view itself, without the '&'");
+        else if (fn->ty->base->kind != TypeKind::Ref && std::ranges::find(x.path.begin() + 1, x.path.end(), u32(CxxPlace::target)) == x.path.end())
+            report(at, 5, "this points into the view object itself, which may end before what it refers to: return the value");
+    }
     void returns(const CxxLoans& l, SrcLoc at) {
         use(l);
         for (const CxxHeld& h : l) {
             const Var* v = h.loan.place.root;
             for (usize i = 0, at = 0; i < fn->params.size(); ++i)
                 if (fn->params[i] != ret) given_back |= u64(fn->params[i] == v) << min(at++, usize(63));
+            if (h.end == CxxEnd::Live && h.loan.place.from_caller()) of_view(h.loan.place, at);
             if (h.end == CxxEnd::Live && h.loan.place.from_caller() && !lent(v)) report(at, 215, "callers do not know that the result borrows from " + name(v) + ": annotate that parameter [[clang::lifetimebound]]");
             if (h.end == CxxEnd::Live && is_local(v) && !h.loan.place.from_caller())
                 report(h.loan.at.line ? h.loan.at : at, 215, "this returns a borrow of " + name(v) + ", which is destroyed when the function returns: return the value itself");

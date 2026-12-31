@@ -12,15 +12,10 @@ replay/cases/protobuf-move-extension/good.cpp the loop says != size() only, whic
 replay/cases/tensorflow-gif-color-map/good.cpp
 replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/bad/argv01-escape.cpp
-spike/bad/asm-uninitialized-input.cpp
-spike/bad/b122-s-literal-op-explicit.cpp
 spike/bad/b147-range-for-cow-begin.cpp
-spike/bad/b148-assume-attr.cpp
 spike/bad/b193-generic-comparator-writable-views.cpp
 spike/bad/b207-heap-comparator-writes-one-reads-other.cpp
 spike/bad/b208-remove-if-writable-views.cpp
-spike/bad/b46-undef-hardening.cpp
 spike/bad/b64-copy-onto-self.cpp
 spike/bad/b67-sink-variable.cpp
 spike/bad/bounds-not-proven.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
@@ -33,64 +28,15 @@ spike/bad/container-arg-13-count-if.cpp
 spike/bad/coro-iterator-of-temporary-generator.cpp
 spike/bad/expected-arrow-after-unexpected.cpp
 spike/bad/fwdref-14-unsafe-callee.cpp
-spike/bad/io-fcntl-dupfd.cpp
-spike/bad/io-fcntl-setfl-pointer.cpp
-spike/bad/io-signal-old-handler.cpp
-spike/bad/locale-03-global.cpp
-spike/bad/lp-ctor-store-unbound.cpp
 spike/bad/merge-11-pair-of-views.cpp
-spike/bad/nested-std-too-deep.cpp
-spike/bad/own03-checked-copy-of-storage.cpp
-spike/bad/own06-owner-of-views.cpp
-spike/bad/own09-nontmpl-owner-of-view.cpp
-spike/bad/own10-outofline-default-copy.cpp
-spike/bad/own17-tmpl-outofline-default-move.cpp
-spike/bad/own25-rt2-a19.cpp
-spike/bad/owner-38-member-pointer-field.cpp
 spike/bad/r13-enum-switch-falls-out.cpp
-spike/bad/r13-huge-precision.cpp
-spike/bad/r13-this-targets.cpp
-spike/bad/r13-unset-atomic-cxx17.cpp
 spike/bad/r14-sink-ss03.cpp
 spike/bad/r14-sink-ss05.cpp
-spike/bad/r20-h_agg_cstr_n.cpp
-spike/bad/r20-h_opt_inplace_brace.cpp
-spike/bad/r20-u_optional_inplace_ptr_n.cpp
-spike/bad/r22-b-global-operator.cpp
-spike/bad/r22-d-view-repoint-op.cpp
-spike/bad/r22-d-view-repoint-reset.cpp
-spike/bad/r22-e-owner-keeps-view.cpp
-spike/bad/r23-b-global-const-pointer.cpp
-spike/bad/r23-b-static-member-pointer.cpp
-spike/bad/r23-b-static-member-through-object.cpp
-spike/bad/r8-u40.cpp
-spike/bad/r8-v01.cpp
-spike/bad/r8-v12.cpp
-spike/bad/re2ask03-03-lifetime-group.cpp
-spike/bad/re2ask03-05-everything.cpp
-spike/bad/re2ask04-07-inner-class.cpp
-spike/bad/scx0006.cpp
-spike/bad/scx0027.cpp
-spike/bad/scx0225.cpp
-spike/bad/stable-overlong-view.cpp
-spike/bad/static-struct-unique-ptr-field.cpp
-spike/bad/static-struct-virtual.cpp
-spike/bad/std-duration-cast-float.cpp
-spike/bad/string-literal-element-pointer-var.cpp
-spike/bad/trusted-10-checked-member-raw-field.cpp
-spike/bad/trusted-19-checked-member-unsafe-field.cpp
 spike/bad/trusted-232-cb-t-span-iter.cpp
 spike/bad/trusted-291-r6-h227-member-cb-generic-lambda.cpp
 spike/bad/trusted-319-r7-vec_range_ctor_short.cpp
 spike/bad/trusted-400-r9-l10-uptr-base-from-ternary.cpp
-spike/bad/trusted-45-unsafe-only-on-definition.cpp
-spike/bad/trusted-58-template-unsafe-only-on-definition.cpp
-spike/bad/trusted-59-class-template-member-unsafe-out-of-line.cpp
-spike/bad/trusted-623-vector-field-destructing-elements.cpp
 spike/bad/trusted-r6-scalar-build.cpp
-spike/bad/view-method-04-view-of-scalar-field.cpp
-spike/bad/view-method-07-unsafe-later-decl.cpp
-spike/bad/view-param-07-view-class-ctor.cpp
 spike/bad/view-this-06-lambda_this.cpp
 spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
 spike/good/capture-by-push.cpp
@@ -121,6 +67,7 @@ spike/good/view-copied-out.cpp
 spike/trap/expected-deref-error.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/std-iter-swap-end.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/std-result-cxx17-temp-deref.cpp it traps when it runs, and --strict says so when it compiles
+spike/trap/t-builtin-assume-false.cpp it traps when it runs, and --strict says so when it compiles: write if (!condition) std::abort()
 spike/trap/t-builtin-unreachable.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/t05-end-deref.cpp it traps when it runs, and --strict says so when it compiles
 spike/trap/t06-iter-arith.cpp it traps when it runs, and --strict says so when it compiles

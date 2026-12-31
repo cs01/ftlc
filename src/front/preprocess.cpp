@@ -3647,6 +3647,7 @@ struct Preprocessor {
                 }
             if (strict_rules && !lex_options.cxx) [[unlikely]]
                 strict_macro_change(name, name_loc, false);
+            if (strict_cxx) [[unlikely]] strict_cxx_macro(name, name_loc, false);
             if (strict_directives) [[unlikely]]
                 redefinition_check(name_loc, name, m);
             unit_change(name);
@@ -3665,6 +3666,7 @@ struct Preprocessor {
             Macro* m = macros.find(name);
             if (strict_rules && m && lex_options.cxx) strict_undef(name, loc, m->body);
             if (strict_rules && !lex_options.cxx) strict_macro_change(name, loc, true);
+            if (strict_cxx) [[unlikely]] strict_cxx_macro(name, loc, true);
             Tok k = !m || m->body.size() != 1 ? Tok::Ident : m->body[0].kind;
             if ((k != Tok::KwInline && k != Tok::KwConst && k != Tok::KwSigned && k != Tok::KwVolatile)
                 || !interner().name(name).starts_with("__")) {
@@ -3715,7 +3717,7 @@ struct Preprocessor {
         } else if (d == "warning") {
             if (strict_directives) pp_message(loc, 1, "#warning " + directive_text());
             skip_line();
-        } else if (d == "pragma" && strict_safe && strict_pragma(loc)) {
+        } else if (d == "pragma" && (strict_safe || strict_cxx) && strict_pragma(loc)) {
             skip_line();
         } else if (d == "pragma" && !at_line_end() && in[i].kind == Tok::Ident && pp_message_pragma()) {
             skip_line();
@@ -4348,7 +4350,7 @@ struct Preprocessor {
             while (!s.empty() && (s[0] == ' ' || s[0] == '\t')) s.remove_prefix(1);
         };
         skip_space();
-        if (strict_safe && strict_pragma_operator(seq[k], s)) [[unlikely]] {
+        if ((strict_safe || strict_cxx) && strict_pragma_operator(seq[k], s)) [[unlikely]] {
             k += 3;
             return true;
         }
@@ -5115,11 +5117,15 @@ struct Preprocessor {
         if (safe_c && word(2) == "types" && !frames.empty() && cur_file != frames[0].file) return true;
         if (safe_c)
             error(loc, "'#pragma clang safe_c {}' annotates a header, not the file being compiled", String(word(2)));
-        else return strict_pragma_refused(loc, a, b);
+        else return strict_pragma_refused(loc, a, b, word(2), word(2).empty() || in[i + 3].line_start || in[i + 3].kind != Tok::StrLit ? StringView() : lx.strings[in[i + 3].str]);
         return true;
     }
     // Only pragmas known to change nothing the checks rely on: any other one, and one nobody has heard of, is refused.
-    bool strict_pragma_refused(SrcLoc loc, StringView a, StringView b) {
+    bool strict_pragma_refused(SrcLoc loc, StringView a, StringView b, StringView how, StringView group) {
+        // The warnings about views misread them, and no rule depends on them.
+        static constexpr StringView misread[] = {"-Wdangling", "-Wreturn-stack-address", "-Wreturn-local-addr"};
+        if (strict_cxx && b == "diagnostic" && (how == "ignored" || how == "warning") && std::ranges::none_of(misread, [&](StringView w) { return group.starts_with(w); }))
+            return strict_error(loc, SafeC::TurnsOffChecks, "'#pragma {} diagnostic' may not turn an error into a warning, or off: fix what it is about", String(a)), true;
         static constexpr StringView alone[] = {"once", "mark", "region", "endregion", "message", "STDC", "pack", "unused", "push_macro", "pop_macro",
                                                "unroll", "nounroll"};
         static constexpr StringView owned[] = {"diagnostic", "safe_c", "assume_nonnull", "loop", "system_header", "poison", "warning", "error",
@@ -5144,7 +5150,8 @@ struct Preprocessor {
         };
         const StringView a = word(), b = word();
         if (a == "clang" && b == "safe_c") return error(loc, "'_Pragma' can't say '{}': write '#pragma' at the top of a header", String(a) + " " + String(b)), true;
-        return strict_pragma_refused(loc, a, b);
+        const StringView how = word();
+        return strict_pragma_refused(loc, a, b, how, s.empty() ? s : s.substr(1));
     }
     void include_file(SrcLoc loc, i32 f) {
         if (f == ProgramFiles::EmptyName) fatal(loc, "empty file name in #include");
