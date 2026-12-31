@@ -695,7 +695,7 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
             if (fn->params[i].empty()) continue;
             auto* pd = arena().make<StrictDecl>();
             pd->type = fn->params[i], pd->name = fn->vars[i]->name, pd->loc = d->loc;
-            strict_.vars[fn->vars[i]] = pd;
+            strict_.vars[fn->vars[i]] = pd, strict_.new_vars.push_back(pd);
         }
         return strict_show("function", String(interner().name(f->name)), d->loc, d);
     }
@@ -706,6 +706,7 @@ void Parser::strict_declared(EntryKind kind, void* p, i64* value, Vec<Var*>* par
         StrictDecl*& slot = strict_.vars[static_cast<Var*>(p)];
         if (slot && slot != d) StrictMerge().decl(*d, *slot);
         slot = d;
+        strict_.new_vars.push_back(d);
         strict_show(static_cast<Var*>(p)->global ? "global" : "local", String(interner().name(d->name)), d->loc, d);
     } else if (kind == EntryKind::Type && value) {
         // Bits below 8 are Entry's own: see c_const_typedef.

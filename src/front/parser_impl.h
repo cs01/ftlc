@@ -2198,16 +2198,16 @@ class Parser : TokenCursor, ParseState, SoftState {
     void check_moves(Func* f);
     void strict_check_function(Func* f, Stmt* body);
     void strict_ban_function(Func* f, Stmt* body);
-    void strict_null_function(Func* f, Stmt* body);
+    struct FlowBuilder;
+    void strict_null_function(Func* f, Stmt* body, const FlowBuilder& graph);
     // The body as a control-flow graph (flow_graph.cpp), built only for --flow-dump and plugins that analyze.
     void flow_function(Func* f, Stmt* body);
-    struct FlowBuilder;
     friend class Plugin::Annotations;
     Vec<const Plugin::Plugin*> analyzers_;
     void strict_null_end();
     void strict_null_list(const Expr* written, const Expr* checked);
     void strict_null_static(const Var* v, const Type* t, const Expr* init, SrcLoc loc);
-    void strict_bounds_function(Func* f, Stmt* body);
+    void strict_bounds_function(Func* f, Stmt* body, const FlowBuilder& graph);
     struct BoundsBase;
     struct BoundsRules;
     struct BoundsPairs;

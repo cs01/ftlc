@@ -291,17 +291,18 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         State s;
         return s.live = false, s;
     }
+    // The state keeps something for later that is said with v.
+    bool waits(u32 v) const {
+        // What the arms of a '?:' said of the whole.
+        return any_of(st->vals.all, [&](const auto& x) { return is(x.first, EK::Choose) && known[v].a == operand(x.first, 1); })
+            || any_of(st->zeros, [&](const Zero& z) { return z.pos == v || z.cond == v; })
+            || any_of(st->frozen, [&](const Frozen& x) { return contains_term(x.cnt, v); })
+            || any_of(st->postponed, [&](const Postponed& x) { return contains_term(x.p.off, v) || contains_term(x.p.cnt, v); })
+            || any_of(st->vals.all, [&](const auto& x) { return contains_term(x.second.n, v) || contains_term(x.second.p.off, v) || contains_term(x.second.p.cnt, v); })
+            || any_of(st->tests.all, [&](const auto& x) { return contains_term(x.second.a, v) || contains_term(x.second.b, v) || contains_term(x.second.off, v); });
+    }
     // The values of expressions that are over: nothing asks for them again.
     void sweep_over() {
-        const auto waits = [&](u32 v) {
-            // What the arms of a '?:' said of the whole.
-            return any_of(st->vals.all, [&](const auto& x) { return is(x.first, EK::Choose) && known[v].a == operand(x.first, 1); })
-                || any_of(st->zeros, [&](const Zero& z) { return z.pos == v || z.cond == v; })
-                || any_of(st->frozen, [&](const Frozen& x) { return contains_term(x.cnt, v); })
-                || any_of(st->postponed, [&](const Postponed& x) { return contains_term(x.p.off, v) || contains_term(x.p.cnt, v); })
-                || any_of(st->vals.all, [&](const auto& x) { return contains_term(x.second.n, v) || contains_term(x.second.p.off, v) || contains_term(x.second.p.cnt, v); })
-                || any_of(st->tests.all, [&](const auto& x) { return contains_term(x.second.a, v) || contains_term(x.second.b, v) || contains_term(x.second.off, v); });
-        };
         sweep([&](u32 v) { return (known[v].kind == Known::Tmp || known[v].kind == Known::Hold || known[v].kind == Known::Spare) && !waits(v); });
     }
 
@@ -1447,7 +1448,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             }
             case EK::Update: return hold_all(), update(e, take(on[0]).at);
             case EK::Take: return hold_all(), take_out(e, expr(on[0]), take(on[0]).at);
-            case EK::Init: return hold_all(), braced(e, on), Val{};
+            case EK::Init: return hold_all(), braced(e, on), take(on[0]), Val{};
             case EK::Call: return called(e, on);
             case EK::Merge: return merged(e);
             case EK::Decl: return declare(s.node.var()), Val{};
@@ -1472,8 +1473,21 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         if (t.base || t.text_a) st->tests.set(now, std::move(t));
         return v;
     }
+    // Nothing names these variables again, and what followed from them for others is said already. Without this a long
+    // function's state grows with every block it has left.
+    void scope_over(Span<const Var* const> vars) {
+        if (!st->live || !st->vals.all.empty()) return; // the value of a '({ ... })' may still be said with them
+        for (const Var* v : vars)
+            if (auto at = roots.find(v); at != roots.end()) numbers_over(at->second);
+    }
+    void numbers_over(u32 at) {
+        for (Known::Kind k : {Known::Num, Known::Off, Known::Cnt, Known::Len})
+            if (const u32 v = made(k, at, 0); v && !waits(v)) kill(v);
+        for (u32 k : Vec<u32>(places[at].kids)) numbers_over(k);
+    }
     void step(u32 i, BoundsState& state, bool last) {
         const Element& s = in.elements[i];
+        if (s.kind == EK::ScopeEnd) at_state(state), scope_over(in.locals_of(s));
         if (scope(s)) return;
         at_state(state), settled = last, now = i;
         if (s.stmt != st->stmt) st->stmt = s.stmt, sweep_over();
@@ -1546,13 +1560,9 @@ bool Parser::strict_declared_outside(u32 line) const {
     return !(diag_line_file(strict_.last_line, &own, &at) && own && StringView(own) == file);
 }
 
-void Parser::strict_bounds_function(Func* f, Stmt* body) {
+void Parser::strict_bounds_function(Func* f, Stmt* body, const FlowBuilder& graph) {
     if (diag_line_in_system_header(f->loc.line)) return;
-    FlowGraph g;
-    FlowBuilder graph{*this, f, g};
-    graph.as_written = true;
-    graph.function(body);
-    const Plugin::FunctionIn in = g.view(f, body, nullptr);
+    const Plugin::FunctionIn in = graph.g.view(f, body, nullptr);
     StrictBounds b{{{{{}, *this, f}}}, in, graph};
     b.unsafe_fn = strict_unsafe(f);
     b.proven = !strict_flag(f, Ann::BoundsUnproven) && !strict_flag(f, Ann::NoBoundsChecks)

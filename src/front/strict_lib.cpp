@@ -55,8 +55,8 @@ struct LibCheck {
         return e && ((e->kind == ExprKind::Var && e->var->name == name) || mentions(e->a, name) || mentions(e->b, name));
     }
     void find_counts() {
-        for (const auto& [v, d] : p.strict_.vars)
-            count_exprs(d, [&](const Expr* e) { names(e); });
+        for (const StrictDecl* d : p.strict_.new_vars) count_exprs(d, [&](const Expr* e) { names(e); });
+        p.strict_.new_vars.clear();
     }
     void names(const Expr* e) {
         if (!e) return;

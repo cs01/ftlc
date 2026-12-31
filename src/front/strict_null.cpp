@@ -388,7 +388,7 @@ struct NullFlow {
             const u8 x = a.null[i], y = b.at(u32(i));
             a.null[i] = x == y ? x : u8(may_be_null(x) || may_be_null(y) ? MayBeNull : NullUnknown);
         }
-        erase_if(a.same, [&](const PlacePair& x) { return !contains(b.same, x); });
+        if (a.same != b.same) erase_if(a.same, [&](const PlacePair& x) { return !std::ranges::binary_search(b.same, x); });
         erase_if(a.to, [&](const PlacePair& x) { return !contains(b.to, x); });
         for (Implied& x : a.flags) {
             auto y = find(b.flags, x.flag, &Implied::flag);
@@ -656,8 +656,10 @@ struct NullFlow {
         if (!followed(at)) return;
         if (ptr) {
             st->set(at, stored(v));
+            const isize before = isize(st->same.size());
             for (u32 q : v.names) st->same.push_back({min(q, at), max(q, at)});
-            sort(st->same);
+            std::sort(st->same.begin() + before, st->same.end());
+            std::inplace_merge(st->same.begin(), st->same.begin() + before, st->same.end());
             st->same.erase(std::unique(st->same.begin(), st->same.end()), st->same.end());
             if (v.obj && fixed(v.obj)) st->to.push_back({at, v.obj}), sort(st->to);
         }
@@ -1229,16 +1231,12 @@ static void null_analyze(const Plugin::FunctionIn& in, Plugin::Diags& out) {
     in.annotations->tables().takes_null[f] = takes;
 }
 
-void Parser::strict_null_function(Func* f, Stmt* body) {
+void Parser::strict_null_function(Func* f, Stmt* body, const FlowBuilder& graph) {
     // What the parser made of a statement with an error in it says nothing about the pointers.
     if (strict_unsafe(f) || f->body_errors) return;
-    FlowGraph g;
-    FlowBuilder b{*this, f, g};
-    b.as_written = true;
-    b.function(body);
     Plugin::Annotations notes(*this);
     Plugin::Diags out;
-    null_analyze(g.view(f, body, &notes), out);
+    null_analyze(graph.g.view(f, body, &notes), out);
     Plugin::report(nullptr, out.messages, f->loc);
 }
 

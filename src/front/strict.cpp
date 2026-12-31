@@ -11,10 +11,15 @@ void Parser::strict_check_function(Func* f, Stmt* body) {
     if (soft_depth > 0 || !f || !body) return;
     // Each rule family has its own file and walks the body itself.
     strict_ban_function(f, body);
-    strict_null_function(f, body);
+    // Null and bounds ask the same questions of a branch, so they share a graph. Ownership settles a '&&' as a whole and builds its own.
+    FlowGraph g;
+    FlowBuilder graph{*this, f, g};
+    graph.as_written = true;
+    graph.function(body);
+    strict_null_function(f, body, graph);
     strict_tags_function(f, body);
     strict_init_function(f, body);
-    if (!strict_bounds_off) strict_bounds_function(f, body);
+    if (!strict_bounds_off) strict_bounds_function(f, body, graph);
     strict_library_function(f, body);
     strict_callback_function(f, body);
     strict_own_function(f, body);

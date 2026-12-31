@@ -85,9 +85,46 @@ struct OwnFields {
         return j;
     }
 };
+// By variable, sorted. Every branch copies the state, so a table is shared until one of its owners writes to it. A loop
+// over one may write the entries it has, and must not add any.
+template <class T>
+class OwnTable {
+public:
+    using Rows = Vec<Pair<OwnV, T>>;
+    auto begin() const { return all().begin(); }
+    auto end() const { return all().end(); }
+    usize size() const { return all().size(); }
+    auto find(OwnV v) const {
+        auto it = place(v);
+        return it != end() && it->first == v ? it : end();
+    }
+    T& operator[](OwnV v) {
+        const isize at = place(v) - begin();
+        if (!rows) rows = std::make_shared<Rows>();
+        else if (rows.use_count() > 1) rows = std::make_shared<Rows>(*rows);
+        auto it = rows->begin() + at;
+        if (it == rows->end() || it->first != v) it = rows->insert(it, {v, T{}});
+        return it->second;
+    }
+    void erase(OwnV v) {
+        if (find(v) == end()) return;
+        (*this)[v];
+        rows->erase(rows->begin() + (place(v) - begin()));
+    }
+    bool shares(const OwnTable& o) const { return rows == o.rows; }
+    bool operator==(const OwnTable& o) const { return shares(o) || all() == o.all(); }
+
+private:
+    Shared<Rows> rows;
+    const Rows& all() const {
+        static const Rows none;
+        return rows ? *rows : none;
+    }
+    auto place(OwnV v) const { return std::ranges::lower_bound(all(), v, {}, &Pair<OwnV, T>::first); }
+};
 struct OwnState {
-    OrderedMap<OwnV, Shared<const OwnNode>> n;
-    OrderedMap<OwnV, OwnFields> f; // by struct variable, or by the pointer variable that reaches the struct
+    OwnTable<Shared<const OwnNode>> n;
+    OwnTable<OwnFields> f; // by struct variable, or by the pointer variable that reaches the struct
     Vec<const Var*> held;
     bool ended = false; // an error, or a call that does not come back: no path goes on from here
 };
@@ -189,7 +226,7 @@ struct OwnFlow {
     void put(OwnV v, OwnNode n) {
         // An owner known null points to nothing, so none of its fields owns anything.
         if (n.k == OwnNode::Own && n.null)
-            if (auto it = s->f.find(v); it != s->f.end()) it->second = {}, it->second.all_empty = true;
+            if (s->f.find(v) != s->f.end()) s->f[v] = OwnFields{true, {}};
         put(*s, v, std::move(n));
     }
     template <class F>
@@ -198,7 +235,7 @@ struct OwnFlow {
         if (it == st.n.end()) return;
         OwnNode n = *it->second;
         change(n);
-        it->second = std::make_shared<const OwnNode>(std::move(n));
+        st.n[v] = std::make_shared<const OwnNode>(std::move(n));
     }
     template <class F>
     void edit(OwnV v, F&& change) { edit(*s, v, change); }
