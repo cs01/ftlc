@@ -62,6 +62,7 @@ static bool unsafe_at(const Vec<LexResult::StrictRec>& recs, usize at) {
 // Whether the code that ends just before tokens[at] is inside __unsafe: walks
 // back over the statement it is in, then over each statement around that one.
 // inside: tokens[at - 1] belongs to that code, so a '}' there does not end the statement before it.
+// An 'else' leads back to its 'if': what stands between them is the other branch, whose __unsafe says nothing of this one.
 // For tokens that are still being read; covered_by_unsafe is the same for a whole file.
 static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>& recs, usize from, usize at, bool inside) {
     const auto first_unsafe = std::ranges::find_if(recs, [](const LexResult::StrictRec& r) { return Ann(r.kind) == Ann::Unsafe; });
@@ -79,9 +80,12 @@ static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>&
         return k;
     };
     bool first = inside;
+    int elses = 0; // those passed whose 'if' is still ahead
     while (k > lowest) {
         --k;
         Tok kd = t[k].kind;
+        if (here && kd == Tok::KwElse) ++elses;
+        if (here && kd == Tok::KwIf && elses) --elses;
         if (closes(kd)) {
             // 'else' continues the statement the block before it belongs to.
             if (kd == Tok::RBrace && !first && t[k + 1].kind != Tok::KwElse) {
@@ -90,22 +94,24 @@ static bool covered_so_far(const Vec<Token>& t, const Vec<LexResult::StrictRec>&
             }
             k = open_of(k);
         } else if (opens(kd)) {
-            here = true;
+            here = true, elses = 0;
         } else if (kd == Tok::Semi && t[k + 1].kind != Tok::KwElse) {
             here = false;
         }
         first = false;
-        if (here && unsafe_at(recs, k)) return true;
+        if (here && !elses && unsafe_at(recs, k)) return true;
     }
     return false;
 }
 
 // The last token of the statement or declaration that starts at tokens[at], or at - 1 if there is none.
 static usize unsafe_end(const Vec<Token>& t, usize at) {
+    int ifs = 0; // those of the statement that may still get an 'else'
     for (usize i = at; i < t.size(); ++i) {
         const Tok k = t[i].kind;
         if (closes(k) || k == Tok::Eof) return i - 1;
-        const auto goes_on = [&] { return i + 1 < t.size() && t[i + 1].kind == Tok::KwElse; };
+        ifs += (k == Tok::KwIf) - (k == Tok::KwElse);
+        const auto goes_on = [&] { return ifs && i + 1 < t.size() && t[i + 1].kind == Tok::KwElse; };
         if (k == Tok::Semi) {
             if (i == at) return at - 1;
             if (!goes_on()) return i;
@@ -814,6 +820,19 @@ struct PreReader {
     }
 };
 
+// A struct whose last array has no length of its own, here or in the struct at its end. The struct's size leaves the elements
+// out, so a copy has the count and not what it counts: such a struct is never a value, only what a pointer points to.
+static bool open_ended(const Type* t) {
+    while (t->kind == TypeKind::Struct && t->sd && !t->sd->fields.empty()) t = t->sd->fields.back().ty;
+    return t->kind == TypeKind::Array && t->count == Type::unknown_count;
+}
+static void refuse_open_value(SrcLoc loc, const Type* t) {
+    if (t->kind == TypeKind::Struct && open_ended(t))
+        strict_error(loc, SafeC::LengthUnknown,
+                     "'{}' ends in an array whose elements a copy would leave out, so it can't be assigned, passed or returned: use a pointer to it",
+                     Types::display(t));
+}
+
 // Called for each declaration of f, before it is merged with the ones before.
 void Parser::strict_function(Func* f, usize from) {
     if (in_runtime() || soft_depth) return;
@@ -826,6 +845,10 @@ void Parser::strict_function(Func* f, usize from) {
         }
     strict_own().declare(f, from, d);
     if (diag_line_in_system_header(loc.line)) return;
+    if (strict_rules) {
+        refuse_open_value(loc, f->ty->base);
+        for (const Type* t : f->ty->params) refuse_open_value(loc, t->kind == TypeKind::Ref ? t->base : t); // how a large struct is passed
+    }
     const String name(interner().name(f->name));
     const bool body = is(Tok::LBrace), in_unsafe = unsafe_at(lx_.strict_recs, from);
 
@@ -1945,6 +1968,7 @@ void Parser::strict_format(const Vec<Expr*>& args, usize fmt, usize first, bool 
                 strict_error(args[next]->loc.line ? args[next]->loc : loc, SafeC::FormatString,
                              "{}", "'%ls' reads wide characters until a terminator, and nothing shows this has one: "
                              "convert the text to 'char' first, or write its characters with 'fputwc'");
+            if (i < f.size() && f[i] == 's' && next < args.size()) strict_.texts.insert(strip(args[next]));
             const Expr* text = star && i < f.size() && f[i] == 's' && next < args.size() ? args[next] : nullptr;
             ++next;
             if (text && strip(text)->kind != ExprKind::Str) {
@@ -2675,8 +2699,25 @@ struct Parser::StrictBody {
     }
 };
 
+void Parser::strict_open_values(const Stmt* body) {
+    UnorderedSet<const Expr*> declared;
+    const auto value = [](const Expr* e) { refuse_open_value(e->loc, e->ty); };
+    EachExpr{[&](const Expr* e) {
+        // A braced list in a declaration makes the object itself, as it does for the temporary behind a compound literal.
+        if (e->kind == ExprKind::Assign && !(e->b->kind == ExprKind::InitList && (declared.contains(e) || (e->a->kind == ExprKind::Var && e->a->var->is_temp)))) refuse_open_value(e->loc, e->a->ty);
+        if (e->kind != ExprKind::Call) return;
+        value(e);
+        for (const Expr* a : e->args()) value(a);
+    }, {}, [&](const Stmt* s) {
+        if (s->kind == StmtKind::Decl && s->expr) declared.insert(s->expr);
+        if (s->kind == StmtKind::Return && s->expr) value(s->expr);
+    }}.stmt(body);
+}
+
 void Parser::strict_ban_function(Func* f, Stmt* body) {
-    if (!strict_rules || in_runtime() || strict_unsafe(f) || diag_line_in_system_header(f->def_loc.line)) return;
+    if (!strict_rules || in_runtime() || diag_line_in_system_header(f->def_loc.line)) return;
+    strict_open_values(body);
+    if (strict_unsafe(f)) return;
     StrictBody b{*this, f, {}, {}};
     b.run(body);
     strict_promise_body(f, body);

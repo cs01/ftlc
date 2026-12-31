@@ -199,6 +199,7 @@ struct StrictTables {
     // What a body does with a string parameter: whether anything may keep it once
     // the call is over, and the parameters it is passed on to.
     UnorderedSet<const Expr*> star_texts, va_moves; // printed by '%.*s', so read for as long as a number says
+    UnorderedSet<const Expr*> texts;                // printed by any '%s'
     UnorderedSet<const Expr*> asm_reads;  // '+' operands
     // The tree writes '&*p' as 'p', '&a[1]' as 'a + 1' and 'a->x' as 'a[0].x'. The rules need to know which was written.
     struct Address {

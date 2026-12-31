@@ -78,12 +78,15 @@ struct Parser::BoundsPairs : Parser::BoundsRules {
         } else if (n.var && !n.var->global) {
             g.vars.push_back(n.var);
             auto see = [&](usize i, const Var* w) {
+                if (!w->ty->is_ptr()) return;
                 const StrictDecl* d = p.strict_ann(w);
-                const StrictNote* c = d ? count_note(&d->type) : nullptr;
-                if (!c) return;
+                const Said s = said_var(w, d ? &d->type : nullptr);
                 Vec<const Var*> all;
-                for (const Expr* e : c->exprs)
-                    if (bare(e)->kind != ExprKind::Deref) vars_in(e, all);
+                const auto names = [&](const Expr* e) {
+                    if (e && bare(e)->kind != ExprKind::Deref) vars_in(e, all);
+                };
+                if (!s.note) names(s.count);
+                else for (const Expr* e : s.note->exprs) names(e);
                 if (all.empty()) return;
                 for (const Var*& v : all)
                     if (const int k = p.strict_param_index(v); k >= 0 && !contains(f->params, v) && usize(k) + f->hidden < f->params.size())
