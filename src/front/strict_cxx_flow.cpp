@@ -2863,6 +2863,7 @@ struct CxxFlow {
             case StmtKind::Block: return block(s);
             case StmtKind::Decl: return declare(s);
             case StmtKind::Expr: case StmtKind::Empty: // a deduced result is stored by an empty statement
+                if (!s->expr) return; // ';'
                 value(s->expr);
                 if (fn->is_ctor) built_empty(s->expr);
                 if (ret) empty_result(s->expr);
