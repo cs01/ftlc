@@ -880,6 +880,8 @@ struct CxxRules {
                 else if (const Type* t = CxxTypes::pointee(e->var->ty); e->var->global && !ty.built_in_var(e->var) && diag_line_in_system_header(e->var->loc.line)
                     && (ty.borrows(e->var->ty->kind == TypeKind::Ptr && !CxxTypes::constant_text(e->var) ? e->var->ty : t) || t->kind == TypeKind::Ptr || !(e->var->is_const || CxxTypes::is_const(t) || (e->var->cv & Var::obj_const))))
                     report(e->loc, 47, "every thread shares this variable of a library, and nothing follows what refers to it: call a function that returns the value");
+                // The value of a constexpr local.
+                if (e->var->global && interner().name(e->var->name).starts_with("__") && ty.overlong(e->var)) report(e->loc, CxxTypes::says_longer);
                 break;
             case ExprKind::Member:
                 own_field(e);
@@ -1122,27 +1124,6 @@ static bool cxx_const_table(const Var* v, int depth = 0) {
     return std::ranges::all_of(v->relocs(), [&](const Var::Reloc& r) { return !r.target || (r.addend == 0 && cxx_const_table(r.target, depth + 1)); });
 }
 
-// The library view at this offset of a static's value.
-static const Type* cxx_view_at(CxxTypes& ty, const Type* t, u32 at) {
-    t = CxxTypes::bare(t);
-    if (t->kind == TypeKind::Array) return cxx_view_at(ty, t->base, at % max(u32(CxxTypes::bare(t->base)->size), u32(1)));
-    if (ty.is(t, CxxIs::Counted, CxxIs::TextView)) return at ? nullptr : t;
-    if (t->is_struct() && t->sd)
-        for (const Field& f : t->sd->fields)
-            if (f.ty && at >= f.offset && at < f.offset + f.ty->size) return cxx_view_at(ty, f.ty, at - f.offset);
-    return nullptr;
-}
-// Whether a view in a static, made when compiling, says that it is longer than what it points into.
-static bool cxx_overlong(CxxTypes& ty, const Var* v, const Vec<String>& strings) {
-    return std::ranges::any_of(v->relocs(), [&](const Var::Reloc& r) {
-        const Type* t = cxx_view_at(ty, v->ty, r.offset);
-        const i64 there = r.string_index >= 0 ? i64(strings[usize(r.string_index)].size()) : r.target ? i64(r.target->ty->size) : 0;
-        i64 n = 0;
-        if (!t || usize(r.offset) + 16 > v->data().size()) return false;
-        std::memcpy(&n, v->data().data() + r.offset + 8, sizeof n);
-        return n * i64(max(ty.element_of(t)->size, 1u)) > there - r.addend;
-    });
-}
 // The field a begin() or end() takes its iterator from: its place, or -1 when it is not plain to see.
 // Whether all that says how much there is in this class asks one member of it: each is '{ return member.begin(); }' with its
 // own name. A class that says none of it is the range its library base is.
@@ -1239,7 +1220,7 @@ void Parser::strict_cxx_globals() {
         if (!inside && fixed && built.contains(v))
             say(vloc, 199, "this is built before main starts, when another global it uses may not be there yet: make it constexpr, a static in a function, or a local of main");
         if (ty.borrows(t) && !(fixed && !v->undefined && !v->tls && !cxx_unit.declared_alone.contains(v))) say(vloc, 194, "a static that points to something keeps it for the whole program: hold a value, or make it a constexpr table");
-        else if (cxx_overlong(ty, v, lx_.strings)) say(vloc, 30, "this view says that it is longer than what it points to: leave the length out");
+        else if (ty.overlong(v)) say(vloc, CxxTypes::says_longer.code, CxxTypes::says_longer.text);
         else if (!v->relocs().empty() && fixed && !cxx_const_table(v))
             say(vloc, 198, "this points to something that is not a constant table, which could change or end: point only to constants, or store an index");
         if (!fixed && !(v->tls && !v->undefined && t->is_arith()) && !(k && !v->undefined && k->is(CxxIs::Atomic)))

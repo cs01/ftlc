@@ -12,7 +12,7 @@ int b2() { std::optional<std::string> o{"ab"}; return int(o->size()); } // accep
 std::pair<std::string, int> c1(const char *p) { return std::pair<std::string, int>{p, 1}; } // refused
 std::pair<std::string, int> c2(const char *p) { return {p, 1}; } // refused
 std::pair<std::string, int> c3() { return {"ab", 1}; } // accepted
-struct K { int n; std::string_view v; };
+struct K { int n = 0; std::string_view v; };
 constexpr std::string_view d1("ab", 100); // refused
 constexpr std::string_view d2 = std::string_view("abc").substr(1); // accepted
 constexpr std::string_view d3[] = {std::string_view("ab"), std::string_view("ab", 100)}; // refused

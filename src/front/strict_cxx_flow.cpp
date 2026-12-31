@@ -437,6 +437,28 @@ struct CxxTypes {
         }
         return t->is_scalar();
     }
+    // The library view at this offset of a static's value.
+    const Type* view_at(const Type* t, u32 at) {
+        t = bare(t);
+        if (t->kind == TypeKind::Array) return view_at(t->base, at % max(u32(bare(t->base)->size), u32(1)));
+        if (is(t, CxxIs::Counted, CxxIs::TextView)) return at ? nullptr : t;
+        if (t->is_struct() && t->sd)
+            for (const Field& f : t->sd->fields)
+                if (f.ty && at >= f.offset && at < f.offset + f.ty->size) return view_at(f.ty, at - f.offset);
+        return nullptr;
+    }
+    // Whether a view in a static, made when compiling, says that it is longer than what it points into.
+    bool overlong(const Var* v) {
+        return std::ranges::any_of(v->relocs(), [&](const Var::Reloc& r) {
+            const Type* t = view_at(v->ty, r.offset);
+            const i64 there = r.string_index >= 0 ? i64((*p.prog_.strings)[usize(r.string_index)].size()) : r.target ? i64(r.target->ty->size) : 0;
+            i64 n = 0;
+            if (!t || usize(r.offset) + 16 > v->data().size() || t->sd->fields.empty() || !t->sd->fields[0].ty->is_ptr()) return false;
+            std::memcpy(&n, v->data().data() + r.offset + 8, sizeof n);
+            return n * i64(bare(t->sd->fields[0].ty->base)->size) > there - r.addend;
+        });
+    }
+    static constexpr CxxSays says_longer = {30, "this view says that it is longer than what it points to: leave the length out"};
     // Whether changing a value of this type can free memory.
     bool owns(const Type* t) {
         return any_part(t, [](const Type*, const CxxClass& k) { return k.view ? No : k.owner && !k.is(CxxIs::Inline) ? Yes : Look; });
