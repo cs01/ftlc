@@ -344,6 +344,11 @@ struct Parser::BoundsRules : Parser::BoundsBase {
     };
     static Lin times_known(const Lin& a, const Lin& b) { return constant(b) ? times(a, b.c) : constant(a) ? times(b, a.c) : unknown(); }
 
+    // A parameter whose type says what a call reaches through it.
+    static bool says_itself(const Type* t) {
+        const StructDef* sd = t->base->kind == TypeKind::Struct ? t->base->sd : nullptr;
+        return holds_text(t) || opaque(t->base) || (sd && Libc::file(interner().name(sd->name)));
+    }
     // What the call needs of its arguments.
     void may_call(const Call& c) {
         const Scope in{0, &c.numbers};
@@ -368,6 +373,13 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                 break;
             }
     }
+    // How many bytes the call reaches through an argument, if its row says that in numbers.
+    static Lin reach(const Call& c, const Libc::Memory& m, const Type* t) {
+        const auto arg = [&](i8 k) { return usize(k) < c.numbers.size() ? c.numbers[usize(k)] : unknown(); };
+        Lin n = m.kind == Libc::Memory::Fixed ? lin(m.fixed) : arg(m.size);
+        n.written |= m.kind == Libc::Memory::Fixed;
+        return m.kind == Libc::Memory::Elements ? times(n, unit_of(t)) : m.times >= 0 ? times_known(n, arg(m.times)) : n;
+    }
     void argument(const Call& c, usize i, const Type* t, const Scope& in) {
         const Expr* a = c.arg(i);
         const Ptr& x = c.ptr(i);
@@ -377,12 +389,15 @@ struct Parser::BoundsRules : Parser::BoundsBase {
         Site site;
         site.callee = c.said, site.library = c.system;
         if (s.count) site.bytes = times(length(s.count, in), s.unit);
-        if (c.lib && !(pt && !pt->levels.empty() && read(pt->levels[0], t).kind != Ptr::None))
-            for (const Libc::Size& z : c.lib->sizes)
-                if (z.ptr >= 0 && usize(z.ptr) == i && usize(z.size) < c.numbers.size()) {
-                    s.kind = Ptr::Wide, s.count = a;
-                    site.bytes = z.times >= 0 && usize(z.times) < c.numbers.size() ? times_known(c.numbers[usize(z.size)], c.numbers[usize(z.times)]) : c.numbers[usize(z.size)];
-                }
+        if (c.lib && !(pt && !pt->levels.empty() && read(pt->levels[0], t).kind != Ptr::None)) {
+            const Libc::Memory* m = Libc::memory(c.lib, i);
+            if (!m && !says_itself(t) && c.lib->ban == Libc::Ban::None) // one with a ban is refused for its reason
+                return made_up(loc, SafeC::UncheckedCall,
+                            "nothing says how much memory '{}' reaches through argument {}: call it from a small '__unsafe' function that checks it",
+                            c.said, i + 1);
+            if (m && m->kind == Libc::Memory::Text) s.kind = Ptr::Terminated;
+            else if (m && m->kind != Libc::Memory::One) s.kind = Ptr::Wide, s.count = a, site.bytes = reach(c, *m, t);
+        }
         const bool string = x.kind == Ptr::Terminated;
         if (s.kind == Ptr::Unsafe && (Libc::has(c.name, Libc::AnySize) || (string && Libc::has(c.name, Libc::TakesStrings)))) return;
         if (s.kind == Ptr::Unsafe && string && !x.literal)

@@ -33,6 +33,8 @@ podman run --rm --network none -v "$PWD:/w:ro" ftlc-llvm bash /w/strict/grow.sh 
 tail -5 "$tmp/grow"
 bun strict/lib-notes.ts > "$tmp/notes" 2>&1 || bad=1
 tail -5 "$tmp/notes"
+bun strict/libc-rows.ts > "$tmp/rows" 2>&1 || bad=1
+tail -5 "$tmp/rows"
 bun strict/count-names.ts > "$tmp/names" 2>&1 || bad=1
 tail -1 "$tmp/names"
 bun strict/suite.ts > "$tmp/c" 2>&1 &

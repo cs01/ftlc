@@ -414,7 +414,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         if (x->kind == ExprKind::FuncRef) return of.placed = false, of;
         Val v;
         v.p.kind = Ptr::Wide, v.p.known = true, v.p.off = lin(0), v.p.cnt = lin(t->size);
-        if (x->kind == ExprKind::Str) return v.p.literal = true, v;
+        if (x->kind == ExprKind::Str || p.as_wide_string_var(const_cast<Expr*>(x))) return v.p.literal = true, v;
         const Lv& l = of.at;
         v.p.obj = l.at, v.p.base = l.at, v.p.local = l.local, v.p.mem = l.from_mem, v.p.from = l.from;
         v.p.sd = l.sd, v.p.field = l.field, v.p.type = l.type, v.p.level = l.level - 1; // an array's elements carry the annotations of its own type
