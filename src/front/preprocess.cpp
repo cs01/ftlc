@@ -2958,6 +2958,7 @@ struct Preprocessor {
                 attr_plain_name(colons == String::npos ? StringView(arg) : StringView(arg).substr(colons + 2));
             if (colons != String::npos) {
                 StringView ns = attr_plain_name(StringView(arg).substr(0, colons));
+                if (strict_cxx && (ns == "clang" || ns == "gsl") && strict_cxx_reads(a)) [[unlikely]] return true;
                 return (ns == "gnu" || ns == "clang") && known_gnu_attribute(a);
             }
             static const char* const c23_attrs[] = {"nodiscard", "maybe_unused", "deprecated", "fallthrough", "noreturn",
@@ -3648,6 +3649,8 @@ struct Preprocessor {
             if (strict_rules && !lex_options.cxx) [[unlikely]]
                 strict_macro_change(name, name_loc, false);
             if (strict_cxx) [[unlikely]] strict_cxx_macro(name, name_loc, false);
+            // The headers of safe:: leave their annotations empty for a compiler that is not Clang.
+            if (strict_cxx && m.body.empty() && macros.contains(name) && interner().name(name).starts_with("SAFE_CXX_")) [[unlikely]] return;
             if (strict_directives) [[unlikely]]
                 redefinition_check(name_loc, name, m);
             unit_change(name);

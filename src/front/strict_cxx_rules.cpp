@@ -10,6 +10,13 @@ namespace Ftl {
 // ---- Called while parsing, for what the tree does not keep apart
 
 // '&' written on an object; the operand ends at pos_, the '&' is token amp.
+// Whether the function being read belongs to the built-in library, whose lines can have the numbers of the program's.
+bool Parser::strict_cxx_library() const {
+    const Func* f = fn_;
+    while (f && f->cls && f->cls->sd->is_closure && f->cls->sd->closure_of) f = f->cls->sd->closure_of;
+    return f && CxxTypes{*this, {}, {}}.built_in_call(f);
+}
+
 void Parser::strict_cxx_address(const Expr* e, usize amp) {
     if (!strict_refuses(toks_[amp].loc()) || unevaluated() || in_pattern_) return;
     const Type* of = CxxTypes::bare(e->ty);
@@ -715,12 +722,8 @@ struct CxxRules {
             t = CxxTypes::pointee(t);
             const CxxClass* k = ty.cls(t);
             if (!k || !k->is(CxxIs::Span, CxxIs::Iterator)) continue;
-            const Type* of = CxxTypes::element_of(t);
-            // std::reverse_iterator and the like are made from an iterator or a pointer.
-            for (int d = 0; d < 8; ++d)
-                if (ty.is(of, CxxIs::Iterator)) of = CxxTypes::element_of(of);
-                else if (of->kind == TypeKind::Ptr) of = of->base;
-            if (of && !CxxTypes::is_const(of) && ty.borrows(of) && k->writes && !named_views(e->args()[i]))
+            const Type* of = ty.elements(t);
+            if (!CxxTypes::is_const(of) && ty.borrows(of) && k->writes && !named_views(e->args()[i]))
                 report(e->args()[i]->loc, 118, "the function could store a view in the container this refers to, where nothing here would see it: pass the container variable itself, or a span of const");
         }
     }

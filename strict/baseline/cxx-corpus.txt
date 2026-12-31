@@ -15,13 +15,7 @@ replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known
 spike/bad/bounds-not-proven.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/bounds-proven-deque.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/bounds-proven-stack.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
-spike/bad/container-arg-13-count-if.cpp
-spike/bad/coro-iterator-of-temporary-generator.cpp
-spike/bad/trusted-232-cb-t-span-iter.cpp
-spike/bad/trusted-291-r6-h227-member-cb-generic-lambda.cpp
-spike/bad/trusted-319-r7-vec_range_ctor_short.cpp
-spike/bad/trusted-400-r9-l10-uptr-base-from-ternary.cpp
-spike/bad/trusted-r6-scalar-build.cpp
+spike/bad/trusted-r6-scalar-build.cpp the program is correct, as its first lines say: an int given by value is no borrow. Safe C++ refuses it since it dropped an exemption, and --strict accepts it
 spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
 spike/good/capture-by-push.cpp
 spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use

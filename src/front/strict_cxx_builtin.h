@@ -636,6 +636,7 @@
         }
         if (c.does(CxxAct::ShrinksTo) && args.size() > 1 && strip(args[1])->kind == ExprKind::Sub && size_of(strip(args[1])->a)) needs_element(value_quiet(args[0]).loans, e->loc);
         if (c.does(CxxAct::AssignsRange) && args.size() >= 3) {
+            converted_elements(CxxTypes::pointee(e->fn->ty->params[0]), CxxTypes::pointee(e->fn->ty->params.back()), e->loc);
             if (ty.unchecked_iterator(e->fn->ty->params.back())) report(e->loc, 144, "nothing checks that these two iterators belong to one container: add the elements in a loop");
             if (const Spot x = spot(args[args.size() - 2]), y = spot(args.back()); (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
                 report(args[args.size() - 2]->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");

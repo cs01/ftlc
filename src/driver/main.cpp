@@ -1417,7 +1417,7 @@ Options parse_args(int argc, char** argv) {
         }
     // After every -D and -U, so that none of them can take an annotation away. The first macro makes the header spell its
     // annotations as tokens the parser keeps.
-    if (o.strict) (o.predefs += "#define __FTLC_STRICT__ 1\n#ifdef __cplusplus\n#define __SAFE_CXX__ 1\n#endif\n") += safec_header;
+    if (o.strict) (o.predefs += "#define __FTLC_STRICT__ 1\n#ifdef __cplusplus\n#define __SAFE_CXX__ 1\n#define SAFE_CXX_OWNER [[gsl::Owner]]\n#define SAFE_CXX_LIFETIMEBOUND [[clang::lifetimebound]]\n#endif\n") += safec_header;
     if (!o.inputs.empty()) o.input = o.inputs[0];
     if (o.fix != Ftl::FixMode::Off) Ftl::diag_fix_set_mode(o.fix, o.inputs);
     if constexpr (Ftl::target_is_x64) {

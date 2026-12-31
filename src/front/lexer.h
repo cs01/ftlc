@@ -470,6 +470,7 @@ void strict_cxx_facts(LexResult& lx, usize from);
 void strict_cxx_tokens(LexResult& lx, usize from);
 void strict_undef(u32 name, SrcLoc loc, const Vec<Token>& body);
 void strict_macro_changed(u32 name, SrcLoc loc, bool undef);
+bool strict_cxx_reads(StringView attribute); // whether --strict goes by it, for __has_cpp_attribute
 void strict_cxx_macro(u32 name, SrcLoc loc, bool undef);
 extern i64 c_stdc_version;
 extern bool gnu89_inline;
