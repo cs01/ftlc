@@ -2720,8 +2720,15 @@ Expr* Parser::compound_rhs_first(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
 }
 
 Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
+    auto update_atomic = [&] {
+        if (strict_rules && !soft_depth && !in_runtime() && fn_ && !strict_unsafe(fn_) && !diag_line_in_system_header(loc.line))
+            strict_error(loc, SafeC::KindNotChecked,
+                         "an assignment like '+=' to an '_Atomic' variable has no rule in --strict: use 'atomic_fetch_add' or one like it, or a small "
+                         "function annotated '__unsafe'");
+        return atomic_rmw(op, l, r, false, loc);
+    };
     if (!cxx() && l->ty->atomic && is_i128(l->ty) && l->is_lvalue())
-        if (Expr* a = atomic_rmw(op, l, r, false, loc)) return a;
+        if (Expr* a = update_atomic()) return a;
     if (l->ty->is_string() && op == ExprKind::Add) return string_append(l, r, loc);
     if (sfinae_ && fp_down(unref(r->ty), unref(l->ty))) return sfinae_fails(), l;
     if (cxx() && (is_class_like(l->ty) || l->ty->is_enum || is_class_like(r->ty)))
@@ -2768,13 +2775,8 @@ Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         return comma(l->a, compound_assign(op, l->b, r, loc));
     if (cxx()) l = lvalue_node(l);
     if (!l->is_lvalue() || (cxx() && l->xvalue && l->ty->is_scalar())) fatal(loc, "expression is not assignable");
-    if (l->ty->atomic && !cxx()) {
-        if (strict_rules && !soft_depth && !in_runtime() && fn_ && !strict_unsafe(fn_) && !diag_line_in_system_header(loc.line))
-            strict_error(loc, SafeC::KindNotChecked,
-                         "an assignment like '+=' to an '_Atomic' variable has no rule in --strict: use 'atomic_fetch_add' or one like it, or a small "
-                       "function annotated '__unsafe'");
-        if (Expr* a = atomic_rmw(op, l, r, false, loc)) return a;
-    }
+    if (l->ty->atomic && !cxx())
+        if (Expr* a = update_atomic()) return a;
     Expr* pre = nullptr;
     Expr* lv = bind_once(l, pre, loc);
     Expr* a = assign(lv, binary(op, lv, r, loc));
