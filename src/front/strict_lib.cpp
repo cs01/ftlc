@@ -495,7 +495,7 @@ struct LibCheck {
     void library_variable(const Expr* e) {
         const Var* v = e->var;
         if (!v->global || v->tls || v->is_temp || r.own_vars.contains(v)) return;
-        if (r.mine(v->loc) && !one_of(OwnRules::name(v), {"optind", "opterr", "optopt", "optarg", "environ", "timezone", "daylight", "tzname", "signgam"})) return;
+        if (r.mine(v->loc) && !contains(Libc::variables, OwnRules::name(v))) return;
         const Type* t = v->ty;
         while (t->kind == TypeKind::Array) t = t->base;
         if (t->atomic || (t->cv & Type::cv_const) || v->is_const || (v->cv & Var::obj_const)) return;

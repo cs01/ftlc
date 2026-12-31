@@ -621,6 +621,9 @@ constexpr bool new_memory(StringView n) {
 constexpr bool file(StringView tag) { return tag == "FILE" || tag == "_IO_FILE" || tag == "__sFILE" || tag == "__ftl_FILE"; }
 
 // What FTLC itself turns the source into: its runtime's names, which no program can use.
+// The C library's variables, whoever declares them. Those a thread has to itself or nobody changes are not here.
+constexpr StringView variables[] = {"daylight", "environ", "h_errno", "optarg", "opterr", "optind", "optopt", "signgam", "timezone", "tzname"};
+
 namespace Runtime {
 constexpr StringView alloc = "__ftl_alloc";                                                 // the memory of a variable-length array
 constexpr StringView sink_open = "__ftl_sink_open", sink_close = "__ftl_sink_close";        // around what one printf writes

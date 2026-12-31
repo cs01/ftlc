@@ -5112,7 +5112,7 @@ struct Preprocessor {
         const StringView a = word(0), b = word(1);
         const bool safe_c = a == "clang" && b == "safe_c";
         if (safe_c && word(2) == "legacy" && !frames.empty()) return diag_add_legacy_file(String(map_file(loc.line))), true;
-        if (safe_c && word(2) == "types" && !frames.empty() && map_file(loc.line) != map_file(1)) return true;
+        if (safe_c && word(2) == "types" && !frames.empty() && cur_file != frames[0].file) return true;
         if (safe_c)
             error(loc, "'#pragma clang safe_c {}' annotates a header, not the file being compiled", String(word(2)));
         else return strict_pragma_refused(loc, a, b);

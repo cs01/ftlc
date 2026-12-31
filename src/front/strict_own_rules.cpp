@@ -532,7 +532,10 @@ void OwnRules::declare(Func* f, usize from, const StrictDecl* d) {
                     while (k < it->at && !(t[k].kind == Tok::Ident && t[k].sym == f->name)) ++k;
                     i32 nth = 0;
                     for (int depth = 0; found < 0 && ++k < it->at;) {
-                        if (t[k].kind == Tok::LParen) ++depth;
+                        // The parameters of a parameter have names of their own.
+                        if (t[k].kind == Tok::LParen && depth && t[k - 1].kind == Tok::RParen) {
+                            for (int in = 1; in && ++k < it->at;) in += t[k].kind == Tok::LParen ? 1 : t[k].kind == Tok::RParen ? -1 : 0;
+                        } else if (t[k].kind == Tok::LParen) ++depth;
                         else if (t[k].kind == Tok::RParen && !--depth) break;
                         else if (t[k].kind == Tok::Comma && depth == 1) ++nth;
                         else if (t[k].kind == Tok::Ident && t[k].sym == w.sym) found = nth;

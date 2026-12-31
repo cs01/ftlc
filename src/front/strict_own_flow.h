@@ -1093,16 +1093,18 @@ struct OwnFlow {
     bool address_kept(OwnV v) const {
         return none_of(users[v], [&](u32 u) {
             const OwnOp op = ins(u).op;
-            return op == OwnOp::Field ? !address_kept(u) : op == OwnOp::Store ? ins(u).in[0] == v : op != OwnOp::Load;
+            return op == OwnOp::Field ? !address_kept(u) : op == OwnOp::Store ? ins(u).in[0] == v : op != OwnOp::Load && op != OwnOp::Copy;
         });
     }
     OwnV view_slot(OwnV v) const {
         if (!is(v, OwnOp::Load) || !cur || ins(v).block != ins(cur).block) return 0;
-        const bool kept = address_kept(ins(v).in[0]);
+        // An argument is a copy of a variable, and C doesn't say that it is made before the other arguments run.
+        const OwnV slot = ins(v).in[0];
+        const bool kept = address_kept(slot) && none_of(users[slot], [&](u32 u) { return ins(u).op == OwnOp::Copy && ins(u).in[0] == slot && !address_kept(ins(u).in[1]); });
         for (u32 i = v + 1; i < cur; ++i) {
             const OwnOp op = ins(i).op;
             if (op != OwnOp::Load && op != OwnOp::Const && op != OwnOp::Null && op != OwnOp::Num && op != OwnOp::Fn && op != OwnOp::Cast
-                && op != OwnOp::Field && op != OwnOp::Global && !(op == OwnOp::Call && kept)) return 0;
+                && op != OwnOp::Field && op != OwnOp::Global && op != OwnOp::Slot && !(kept && (op == OwnOp::Call || (op == OwnOp::Copy && ins(i).in[0] != slot && var(ins(i).in[0]) && var(ins(i).in[0])->temporary)))) return 0;
         }
         const OwnVal* x = val(ins(v).in[0]);
         return x && x->k == OwnVal::Local && var(x->of)->view ? x->of : 0;
