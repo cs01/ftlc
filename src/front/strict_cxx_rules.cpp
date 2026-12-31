@@ -213,22 +213,26 @@ void Parser::strict_cxx_moved(const Expr* v) {
     if (v->kind == ExprKind::Var || !lambdas_.empty()) cxx_unit.taken.insert(CxxUnit::key(v->loc));
 }
 
-void Parser::strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc) {
+// An index into an array whose length is known here is checked as the program runs, like those of the library's containers.
+void Parser::strict_cxx_index(Expr*& l, Expr*& r, SrcLoc loc) {
     if (!strict_refuses(loc) || unevaluated()) return;
-    if (CxxTypes::bare(i->ty)->kind == TypeKind::Ptr) std::swap(e, i); // 1[p]
-    const Type* t = CxxTypes::pointee(e->ty)->kind == TypeKind::Array && e->ty->kind == TypeKind::Ref ? CxxTypes::pointee(e->ty) : CxxTypes::bare(e->ty);
-    const Expr* v = e;
+    const auto points = [](const Expr* x) { return CxxTypes::bare(x->ty)->kind == TypeKind::Ptr || CxxTypes::pointee(x->ty)->kind == TypeKind::Array; };
+    const bool turned = points(r); // 1[p]
+    const Expr* v = turned ? r : l;
+    Expr*& i = turned ? l : r;
+    if (!points(v)) return;
     while (v->kind == ExprKind::Cast || v->kind == ExprKind::AddrOf || (v->kind == ExprKind::Comma && v->b)) v = v->kind == ExprKind::Comma ? v->b : v->a;
-    if (t->kind != TypeKind::Array && t->kind != TypeKind::Ptr) return;
-    const bool main_args = t->kind == TypeKind::Ptr && v->kind == ExprKind::Var && fn_ && CxxTypes::is_main(fn_) && v->var->ty->kind == TypeKind::Ptr
-        && v->var->ty->base->kind == TypeKind::Ptr;
-    if (main_args) return;
-    const Type* a = v->ty;
-    if (v->kind == ExprKind::Var && v->var->global && a->kind == TypeKind::Array && a->count > 0 && a->base->kind != TypeKind::Array
-        && (v->var->is_const || CxxTypes::is_const(a) || CxxTypes::is_const(a->base) || (v->var->cv & (Var::obj_const | Var::pointee_const)))) {
-        if (i->kind == ExprKind::Int && (i->ival < 0 || i->ival >= a->count))
-            cxx_error(loc, 36, "this reads past the table, which has " + std::to_string(a->count) + " elements: use an index from 0 to " + std::to_string(a->count - 1));
-        return;
+    const Type *a = v->ty, *n = CxxTypes::bare(i->ty);
+    const auto checked = [&](Expr* count) { i = call(runtime_func("__ftl_hard_index"), {cast(rvalue(i), long_type), cast(count, long_type)}, loc); };
+    if (v->kind == ExprKind::Var && (n->is_integer() || n->is_enum)) {
+        if (fn_ && CxxTypes::is_main(fn_) && fn_->params.size() > 1 && v->var == fn_->params[1]) return checked(var_ref(fn_->params[0], loc));
+        if (v->var->global && a->kind == TypeKind::Array && a->count > 0 && a->base->kind != TypeKind::Array
+            && (v->var->is_const || CxxTypes::is_const(a) || CxxTypes::is_const(a->base) || (v->var->cv & (Var::obj_const | Var::pointee_const)))) {
+            if (i->kind != ExprKind::Int) return checked(int_lit(a->count, long_type, loc));
+            if (i->ival < 0 || i->ival >= a->count)
+                cxx_error(loc, 36, "this reads past the table, which has " + std::to_string(a->count) + " elements: use an index from 0 to " + std::to_string(a->count - 1));
+            return;
+        }
     }
     cxx_error(loc, 36, "nothing checks that this index is inside the array: use std::array, std::vector or std::span");
 }
@@ -497,6 +501,25 @@ struct CxxRules : CxxWritten {
     }
     // The smart pointer that an object of this class has empty when no constructor written for it runs.
     Vec<const StructDef*> filling;
+    // An index into main's argv is checked against argc as the program runs, so argc has to stay what it was.
+    void main_arguments(const Stmt* body) {
+        if (!CxxTypes::is_main(fn) || fn->params.size() < 2) return;
+        const auto argc = [&](const Expr* e) { return e = strip(e), e->kind == ExprKind::Var && e->var == fn->params[0]; };
+        const auto writable = [&](const Type* t, const Expr* e) {
+            e = strip(e);
+            return (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) && !t->copy_in && !CxxTypes::is_const(CxxTypes::pointee(t)) && e->kind == ExprKind::AddrOf && argc(e->a);
+        };
+        bool checked = false;
+        cxx_each(body, [&](const Expr* e) { checked |= e->kind == ExprKind::Call && e->fn && e->args().size() == 2 && ty.callee(e->fn, e).does(CxxAct::Checks) && argc(e->args()[1]); });
+        if (!checked) return;
+        cxx_each(body, [&](const Expr* e) {
+            const bool assigned = e->kind == ExprKind::Assign;
+            bool changed = (assigned || e->kind == ExprKind::PreInc || e->kind == ExprKind::PostInc) && (argc(e->a) || (assigned && writable(e->a->ty, e->b)));
+            if (e->kind == ExprKind::Call && e->fn)
+                for (usize i = e->fn->hidden; i < min(e->args().size(), e->fn->ty->params.size()); ++i) changed |= writable(e->fn->ty->params[i], e->args()[i]);
+            if (changed) report(e->loc, 44, "argc says how many strings argv has: copy it into a variable of your own to change it");
+        });
+    }
     const Field* left_empty(const Type* t) {
         t = CxxTypes::pointee(t);
         const CxxClass* k = ty.cls(t);

@@ -45,5 +45,5 @@
     void strict_cxx_taken(const Expr* x, SrcLoc loc);
     void strict_cxx_function_try(SrcLoc loc);
     void strict_cxx_address(const Expr* e, usize amp);
-    void strict_cxx_index(const Expr* e, const Expr* i, SrcLoc loc);
+    void strict_cxx_index(Expr*& l, Expr*& r, SrcLoc loc);
     void strict_cxx_binary(ExprKind op, const Expr* l, const Expr* r, SrcLoc loc);
