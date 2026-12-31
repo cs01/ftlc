@@ -258,6 +258,35 @@ struct CxxClassRules : CxxWritten {
         }
         for (const BaseSpec& b : base->sd->bases) overrides(m, b.ty, depth + 1);
     }
+    // A constructor or destructor runs while the object is only of its own class, so a virtual call goes to that class's own
+    // method, and there is none for a pure one. The calls are followed through the methods it calls on the same object.
+    void unfinished(const StructDef* sd) {
+        for (const Func* m : sd->methods) {
+            if ((!m->is_ctor && m->method != S_dtor) || !m->body || !m->cls) continue;
+            Vec<Func*> pure;
+            p.collect_unoverridden_pures(m->cls, pure, 0);
+            if (pure.empty()) return;
+            Vec<const Func*> seen{m};
+            for (usize i = 0; i < seen.size(); ++i) {
+                const Func* f = seen[i];
+                const Var* self = f->hidden ? f->params[usize(f->hidden) - 1] : nullptr;
+                bool told = false;
+                cxx_each(f->body, [&](const Expr* e) {
+                    if (told || e->kind != ExprKind::Call || !e->fn || !e->fn->cls || e->fn->is_static) return;
+                    const usize at = usize(max(ty.callee(e->fn).sret, 0));
+                    const Expr* o = at < e->args().size() ? bare_expr(e->args()[at]) : nullptr;
+                    if (!o || o->kind != ExprKind::Var || o->var != self) return;
+                    const Func* const virt = e->fn->dispatch_of();
+                    const Func* to = virt ? virt : e->fn;
+                    if (virt && std::ranges::any_of(pure, [&](Func* x) { return x == to || Parser::overrides(const_cast<Func*>(to), x); })) {
+                        told = true;
+                        report(e->loc, 155, "'" + String(interner().name(to->method)) + "' is pure virtual, and this runs while " + (m->is_ctor ? "the constructor" : "the destructor") + " of '"
+                            + String(interner().name(sd->name)) + "' does, when there is no method to call: call it after the object is made, or pass in what it computes");
+                    } else if (to->body && !std::ranges::contains(seen, to)) seen.push_back(to);
+                });
+            }
+        }
+    }
     void check(const StructDef* sd) {
         const CxxClass& k = ty.cls(sd);
         const SrcLoc at = p.toks_[sd->def_pos].loc();
@@ -266,6 +295,7 @@ struct CxxClassRules : CxxWritten {
         fields(sd, k, viewing);
         constructors(sd);
         copies(sd, k);
+        if (sd->polymorphic) unfinished(sd);
         for (usize i = 0; i < sd->fields.size(); ++i)
             if (usize b = sd->fields[i].init_pos) {
                 const auto& t = p.toks_;

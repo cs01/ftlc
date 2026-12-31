@@ -71,7 +71,7 @@ int bad_shared_assign() {
     return r.value;
 }
 int bad_optional_empty(std::optional<int> o) {
-    return *o;
+    return *o; // refused
 }
 int bad_optional_reset() {
     std::optional<std::string> o = "abc";

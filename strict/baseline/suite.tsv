@@ -93,7 +93,7 @@ cxx:SemaCXX/safe-cxx-nonnull-ref-params-ok.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-nonnull-ref-params.cpp	1	19	0	0
 cxx:SemaCXX/safe-cxx-null-result.cpp	1	8	0	0
 cxx:SemaCXX/safe-cxx-nullability-errors.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	7	0	0
+cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	7	0	1
 cxx:SemaCXX/safe-cxx-optional-rvalue-element-assign.cpp#use.cpp	1	6	0	0
 cxx:SemaCXX/safe-cxx-other-compilers.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-outparam-flow.cpp#use.cpp	1	8	0	1

@@ -24,8 +24,8 @@ void c2(VN &b) { std::optional<V> o; std::optional<V> &r = o; r.value() = V(b); 
 void c3(VN &b) { std::optional<V> o; std::move(o).value() = V(b); } // accepted
 void c4(std::optional<V> &o, VN &b) { o.value() = V(b); } // refused
 void c5(std::optional<V> &o, VN &b) { std::move(o).value() = V(b); } // refused
-void c6(std::optional<V> &o, VN &b) { *o = V(b); } // refused
-void c7(std::optional<V> &o, VN &b) { *std::move(o) = V(b); } // refused
+void c6(std::optional<V> &o, VN &b) { if (!o) return; *o = V(b); } // refused
+void c7(std::optional<V> &o, VN &b) { if (!o) return; *std::move(o) = V(b); } // refused
 void c8(std::vector<V> &o, VN &b) { o[0] = V(b); } // refused
 void c9(std::vector<V> &o, VN &b) { o.at(0) = V(b); } // refused
 void c10(std::vector<V> &o, VN &b) { std::move(o)[0] = V(b); } // refused

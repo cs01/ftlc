@@ -668,7 +668,7 @@
                 report(e->loc, 30, "nothing checks where the text at this raw pointer ends: use c_str() of a std::string");
             for (const CxxHeld& h : a[i]) read(h.loan.place, args[i]->loc, true);
             if (d == 'r' || d == 't') cxx_add(read_from, content(a[i]));
-            for (const CxxHeld& h : d == 'r' ? a[i] : CxxLoans())
+            for (const CxxHeld& h : d == 'r' || (called < i && d == 'o') ? a[i] : CxxLoans())
                 if (const CxxClass* k = h.loan.place.path.empty() ? ty.cls(h.loan.place.root->ty) : nullptr; smart(k) && fill(h.loan.place, k) >= Maybe) report(e->loc, stored_empty);
             // Code that runs from an object it can change could destroy itself.
             for (const CxxHeld& x : called < i && d == 'o' ? a[called] : CxxLoans())
@@ -694,6 +694,8 @@
                 if (d == 'n' || emptied) set_place(x);
                 if (!read_from.empty()) keep(x.root, read_from, e->loc);
             }
+            // Nothing says that the function called leaves it with a value.
+            if (const CxxClass* k = called < i ? ty.cls(CxxTypes::pointee(e->fn->ty->params[i])) : nullptr; smart(k) || fallible(k)) set_fill(a[i], k, Maybe, args[i]->loc, "a function nothing is known of, given");
         }
         if (rule.contains('>'))
             for (usize i = 0; i < args.size(); ++i)

@@ -26,7 +26,7 @@ int k5(const E &e) { return e.value().size() + e.value_or(std::string("b")).size
 std::expected<int, int> k6(int n) { E e = make(n); if (!e) return std::unexpected(e.error()); return int(e->size()); } // accepted
 int k7(const std::vector<E> &v) { int n = 0; for (const E &e : v) if (e) n += e->size(); else n += e.error(); return n; } // accepted
 int k8() { E e = std::unexpected(1); return e.error(); } // accepted
-int k9(const std::optional<int> &o) { return *o; } // accepted
+int k9(const std::optional<int> &o) { return *o; } // refused
 int l1(int n) { if (auto e = make(n); e) return e->size(); else return e.error(); } // accepted
 int l2(int n) { E e = make(n); while (!e) { if (e.error() > 3) return 0; e = make(n + 1); } return e->size(); } // accepted
 struct T { std::vector<E> v; const E &at(std::size_t i) const { return v[i]; } };

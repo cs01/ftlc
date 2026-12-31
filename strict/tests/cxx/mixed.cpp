@@ -47,7 +47,7 @@ int c22(std::bitset<4> b) { return b[9]; } // refused
 int c23(std::shared_ptr<V> p) { int &r = (*p)[0]; p->push_back(1); return r; } // refused
 int c24(std::unique_ptr<V> p) { int &r = (*p)[0]; p->push_back(1); return r; } // refused
 int c25(std::vector<V> &v) { V &r = v[0]; v.erase(v.begin()); return r[0]; } // refused
-int c26(std::optional<V> &o) { int &r = (*o)[0]; o->push_back(1); return r; } // refused
+int c26(std::optional<V> &o) { if (!o) return 0; int &r = (*o)[0]; o->push_back(1); return r; } // refused
 struct A { V v; int &first() { return v[0]; } void grow() { v.push_back(1); } };
 int c27() { A a; a.grow(); int &r = a.first(); a.grow(); return r; } // refused
 int c28(A &a) { auto &v = a.v; int &r = v[0]; a.grow(); return r; } // refused
