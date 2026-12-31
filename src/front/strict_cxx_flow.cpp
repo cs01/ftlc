@@ -1100,7 +1100,10 @@ struct CxxFlow {
     CxxTypes& ty;
     CxxState st;
     struct Exits {
+        usize depth; // how many scopes there are around the loop or switch
         CxxState brk{true}, cont{true};
+        const CxxState* entry = nullptr; // of a switch: what holds where it chooses a case
+        usize cases = 0;                 // ... and how many have been reached
     };
     Vec<Exits*> loops;
     Vec<CxxState*> tries;
@@ -1298,6 +1301,41 @@ struct CxxFlow {
     }
 
     // ---- Expressions
+
+    // An operand that has been evaluated waits while those after it run, and is used once they have: what they change shows then.
+    struct Waits {
+        CxxFlow& f;
+        usize first = f.waiting_now;
+        explicit Waits(CxxFlow& flow) : f(flow) {}
+        void add(const CxxLoans& l) {
+            if (l.empty()) return;
+            if (f.waiting_now == f.waiting.size()) {
+                f.waiting.push_back(std::make_unique<Var>());
+                f.waiting.back()->is_temp = 1, f.waiting.back()->ty = int_type;
+            }
+            f.st.held[f.waiting[f.waiting_now++].get()] = l;
+        }
+        void done() {
+            while (f.waiting_now > first) {
+                const Var* w = f.waiting[--f.waiting_now].get();
+                f.use(f.held(w)), f.st.held.erase(w);
+            }
+        }
+    };
+    Vec<std::unique_ptr<Var>> waiting; // one for each operand that waits, used again by later ones
+    usize waiting_now = 0;
+    // Whether evaluating e can change anything: a name or a number cannot.
+    static bool runs(const Expr* e) {
+        e = strip(e);
+        while (e->kind == ExprKind::AddrOf || e->kind == ExprKind::Member) e = strip(e->a);
+        return e->kind != ExprKind::Var && e->kind != ExprKind::Int && e->kind != ExprKind::Float && e->kind != ExprKind::Str && e->kind != ExprKind::FuncRef;
+    }
+    // How many of these come before the last that can change anything.
+    static usize before_last(const Vec<Expr*>& args) {
+        usize n = args.size();
+        while (n && !runs(args[n - 1])) --n;
+        return n ? n - 1 : 0;
+    }
 
     // Looks at what e does, with no report and no change to what is known.
     auto quietly(auto look) {
@@ -1557,23 +1595,36 @@ struct CxxFlow {
                 return r;
             }
             case ExprKind::Add: case ExprKind::Sub: {
-                r = value(e->a);
-                value(e->b);
+                const bool later = runs(e->b);
+                const Expr *l = strip(e->a), *whole = cxx_owner_word(l) ? cxx_owner_word(l) : cxx_string_data(l);
+                Waits first(*this);
+                // The object that is indexed waits, and not its elements, which are found once the index is known.
+                if (later && whole) first.add(borrow_quiet(whole));
+                else r = value(e->a);
+                if (later) first.add(r.loans);
+                value(e->b), first.done();
+                if (later && whole) r = value(e->a);
                 if (e->kind == ExprKind::Add && cxx_address_word(e->ty)) return r;
                 if (!e->ty->is_ptr() && e->ty->kind != TypeKind::Ref) r.loans.clear();
                 return r;
             }
             case ExprKind::Call: {
                 r = call(e);
+                if (may_throw(e)) thrown(); // it may have made its changes first
                 library_added(e);
                 shortened(e);
                 return r;
             }
             case ExprKind::PreInc: case ExprKind::PostInc: return iterator_step(e);
             case ExprKind::StmtExpr: stmt(e->body_stmt()); return r;
-            case ExprKind::InitList:
-                for (const Expr* x : e->args()) cxx_add(r.loans, value(x).loans);
-                return r;
+            case ExprKind::InitList: {
+                Waits earlier(*this);
+                for (const Expr* x : e->args()) {
+                    const CxxLoans l = value(x).loans;
+                    earlier.add(l), cxx_add(r.loans, l);
+                }
+                return earlier.done(), r;
+            }
             case ExprKind::Syscall: // inline assembly: an operand given by address is an output, and one with '+' is read first
                 for (const Expr* x : e->args()) {
                     const Expr* o = strip(x);
@@ -1847,6 +1898,7 @@ struct CxxFlow {
         if (c.dtor && c.method && x.n) return destroy(e->args()[0], e->loc), r;
         const usize moves_from = giving.size();
         evaluate(x);
+        if (may_throw(e)) thrown();
         if (c.does(CxxAct::Same) && x.a.size() == x.self + 1) {
             if (f->ty->base->kind == TypeKind::Ref && f->ty->base->rref) moving(x.a[x.self].loans, e->args()[x.self]->loc);
             taken_out(x);
@@ -1885,6 +1937,17 @@ struct CxxFlow {
         r.loans = std::move(out);
         return r;
     }
+    // An exception leaves from inside a call, and a handler starts with what holds there.
+    static bool may_throw(const Expr* e) { return !e->fn || (!e->fn->is_noexcept && (e->fn->method != S_dtor || e->fn->noexcept_false)); }
+    void thrown() {
+        if (reported_off || tries.empty()) return;
+        // The operands that wait are never used then.
+        Vec<CxxLoans> put_back;
+        for (usize i = 0; i < waiting_now; ++i) put_back.push_back(held(waiting[i].get())), st.held.erase(waiting[i].get());
+        for (CxxState* t : tries) t->join(st);
+        for (usize i = 0; i < waiting_now; ++i)
+            if (!put_back[i].empty()) st.held[waiting[i].get()] = std::move(put_back[i]);
+    }
     // What is asked of the object before anything is evaluated.
     void before(const CxxSite& x) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
@@ -1908,23 +1971,27 @@ struct CxxFlow {
     void evaluate(CxxSite& x) {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
         a.resize(e->args().size()), direct.resize(a.size()), inner.resize(a.size());
-        Vec<const Var*> slots(a.size(), nullptr);
+        Waits earlier(*this);
+        const usize last = before_last(e->args());
         replaces = n > self && c.method && (c.op_assign || c.ctor || (c.does(CxxAct::Empties) && n == first) || c.does(CxxAct::Resets) || (c.facts && c.facts->reinit));
+        // What an assignment is made to is evaluated after its value.
+        const bool assigned = replaces && c.op_assign;
         for (usize i = 0; i < a.size(); ++i) {
             if (i < self || (i == self && replaces)) {
+                if (i == self && assigned) continue;
                 a[i] = value_quiet(e->args()[i]);
                 if (i >= self) direct[i] = a[i].loans;
+                if (i == self && !c.ctor && i < last) earlier.add(a[i].loans);
                 continue;
             }
             referring = i >= first && i < n && refers(f->ty->params[i]);
             a[i] = value(e->args()[i]);
             use(a[i].loans);
-            // A later argument's call can end what this one borrows.
-            if (i >= first && i + 1 < a.size() && !a[i].loans.empty() && !c.std) {
-                waiting.push_back(std::make_unique<Var>());
-                waiting.back()->is_temp = 1, waiting.back()->ty = e->args()[i]->ty;
-                st.held[waiting.back().get()] = a[i].loans, slots[i] = waiting.back().get();
-            }
+            if (i < last) earlier.add(a[i].loans);
+        }
+        earlier.done();
+        if (assigned) a[self] = value_quiet(e->args()[self]), direct[self] = a[self].loans;
+        for (usize i = self + replaces; i < a.size(); ++i) {
             const Type* pt = i < n ? f->ty->params[i] : nullptr;
             if (!pt) continue;
             if (pt->kind != TypeKind::Ref && pt->kind != TypeKind::Ptr) {
@@ -1953,8 +2020,6 @@ struct CxxFlow {
             }
             if (holder) use(inner[i]);
         }
-        for (const Var* w : slots)
-            if (w) use(held(w)), st.held.erase(w);
     }
     // What the call writes to, whose borrows end.
     void changes(const CxxSite& x) {
@@ -2964,14 +3029,21 @@ struct CxxFlow {
         if (tests(x, &tested, &yes)) st.fill[tested] = yes ? Full : Empty, f.fill[tested] = yes ? Empty : Full;
         if (x->kind == ExprKind::Int) (x->ival ? f : st).dead = true;
     }
-    // Temporaries end with the statement that made them.
-    void full(const Var* keep = nullptr) {
+    // The end of an expression that is no part of another: what it moved is gone, and so are its temporaries.
+    void full() {
         given(0), moves.clear();
-        end([&](const CxxLoan& l) { return l.place.root->is_temp && l.place.root != keep && !kept.contains(l.place.root); }, CxxEnd::Temporary, {});
+        end([&](const CxxLoan& l) { return l.place.root->is_temp && !kept.contains(l.place.root); }, CxxEnd::Temporary, {});
         // Every later copy of the state would carry what they borrow.
-        std::erase_if(st.held, [&](const auto& x) { return x.first != keep && !kept.contains(x.first) && of_one.contains(x.first); });
-        for (CxxState* t : tries) t->join(st);
+        std::erase_if(st.held, [&](const auto& x) { return !kept.contains(x.first) && of_one.contains(x.first); });
+        thrown();
         drop_order();
+    }
+    // The condition of a statement, which ends on both ways out of it.
+    void decide(const Expr* e, CxxState& f) {
+        condition(e, f);
+        const auto gone = giving;
+        full(), std::swap(st, f);
+        giving = gone, full(), std::swap(st, f);
     }
     // An exception destroys the variables newest first, whatever the code after it would have done: an object whose
     // destructor reads its borrows may never hold one of a later variable.
@@ -2990,21 +3062,20 @@ struct CxxFlow {
             }
     }
     Var call_copy{}; // stands for the copies of arguments made for a call
-    Vec<std::unique_ptr<Var>> waiting; // arguments already evaluated, while the others are
     UnorderedSet<const Var*> kept; // temporaries a reference keeps alive
-    UnorderedSet<const Var*> of_one; // temporaries that only one statement names: the front end makes several of some expressions
+    UnorderedSet<const Var*> of_one; // temporaries that only one full expression names: the front end makes several of some
     void find_of_one(const Stmt* body) {
-        UnorderedMap<const Var*, const Stmt*> named;
+        UnorderedMap<const Var*, const Expr*> named;
         cxx_each_stmt(body, [&](const Stmt* s) {
-            const auto in = [&](const Var* v, const Stmt* by) {
+            const auto in = [&](const Var* v, const Expr* by) {
                 for (; v; v = v->alias)
                     if (auto [it, first] = named.try_emplace(v, by); !first && it->second != by) it->second = nullptr;
             };
             if (s->kind == StmtKind::Decl) in(s->var, nullptr);
-            const auto each = [&](const Expr* e) {
-                if (e->kind == ExprKind::Var) in(e->var, s);
-            };
-            cxx_each(s->expr, each), cxx_each(s->step_expr(), each);
+            for (const Expr* all : {(const Expr*)s->expr, (const Expr*)s->step_expr()})
+                cxx_each(all, [&](const Expr* e) {
+                    if (e->kind == ExprKind::Var) in(e->var, all);
+                });
         });
         for (auto& [v, s] : named)
             if (s && v->is_temp) of_one.insert(v);
@@ -3043,6 +3114,11 @@ struct CxxFlow {
             std::erase_if(st.fill, [&](auto& m) { return m.first.root == v; });
         }
     }
+    // Out of every scope inside the first 'depth', whose variables end on the way.
+    void jump(CxxState& to, usize depth) {
+        for (usize i = scopes.size(); i-- > depth;) leave({scopes[i].rbegin(), scopes[i].rend()});
+        to.join(st);
+    }
     // Range-for loops, and the variable each binds to an element.
     UnorderedMap<const Var*, u32> pass_of;
     static const Stmt* first_of(const Stmt* s) {
@@ -3070,12 +3146,12 @@ struct CxxFlow {
             }
     }
     void loop(const Stmt* s, bool body_first) {
-        Exits x;
+        Exits x{scopes.size()};
         loops.push_back(&x);
         CxxState out{true};
         const auto tested = [&] {
             CxxState f;
-            if (s->expr) condition(s->expr, f);
+            if (s->expr) decide(s->expr, f);
             else f.dead = true;
             out.join(f, s->loc);
         };
@@ -3093,7 +3169,7 @@ struct CxxFlow {
             if (!body_first) tested();
             stmt(s->body);
             st.join(x.cont);
-            if (s->step_expr() && !st.dead) value(s->step_expr());
+            if (s->step_expr() && !st.dead) value(s->step_expr()), full();
             if (body_first) tested();
             if (id != ~0u) rename(CxxPlace::pass(id), CxxPlace::earlier(id));
             st.join(before, s->loc);
@@ -3234,22 +3310,25 @@ struct CxxFlow {
         returns(v.loans, s->loc);
         left_behind();
         if (ret) returns_empty(s->loc), returns(held(ret), s->loc);
+        full();
         st.dead = true;
     }
     void switch_on(const Stmt* s) {
         stmt(s->init);
-        value(s->expr);
-        Exits x;
-        loops.push_back(&x), switches.push_back(&x);
-        CxxState entry = st;
+        value(s->expr), full();
+        const CxxState entry = st;
+        Exits x{.depth = scopes.size(), .entry = &entry};
+        loops.push_back(&x);
         bool dflt = false;
         st.dead = true;
-        walk_cases(s->body, entry, dflt);
-        loops.pop_back(), switches.pop_back();
+        walk_cases(s->body, dflt);
+        loops.pop_back();
+        if (x.cases != s->list().size()) report(s->loc, 220, "a case inside another statement of the switch is not checked: put each case in the switch's own braces");
         st.join(x.brk, s->loc);
         if (dflt) return;
-        entry.unnamed = covers(s); // an enum can hold a number that no case names
-        st.join(entry, s->loc);
+        CxxState none = entry;
+        none.unnamed = covers(s); // an enum can hold a number that no case names
+        st.join(none, s->loc);
     }
     void try_block(const Stmt* s) {
         const CxxState before = st;
@@ -3314,7 +3393,7 @@ struct CxxFlow {
             case StmtKind::If: {
                 stmt(s->init);
                 CxxState f;
-                condition(s->expr, f);
+                decide(s->expr, f);
                 stmt(s->body);
                 std::swap(st, f);
                 stmt(s->else_stmt());
@@ -3333,17 +3412,17 @@ struct CxxFlow {
             case StmtKind::Return: return return_from(s);
             case StmtKind::Break:
                 if (!loops.empty()) {
-                    if (is_switch(loops.back()))
+                    if (loops.back()->entry)
                         for (auto& [v, u] : st.unset)
                             if (!u.at.line) u.at = in_case;
-                    loops.back()->brk.join(st);
+                    jump(loops.back()->brk, loops.back()->depth);
                 }
                 st.dead = true;
                 return;
             case StmtKind::Continue:
                 for (usize i = loops.size(); i-- > 0;)
-                    if (!is_switch(loops[i])) {
-                        loops[i]->cont.join(st);
+                    if (!loops[i]->entry) {
+                        jump(loops[i]->cont, loops[i]->depth);
                         break;
                     }
                 st.dead = true;
@@ -3423,20 +3502,30 @@ struct CxxFlow {
         for (++i; t[i].kind == Tok::Ident && t[i + 1].kind == Tok::ColonColon;) i += 2;
         return t[i].kind == Tok::Ident && t[i + 1].kind == Tok::LParen && cxx_lib_acts(interner().name(t[i].sym)).any(CxxAct::Picks);
     }
-    Vec<Exits*> switches;
     SrcLoc in_case{};
-    bool is_switch(const Exits* x) const { return std::ranges::contains(switches, x); }
-    void walk_cases(const Stmt* s, const CxxState& entry, bool& dflt) {
+    void walk_cases(const Stmt* s, bool& dflt) {
+        Exits& to = *loops.back();
         if (!s) return;
         if (s->kind == StmtKind::Case) {
-            dflt |= s->is_default;
+            dflt |= s->is_default, ++to.cases;
             in_case = s->loc;
+            // It jumps over the declarations between the switch and here, which leaves those variables unset.
+            CxxState entry = *to.entry;
+            for (usize i = to.depth; i < scopes.size(); ++i)
+                for (const Var* v : scopes[i])
+                    if (v->ty->is_scalar() && v->name && !v->is_temp) entry.unset[v] = {};
             st.join(entry);
-            return walk_cases(s->body, entry, dflt);
+            return walk_cases(s->body, dflt);
+        }
+        if (s->kind == StmtKind::Decl && st.dead) {
+            // No path gets to it, and the cases after it can still name the variable.
+            st = *to.entry, stmt(s);
+            st.dead = true;
+            return;
         }
         if (s->kind != StmtKind::Block) return stmt(s);
         scoped(s->is_default, [&] {
-            for (const Stmt* x : s->list()) walk_cases(x, entry, dflt);
+            for (const Stmt* x : s->list()) walk_cases(x, dflt);
         });
     }
     static bool initialized_by_call(const Expr* e, const Var* v) {

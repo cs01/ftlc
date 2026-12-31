@@ -563,8 +563,7 @@
         // Nothing after a throw runs, and a handler starts from what holds here.
         const CxxCallee& c = ty.callee(e->fn, e);
         if (c.does(CxxAct::Leaves) || (e->fn && e->fn->attrs & FnAttr::NoReturn)) {
-            for (CxxState* t : tries) t->join(st);
-            st.dead = true;
+            thrown(), st.dead = true;
             return r;
         }
         const Vec<Expr*>& args = e->args();
@@ -580,10 +579,13 @@
         }
         if (rule.empty()) {
             bool plain = !CxxTypes::bare(e->ty)->is_struct() && !ty.borrows(e->ty);
+            Waits all(*this);
             for (const Expr* x : args) {
-                use(value(x).loans);
+                const CxxLoans l = value(x).loans;
+                use(l), all.add(l);
                 plain &= strip(x)->kind == ExprKind::Str || (CxxTypes::bare(x->ty)->is_arith() && !cxx_address_word(strip(x)->ty)) || strip(x)->kind == ExprKind::Int || (!ty.borrows(x->ty) && !ty.borrows(strip(x)->ty) && !CxxTypes::bare(x->ty)->is_struct());
             }
+            all.done(), thrown();
             if (!plain) no_rule(e->loc, "the library operation '" + String(name) + "'");
             return r;
         }
@@ -604,6 +606,8 @@
             if (!rule.contains('*')) return '.';
             return i < e->fn->ty->params.size() && ty.param_writes(e->fn, i) ? 'o' : 'r';
         };
+        Waits earlier(*this);
+        const usize last = before_last(args);
         for (usize i = 0; i < args.size(); ++i) {
             const char d = does(i);
             // The function object, by its first field.
@@ -616,6 +620,7 @@
             referring = d != 'n' && d != 'f' && name.starts_with("__ftl_str");
             CxxValue v = d == 'n' || d == 'f' ? value_quiet(args[i]) : value(args[i]);
             a[i] = std::move(v.loans), via[i] = v.via;
+            if (i < last) earlier.add(a[i]);
             if (d == 'n' || d == 'f') continue;
             use(a[i]);
             if (d == '.' || (strip(args[i])->ty->is_arith() && a[i].empty())) continue;
@@ -636,6 +641,7 @@
                             if (overlaps(x.loan.place, y.loan.place) && !x.loan.place.root->is_temp)
                                 report(e->loc, 1, "what is read here is part of what this changes, or may be: copy it to a variable first");
         }
+        earlier.done(), thrown();
         // An argument read here can borrow from the string or vector that is about to change; it was read first.
         const bool emptied = args.size() > 1 && does(0) == 'o' && strip(args[1])->kind == ExprKind::Int && !strip(args[1])->ival && rule.contains('0');
         for (usize i = 0; i < args.size(); ++i) {
