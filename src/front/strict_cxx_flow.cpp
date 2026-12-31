@@ -1767,8 +1767,15 @@ struct CxxFlow {
                 const CxxLoans holds = held(at.root);
                 // [[clang::lifetime_capture_by(this)]] can say an object of any class keeps a borrow.
                 if (!holder && at.path.empty() && !copy_of_ref(at.root)) use(holds);
-                for (const CxxHeld& y : holds)
-                    if (holder && !apart(at, y) && (y.loan.place.root != at.root || !copy_of_ref(at.root) || copy_param(at.root))) cxx_add(inner[i], {y});
+                for (CxxHeld y : holds) {
+                    if (!holder || apart(at, y)) continue;
+                    // What the caller's view refers to is not the view.
+                    if (y.loan.place.root == at.root && copy_of_ref(at.root) && !copy_param(at.root)) {
+                        if (c.std || !at.from_caller() || !(k && k->borrows)) continue;
+                        y.loan.place = y.loan.place.step(CxxPlace::target);
+                    }
+                    cxx_add(inner[i], {y});
+                }
             }
             if (holder) use(inner[i]);
         }
@@ -3328,12 +3335,22 @@ struct CxxFlow {
                 given_back |= u64(v && v->ty->kind != TypeKind::Struct && !copy_param(v) && ty.borrows(CxxTypes::pointee(v->ty))) << min(at++, usize(63));
         cxx_unit.returned[fn] = given_back;
     }
+    // Callers keep alive what a view refers to, and not the view: a method may hand out a reference to its object's own field,
+    // which its caller sees made, and nothing else may hand on a borrow taken through a reference to a view.
+    void of_view(const CxxPlace& x, SrcLoc at) {
+        const CxxClass* k = x.root->ty->kind == TypeKind::Struct ? nullptr : ty.cls(CxxTypes::pointee(x.root->ty));
+        if (!k || k->std || k->closure || copy_param(x.root) || x.path.size() < 2 || !ty.view_class(CxxTypes::pointee(x.root->ty)->sd) || (k->facts && !k->facts->lifetimes.empty())) return;
+        if (x.root->name != S_this) report(at, 6, "what " + name(x.root) + " refers to may be a temporary view: take the view itself, without the '&'");
+        else if (fn->ty->base->kind != TypeKind::Ref && std::ranges::find(x.path.begin() + 1, x.path.end(), u32(CxxPlace::target)) == x.path.end())
+            report(at, 5, "this points into the view object itself, which may end before what it refers to: return the value");
+    }
     void returns(const CxxLoans& l, SrcLoc at) {
         use(l);
         for (const CxxHeld& h : l) {
             const Var* v = h.loan.place.root;
             for (usize i = 0, at = 0; i < fn->params.size(); ++i)
                 if (fn->params[i] != ret) given_back |= u64(fn->params[i] == v) << min(at++, usize(63));
+            if (h.end == CxxEnd::Live && h.loan.place.from_caller()) of_view(h.loan.place, at);
             if (h.end == CxxEnd::Live && h.loan.place.from_caller() && !lent(v)) report(at, 215, "callers do not know that the result borrows from " + name(v) + ": annotate that parameter [[clang::lifetimebound]]");
             if (h.end == CxxEnd::Live && is_local(v) && !h.loan.place.from_caller())
                 report(h.loan.at.line ? h.loan.at : at, 215, "this returns a borrow of " + name(v) + ", which is destroyed when the function returns: return the value itself");

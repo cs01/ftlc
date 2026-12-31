@@ -32,16 +32,13 @@ spike/bad/expected-arrow-after-unexpected.cpp
 spike/bad/fwdref-14-unsafe-callee.cpp
 spike/bad/merge-11-pair-of-views.cpp
 spike/bad/r13-enum-switch-falls-out.cpp
-spike/bad/r13-this-targets.cpp
 spike/bad/r14-sink-ss03.cpp
 spike/bad/r14-sink-ss05.cpp
-spike/bad/scx0006.cpp
 spike/bad/trusted-232-cb-t-span-iter.cpp
 spike/bad/trusted-291-r6-h227-member-cb-generic-lambda.cpp
 spike/bad/trusted-319-r7-vec_range_ctor_short.cpp
 spike/bad/trusted-400-r9-l10-uptr-base-from-ternary.cpp
 spike/bad/trusted-r6-scalar-build.cpp
-spike/bad/view-method-04-view-of-scalar-field.cpp
 spike/bad/view-param-07-view-class-ctor.cpp
 spike/bad/view-this-06-lambda_this.cpp
 spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
