@@ -698,7 +698,10 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         if (t.op == Test::True && !t.a.ok) t.a = v.n;
         if (to.kind == Edge::Kind::Case) {
             const Stmt* c = to.label.stmt();
-            if (v.n.ok && c->case_hi() == c->case_value) learn_equal(v.n, lin(c->case_value));
+            // The constant is converted to the promoted type of what the switch is on.
+            Type* on = s.node.expr()->ty;
+            const i64 is = wrap_int(c->case_value, on->size < 4 ? Types::int_type : on);
+            if (v.n.ok && c->case_hi() == c->case_value && !(is < 0 && on->is_unsigned())) learn_equal(v.n, lin(is));
         }
         if (to.kind == Edge::Kind::True || to.kind == Edge::Kind::False) decided(s.node.expr(), std::move(t), to.kind == Edge::Kind::True);
         // Both ways go on, one of them perhaps dead: a rule about how pointers are converted holds there too.
