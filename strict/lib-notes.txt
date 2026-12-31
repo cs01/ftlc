@@ -28,6 +28,3 @@ forward_list merge	nothing	keeps-elements	no rules for it yet, so the class is r
 path compare	nothing	allowed	no rule yet, so a call is refused
 move_only_function	owner	not said	both refuse the class; that it can hold a borrow is what makes a class with one of them hold it too
 in_place_type_t	nothing	owner	Safe C++ refuses std::in_place_type, which makes one (SCX0110)
-id	owner	nothing	the id of a thread is a plain value
-file_clock	not said	nothing	a clock holds nothing; listed so that now() is found
-file_clock now	allowed	nothing	it reads a clock and returns a plain value
