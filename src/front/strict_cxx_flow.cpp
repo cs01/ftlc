@@ -213,7 +213,7 @@ struct CxxTypes {
             a = bare(a);
             if (!borrows(a)) return;
             const CxxClass* q = cls(a);
-            ok &= q && (q->view ? !q->is(CxxIs::Iterator, CxxIs::Refused, CxxIs::InitList) : followed(a, depth + 1));
+            ok &= q && !(k->is(CxxIs::Pair) && q->writes) && (q->view ? !q->is(CxxIs::Iterator, CxxIs::Refused, CxxIs::InitList) : followed(a, depth + 1));
         });
         return ok;
     }
@@ -353,7 +353,8 @@ struct CxxTypes {
     }
     bool writes(const Type* t) {
         t = bare(t);
-        if (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) return !is_const(t->base) && !t->const_pointee && !(t->pcv & 1);
+        // A const view, or an object with one in it, still leads to what the view can write to.
+        if (t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr) return (!is_const(t->base) && !t->const_pointee && !(t->pcv & 1)) || (cls(t->base) && writes(t->base));
         const CxxClass* c = cls(t);
         return c && c->writes;
     }
@@ -437,6 +438,15 @@ struct CxxTypes {
             for (auto& [n, a] : t->sd->bindings)
                 if (a.ty) return a.ty;
         return t;
+    }
+    // The elements that a range or an iterator goes over.
+    const Type* elements(const Type* t) {
+        const Type* of = element_of(t);
+        // std::reverse_iterator and the like are made from an iterator or a pointer.
+        for (int d = 0; d < 8; ++d)
+            if (is(of, CxxIs::Iterator)) of = element_of(of);
+            else if (of->kind == TypeKind::Ptr) of = of->base;
+        return of;
     }
     // What the class a method is called on holds.
     static const Type* element_of(const Func* f, const CxxCallee& c) {
@@ -594,7 +604,8 @@ struct CxxTypes {
             const Type* sig = wrapped(t);
             return k->is(CxxIs::Function) && (!sig || lends(sig, 0));
         }
-        return holds_state(t) && (std::ranges::any_of(t->sd->methods, [&](const Func* m) { return m && !m->is_static && !m->is_ctor && m->method != S_dtor && cxx_operator(interner().name(m->method)) != CxxOp::Assign && lends(m->ty, usize(m->hidden)); })
+        return holds_state(t) && (p.generic_lambdas_.contains(t->sd) // it has no signature yet
+            || std::ranges::any_of(t->sd->methods, [&](const Func* m) { return m && !m->is_static && !m->is_ctor && m->method != S_dtor && cxx_operator(interner().name(m->method)) != CxxOp::Assign && lends(m->ty, usize(m->hidden)); })
             || std::ranges::any_of(t->sd->bases, [&](const BaseSpec& b) { return b.ty && lends_itself(b.ty, depth + 1); }));
     }
     // Whether the type of something in it is known only when the program runs.
@@ -748,17 +759,70 @@ struct CxxTypes {
         }
         return fn->loc;
     }
-    static const Func* call_operator(const StructDef* sd, int depth = 0) {
+    const Func* call_operator(const StructDef* sd, int depth = 0) {
         for (const Func* m : sd->methods)
             if (cxx_operator(interner().name(m->method)) == CxxOp::Call) return m;
         for (const BaseSpec& b : sd->bases)
             if (const Func* m = b.ty && b.ty->sd && depth < 64 ? call_operator(b.ty->sd, depth + 1) : nullptr) return m;
         return nullptr;
     }
-    // The signature a std::function is called with; null for a class that is not one, or a wrapper of any other callable.
-    const Type* wrapped(const Type* t) { return is(t, CxxIs::Function) && t->base && t->base->kind == TypeKind::Func ? t->base : nullptr; }
+    // Whether a generic lambda can write through one of two or more elements it is given. It has no types before the library
+    // calls it, so its parameters are read as they are written.
+    bool generic_writes(const StructDef* sd, bool element_writes) const {
+        const auto g = p.generic_lambdas_.find(const_cast<StructDef*>(sd));
+        if (g == p.generic_lambdas_.end()) return false;
+        int depth = 0, commas = 0;
+        bool fixed = false, refers = false, writes = false;
+        for (usize i = g->second->param_pos; i < p.toks_.size(); ++i) {
+            const Tok k = p.toks_[i].kind;
+            if (k == Tok::LParen || k == Tok::LBrace) ++depth;
+            const bool closes = k == Tok::RParen || k == Tok::RBrace;
+            if (depth == 1 && (k == Tok::Comma || closes)) writes |= refers ? !fixed : element_writes, commas += k == Tok::Comma, fixed = refers = false;
+            fixed |= k == Tok::KwConst, refers |= k == Tok::Amp || k == Tok::AmpAmp;
+            if (closes && !--depth) break;
+        }
+        return commas && writes;
+    }
+    // The signature a std::function is called with, or a class that converts to a function pointer; null for any other.
+    const Type* wrapped(const Type* t) {
+        if (is(t, CxxIs::Function)) return t->base && t->base->kind == TypeKind::Func ? t->base : nullptr;
+        if (!t->is_struct() || !t->sd || t->sd->is_closure) return nullptr;
+        for (const Func* m : t->sd->methods)
+            if (const Type* to = bare(m->ty->base); interner().name(m->method).starts_with("operator ") && to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func) return to->base;
+        for (const BaseSpec& b : t->sd->bases)
+            if (const Type* sig = b.ty ? wrapped(bare(b.ty)) : nullptr) return sig;
+        return nullptr;
+    }
+    // A library class made for a function that can write through one of the two elements it is given to compare.
+    bool compares_writing(const Type* t) {
+        return any_part(t, [&](const Type* t, const CxxClass& k) {
+            if (k.std && !k.is(CxxIs::Function)) return Look;
+            const Func* g = k.std ? nullptr : call_operator(t->sd);
+            if (!g || g->ty->params.size() < usize(g->hidden) + 2) return No;
+            for (usize i = g->hidden; i < g->ty->params.size(); ++i)
+                if (param_writes(g, i)) return Yes;
+            return No;
+        });
+    }
+    // Whether an object made from a 'from' would refer to a temporary: its constructor keeps a reference to another type.
+    bool keeps_converted(const Type* to, const Type* from) {
+        const CxxClass* k = cls(to);
+        return k && !k->std && k->borrows && bare(to)->sd != bare(from)->sd && std::ranges::any_of(bare(to)->sd->methods, [&](const Func* m) {
+            if (!m->is_ctor || m->ty->params.size() != usize(m->hidden) + 1) return false;
+            const Type* x = m->ty->params.back();
+            return x->kind == TypeKind::Ref && !x->copy_in && bare(x->base) != bare(from) && bare(x->base)->sd != bare(to)->sd && !(pointee(x)->is_struct() && bare(from)->is_struct());
+        });
+    }
+    // Whether a reference to a 'to' can refer to a part of this. What a pointer or view in it is to is not a part.
+    bool leads_to(const Type* t, const Type* to) {
+        const Type* one = pointee(to);
+        if (to->kind != TypeKind::Ref || !one->is_struct() || pointee(t)->sd == one->sd || !cls(t) || borrows(pointee(t)) || cls(one)->borrows) return true;
+        return any_part(pointee(t), [&](const Type* p, const CxxClass& k) { return p->sd == one->sd || k.unsafe || k.is(CxxIs::Erased, CxxIs::Function) ? Yes : Look; });
+    }
+    // Moving such an element over another leaves two that can write to, and free, the same memory.
+    bool writes_to_owner(const Type* t) { return is(t, CxxIs::Span) && writes(t) && owns(element_of(t)); }
     // The function that runs when the library calls this argument, if it is one.
-    static const Func* called(const Expr* e, const Type* t) {
+    const Func* called(const Expr* e, const Type* t) {
         while ((e->kind == ExprKind::Cast || e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref || e->kind == ExprKind::Comma) && e->a) e = e->kind == ExprKind::Comma ? e->b : e->a;
         if (e->kind == ExprKind::FuncRef) return e->fn;
         t = pointee(t);
@@ -779,7 +843,7 @@ struct CxxTypes {
         if (!g) return k && (k->closure || k->std);
         // What a std::function holds is not known, only the signature it is called with.
         for (usize j = g->hidden; j < g->ty->params.size(); ++j)
-            if (const Type* q = g->ty->params[j]; !(q->copy_in && !borrows(pointee(q))) && (k && k->std ? type_writes(q) : param_writes(g, j)) && stores(q)) return true;
+            if (const Type* q = g->ty->params[j]; !(q->copy_in && !borrows(pointee(q))) && (param_writes(g, j) || (!borrows_too && type_writes(q))) && stores(q)) return true;
         return false;
     }
     bool param_writes(const Func* f, usize i) {
@@ -934,6 +998,7 @@ struct CxxSizes {
 
 struct CxxState {
     bool dead = false; // no path gets here
+    bool unnamed = false; // only a value that its enum has no name for gets here
     OrderedMap<const Var*, CxxLoans> held;
     OrderedMap<CxxPlace, SrcLoc> moved;
     OrderedMap<const Var*, CxxUnset> unset;
@@ -954,6 +1019,7 @@ struct CxxState {
     void join(const CxxState& o, SrcLoc branch = {}) {
         if (o.dead) return;
         if (dead) return void(*this = o);
+        unnamed &= o.unnamed;
         for (auto& [v, l] : o.held) cxx_add(held[v], l);
         std::erase_if(in_range, [&](auto& x) { return !o.in_range.contains(x.first); });
         std::erase_if(some, [&](auto& x) { return !o.some.contains(x.first); });
@@ -1325,9 +1391,11 @@ struct CxxFlow {
     }
 
     // An empty class is copied by evaluating both sides.
-    static bool empty_copy(const Expr* e) {
-        return e->kind == ExprKind::Comma && e->a->kind == ExprKind::Cast && e->a->ty->kind == TypeKind::Void && e->a->a && e->a->a->ty->is_struct()
-            && e->b->ty->is_struct() && Types::unqual(e->a->a->ty) == Types::unqual(e->b->ty) && e->b->is_lvalue();
+    static const Expr* empty_copy(const Expr* e) {
+        if (e->kind != ExprKind::Comma || !e->b->ty->is_struct() || !e->b->is_lvalue()) return nullptr;
+        const bool to_temp = e->b->kind == ExprKind::Deref && e->b->a->kind == ExprKind::Var && e->b->a->var->is_temp; // one side of '?:'
+        const Expr* from = e->a->kind == ExprKind::Cast && e->a->ty->kind == TypeKind::Void ? e->a->a : to_temp ? e->a : nullptr;
+        return from && from->ty->is_struct() && Types::unqual(from->ty) == Types::unqual(e->b->ty) ? from : nullptr;
     }
 
     CxxValue value(const Expr* e) {
@@ -1363,11 +1431,11 @@ struct CxxFlow {
             case ExprKind::AddrOf: r.loans = borrow(e->a, e->loc, &r.via); return r;
             case ExprKind::Assign: return assign(e);
             case ExprKind::Comma:
-                if (empty_copy(e)) {
+                if (const Expr* from = empty_copy(e)) {
                     // The moves of a library class's parts are one move, already seen at the first part.
-                    if (ty.shared_base(e->a->a) && ty.shared_base(e->b)) return r.loans = borrow(e->b, e->loc), r;
-                    CxxValue v = value(e->a->a);
-                    copy_fill(e->b, e->a->a);
+                    if (ty.shared_base(from) && ty.shared_base(e->b)) return r.loans = borrow(e->b, e->loc), r;
+                    CxxValue v = value(from);
+                    copy_fill(e->b, from);
                     store(e->b, v.loans, e->loc);
                     return value_quiet(e->b);
                 }
@@ -1667,13 +1735,21 @@ struct CxxFlow {
                     if (!obj->is(CxxIs::Shared) && obj->is(CxxIs::Smart) && is_const_object(e->args()[self])) h.loan.frozen = 1;
                 }
                 if (!ref_result) h.site = e->loc;
-                if (!ref_result && c.facts)
-                    for (auto& [l, from] : c.facts->binds)
-                        if (i >= first && i - first < c.facts->params.size() && c.facts->params[i - first] == from) h.lifetime = l;
+                const u32 had = h.lifetime;
+                for (auto& [l, from] : c.facts ? c.facts->binds : Vec<Pair<u32, u32>>())
+                    if (i < first ? had ? had == from : c.facts->of_class(from) : i - first < c.facts->params.size() && c.facts->params[i - first] == from) h.lifetime = i < first && !had ? from : ref_result ? 0 : l;
             }
+            // Of what the object borrows, the result gets what is borrowed for the lifetimes it names.
+            if (i < first && c.facts && !c.facts->binds.empty())
+                std::erase_if(in, [&](const CxxHeld& h) { return ruled_out(*c.facts, inner[i], h); });
             cxx_add(out, in);
         }
         return out;
+    }
+
+    static bool ruled_out(const CxxFnFacts& facts, const CxxLoans& object, const CxxHeld& h) {
+        const auto was = std::ranges::find_if(object, [&](const CxxHeld& o) { return o.loan.place == h.loan.place && o.lifetime; });
+        return was != object.end() && std::ranges::none_of(facts.binds, [&](auto& b) { return b.second == S_this || b.second == was->lifetime; });
     }
 
     // ---- Calls
@@ -1714,6 +1790,7 @@ struct CxxFlow {
         if (c.std && !ty.unknown_member(c, x.obj)) library_overlap(x);
         else overlap(x);
         task_temporaries(x);
+        if (c.std && c.ctor && x.n > x.first && iterator(CxxTypes::pointee(f->ty->params[x.first]))) converted_elements(CxxTypes::bare(f->cls), CxxTypes::pointee(f->ty->params[x.first]), e->loc);
         // Moved by the call, not before its other arguments are read.
         given(moves_from);
         CxxLoans out = result_borrows(x);
@@ -1901,7 +1978,7 @@ struct CxxFlow {
         auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = x;
         if (!c.std || c.ctor || (c.method && c.op != CxxOp::Call)) return;
         for (usize i = first; i < n; ++i) {
-            const bool writes = ty.called_writes(e->args()[i], f->ty->params[i]), result = c.does(CxxAct::StoresResult) && CxxTypes::called(e->args()[i], f->ty->params[i]);
+            const bool writes = ty.called_writes(e->args()[i], f->ty->params[i]), result = c.does(CxxAct::StoresResult) && ty.called(e->args()[i], f->ty->params[i]);
             if (!writes && !result) continue;
             for (usize j = first; j < n; ++j) {
                 // The results go to the range or position named just before the function.
@@ -1921,16 +1998,22 @@ struct CxxFlow {
         for (usize i = first; i < n; ++i) {
             const Type* t = f->ty->params[i];
             const CxxClass* k = ty.cls(CxxTypes::pointee(t));
-            const bool result = c.does(CxxAct::StoresResult) && (CxxTypes::called(e->args()[i], t) || (k && k->is(CxxIs::Function)));
+            const bool result = c.does(CxxAct::StoresResult) && (ty.called(e->args()[i], t) || (k && k->is(CxxIs::Function)));
             const bool value = c.does(CxxAct::StoresValue) && i + 1 == n; // copied into them
             if (!result && !value && !ty.called_writes(e->args()[i], t, true)) continue;
             CxxLoans in = inner[i];
             if (!value && ty.holds_state(t)) cxx_add(in, for_the_call(x, i));
-            for (usize j = first; j < n && !in.empty(); ++j) {
+            for (usize j = first; j < n; ++j) {
                 const Type* r = CxxTypes::pointee(f->ty->params[j]);
                 const CxxClass* q = ty.cls(r);
-                if (j == i || !q || !q->std || !ty.borrows(CxxTypes::element_of(r))) continue;
-                for (const CxxHeld& h : q->view ? inner[j] : direct[j]) value ? keep(h.loan.place.root, in, e->args()[i]->loc) : holds_too(h.loan.place.root, in);
+                const bool raw = library_pointer(e->args()[j]);
+                const Type* element = raw ? r : q && q->std ? ty.elements(r) : nullptr;
+                if (j == i || !element || !ty.borrows(element)) continue;
+                const CxxLoans& of = !raw && q->view ? inner[j] : direct[j];
+                // Elements of a container that is not shown here, which may live longer.
+                if (const CxxClass* k = ty.cls(element); !value && k && k->keeps_all && std::ranges::any_of(of, [&](const CxxHeld& h) { return !ty.is(CxxTypes::pointee(h.loan.place.root->ty), CxxIs::Holder); }))
+                    return report(e->args()[i]->loc, 98, "the function could leave a borrow in elements whose container this does not show: give the call the container's own begin() and end()");
+                for (const CxxHeld& h : in.empty() ? CxxLoans() : of) value ? keep(h.loan.place.root, in, e->args()[i]->loc) : holds_too(h.loan.place.root, in);
             }
         }
     }
@@ -1956,6 +2039,9 @@ struct CxxFlow {
             if (const Type* pt = x.f->ty->params[i]; pt->kind == TypeKind::Ref && !pt->copy_in && CxxTypes::pointee(pt)->is_arith())
                 for (const CxxHeld& h : x.direct[i])
                     if (h.loan.place.root->is_temp) report(x.e->args()[i]->loc, 215, "this borrows a temporary, which the task may still be using: keep it in a variable first");
+    }
+    void converted_elements(const Type* into, const Type* iterators, SrcLoc at) {
+        if (ty.keeps_converted(CxxTypes::element_of(into), ty.elements(iterators))) report(at, 215, "each element would refer to a temporary, made to convert what it is built from: give it elements of the type its constructor takes");
     }
     // Smart pointers moved into the call are empty after it.
     void taken(const CxxSite& x) {
@@ -2134,6 +2220,8 @@ struct CxxFlow {
         if (c.std) return lib_flows(x, i);
         // The body, where it has been walked, says it best.
         if (auto it = cxx_unit.returned.find(x.f); it != cxx_unit.returned.end() && !x.f->is_virtual) return i < self || it->second >> min(i - self, usize(63)) & 1;
+        // A function that calls itself is still being walked.
+        if (x.f == fn && !ty.leads_to(x.f->ty->params[i], x.f->ty->base)) return false;
         // Without annotations a method's result borrows from its object, which lent() holds the body to, and from the views it is given.
         if (c.method && !c.ctor && !c.unsafe && !c.system && c.op != CxxOp::Call && !(x.obj && x.obj->closure)) return i <= self || ty.borrows(CxxTypes::pointee(x.f->ty->params[i]));
         // The author of an __unsafe function of a library says what its result borrows, or that it borrows nothing.
@@ -2712,7 +2800,7 @@ struct CxxFlow {
         if (e->kind != ExprKind::Call || !e->fn) return false;
         const CxxCallee& c = ty.callee(e->fn, e);
         const usize self = usize(max(c.sret, 0));
-        if (!c.std || e->args().size() <= self) return false;
+        if (e->args().size() <= self) return false;
         const bool eq = c.op == CxxOp::Equal || c.op == CxxOp::Unequal;
         if (!eq && c.op != CxxOp::Bool && !c.does(CxxAct::HasValue)) return false;
         if (eq && (e->args().size() != self + 2 || !null_literal(e->args()[self + 1]))) return false;
@@ -2963,6 +3051,7 @@ struct CxxFlow {
     void declared_refused(const Stmt* s, const Var* v, SrcLoc at) {
         const bool ref = v->ty->kind == TypeKind::Ref;
         listed(v);
+        if (!v->is_temp && ty.is(CxxTypes::pointee(v->ty), CxxIs::Inserter, CxxIs::StreamIterator)) report(at, 77, "the call this is given to would not show what it adds to: make it where it is used");
         if (ref && v->ty->base->kind == TypeKind::Bool)
             if (const Expr* z = strip(s->expr->kind == ExprKind::Assign ? s->expr->b : s->expr); z->kind == ExprKind::Add && strip(z->a)->kind == ExprKind::Member && CxxTypes::bare(strip(z->a)->a->ty)->is_vector())
                 report(v->loc, 26, "an element of std::vector<bool> is a reference to a bit, which nothing follows: use std::vector<char>");
@@ -3063,13 +3152,15 @@ struct CxxFlow {
         Exits x;
         x.brk.dead = x.cont.dead = true;
         loops.push_back(&x), switches.push_back(&x);
-        const CxxState entry = st;
+        CxxState entry = st;
         bool dflt = false;
         st.dead = true;
         walk_cases(s->body, entry, dflt);
         loops.pop_back(), switches.pop_back();
         st.join(x.brk, s->loc);
-        if (!dflt && !covers(s)) st.join(entry, s->loc);
+        if (dflt) return;
+        entry.unnamed = covers(s); // an enum can hold a number that no case names
+        st.join(entry, s->loc);
     }
     void try_block(const Stmt* s) {
         const CxxState before = st;
@@ -3367,6 +3458,20 @@ struct CxxFlow {
         else if (fn->ty->base->kind != TypeKind::Ref && std::ranges::find(x.path.begin() + 1, x.path.end(), u32(CxxPlace::target)) == x.path.end())
             report(at, 5, "this points into the view object itself, which may end before what it refers to: return the value");
     }
+    // A method says for which of its class's lifetimes each borrow in the result is: the field it is read from has one, and a call
+    // to such a method gives one. Anything else is the whole object, whose lifetimes keep their names.
+    void for_lifetime(const CxxHeld& h, SrcLoc at) {
+        const CxxFnFacts* said = cxx_unit.fn(fn->loc);
+        if (!said || std::ranges::none_of(said->binds, [&](auto& b) { return said->of_class(b.second); })) return;
+        const CxxClass* in = nullptr;
+        CxxPlace own = h.loan.place;
+        own.path.resize(min(own.path.size(), usize(2)));
+        const Field* f = own.path.size() > 1 ? field_of(own, &in) : nullptr;
+        const auto of = f && in->facts ? in->facts->field_lifetime.find(f->name) : UnorderedMap<u32, u32>::const_iterator();
+        const bool field = f && in->facts && of != in->facts->field_lifetime.end();
+        if (std::ranges::none_of(said->binds, [&](auto& b) { return field ? b.second == of->second && (!h.lifetime || b.first == h.lifetime) : h.lifetime ? b.second == h.lifetime : b.first == b.second; }))
+            report(at, 9, "the function's [[clang::lifetimes]] does not say that the result borrows this, so callers would not keep it alive: name the lifetime it has");
+    }
     void returns(const CxxLoans& l, SrcLoc at) {
         use(l);
         for (const CxxHeld& h : l) {
@@ -3374,6 +3479,7 @@ struct CxxFlow {
             for (usize i = 0, at = 0; i < fn->params.size(); ++i)
                 if (fn->params[i] != ret) given_back |= u64(fn->params[i] == v) << min(at++, usize(63));
             if (h.end == CxxEnd::Live && h.loan.place.from_caller()) of_view(h.loan.place, at);
+            if (v && v->name == S_this) for_lifetime(h, at);
             if (h.end == CxxEnd::Live && h.loan.place.from_caller() && !lent(v)) report(at, 215, "callers do not know that the result borrows from " + name(v) + ": annotate that parameter [[clang::lifetimebound]]");
             if (h.end == CxxEnd::Live && is_local(v) && !h.loan.place.from_caller())
                 report(h.loan.at.line ? h.loan.at : at, 215, "this returns a borrow of " + name(v) + ", which is destroyed when the function returns: return the value itself");
@@ -3411,7 +3517,7 @@ struct CxxFlow {
     // The end of a body that has to return a value. A switch that leaves values out gets there too.
     void reaches_end(SrcLoc end) {
         const Type* r = ret ? CxxTypes::pointee(ret->ty) : fn->ty->base;
-        if (st.dead || frame || r->kind == TypeKind::Void || fn->is_ctor || fn->method == S_dtor || fn->body_errors || CxxTypes::is_main(fn)) return;
+        if (st.dead || st.unnamed || frame || r->kind == TypeKind::Void || fn->is_ctor || fn->method == S_dtor || fn->body_errors || CxxTypes::is_main(fn)) return;
         if (std::ranges::any_of(fn->params, [](const Var* v) { return v && interner().name(v->name) == "__ftl_pr"; })) return;
         report(end, 227, "this function can reach its end without returning a value: return a value on every path");
     }

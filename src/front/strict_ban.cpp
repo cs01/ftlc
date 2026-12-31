@@ -107,7 +107,7 @@ bool strict_covered(const LexResult& lx, usize from, usize at) {
 // Whether the parser's current code is checked: written by the user, not in a
 // system header, not tried speculatively, and not inside __unsafe.
 bool Parser::strict_refuses(SrcLoc loc) const {
-    return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && (!strict_cxx || cxx_unit.sites.contains(CxxUnit::key(loc))) && !diag_line_in_system_header(loc.line)
+    return (strict_rules || strict_cxx) && !soft_depth && !in_runtime() && (!strict_cxx || (cxx_unit.sites.contains(CxxUnit::key(loc)) && !strict_cxx_library())) && !diag_line_in_system_header(loc.line)
         && !covered_by_unsafe(toks_, lx_.strict_recs, user_start_, pos_, true);
 }
 
@@ -151,6 +151,8 @@ static constexpr StringView cxx_rule[] = {
     "sized_by", "sized_by_or_null", "cdecl", "error", "warning", "nonstring", "no_instrument_function", "no_profile_instrument_function",
     "patchable_function_entry", "callback", "carries_dependency", "indeterminate", "NSObject", "type_visibility", "internal_linkage",
 };
+
+bool strict_cxx_reads(StringView attribute) { return std::ranges::contains(cxx_rule, attribute); }
 
 static bool unsafe_ahead(const Vec<Token>& t, usize k) {
     for (; k + 1 < t.size(); ++k) {

@@ -10,6 +10,13 @@ namespace Ftl {
 // ---- Called while parsing, for what the tree does not keep apart
 
 // '&' written on an object; the operand ends at pos_, the '&' is token amp.
+// Whether the function being read belongs to the built-in library, whose lines can have the numbers of the program's.
+bool Parser::strict_cxx_library() const {
+    const Func* f = fn_;
+    while (f && f->cls && f->cls->sd->is_closure && f->cls->sd->closure_of) f = f->cls->sd->closure_of;
+    return f && CxxTypes{*this, {}, {}}.built_in_call(f);
+}
+
 void Parser::strict_cxx_address(const Expr* e, usize amp) {
     if (!strict_refuses(toks_[amp].loc()) || unevaluated() || in_pattern_) return;
     const Type* of = CxxTypes::bare(e->ty);
@@ -303,7 +310,6 @@ struct CxxRules {
     bool mutates_shared(const Func* op, const Type* target) { return mutates(op) || ty.open_through_const(target); }
     bool iterator(const Type* t) { return ty.is(CxxTypes::pointee(t), CxxIs::Iterator); }
     static bool unique(const CxxClass* k) { return k && k->is(CxxIs::Smart) && !k->is(CxxIs::Shared); }
-    static const Func* call_operator(const StructDef* sd) { return CxxTypes::call_operator(sd); }
 
     // A class whose author says it can be used from checked code.
     bool vouched(const Type* t) {
@@ -469,6 +475,10 @@ struct CxxRules {
             for (usize i = first; i < n; ++i)
                 if (const Type* pt = f->ty->params[i]; ty.borrows(pt->kind == TypeKind::Ref ? pt->base : pt) && !literal(e->args()[i]))
                     return report(e->args()[i]->loc, 109, "nothing would know that the std::any holds something that points elsewhere: put a value in it");
+        if (made && ty.cls(made) && ty.cls(made)->std && ty.compares_writing(made)) return report(e->loc, 20, "the library may give this function one element as both arguments, and it can write through one of them: take const references");
+        if (c.does(CxxAct::Compacts, CxxAct::Removes) && !c.method)
+            for (usize i = first; i < n; ++i)
+                if (ty.writes_to_owner(CxxTypes::element_of(CxxTypes::pointee(f->ty->params[i])))) return report(e->loc, 139, "the library copies one view over another and keeps both, and each can free what the other refers to: build a new container of the views to keep");
         callables(e, f, c, obj, self, first, n);
         views_handed_on(e, f, c, first, n);
         if (c.std) iterators(e, f, c, first, n);
@@ -581,7 +591,7 @@ struct CxxRules {
 
     void kept_target(const Type* t, SrcLoc at) {
         const CxxClass* k = ty.cls(t);
-        const Func* op = call_operator(CxxTypes::bare(t)->sd);
+        const Func* op = ty.call_operator(CxxTypes::bare(t)->sd);
         if (!k || !op || k->is(CxxIs::Function)) return;
         if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
         else if (mutates_shared(op, t)) report(at, 188, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
@@ -686,7 +696,7 @@ struct CxxRules {
                 if (x.second == 'b' && y.second == 'e') ++i;
                 continue;
             }
-            if (x.second == 'b' && i >= first + 2 && iter(i - 2) && origin(e->args()[i - 2]) == x) continue; // written over the range it was read from
+            if (x.second == 'b' && i >= first + 2 && c.does(CxxAct::StoresResult) && iter(i - 2) && origin(e->args()[i - 2]) == x) continue; // written over the range it was read from
             if (!c.method && !c.ctor && x.second == 'b') return report(e->args()[i]->loc, 140, "nothing checks that the container this iterator starts in is long enough: use std::back_inserter, or a loop");
         }
     }
@@ -712,12 +722,8 @@ struct CxxRules {
             t = CxxTypes::pointee(t);
             const CxxClass* k = ty.cls(t);
             if (!k || !k->is(CxxIs::Span, CxxIs::Iterator)) continue;
-            const Type* of = CxxTypes::element_of(t);
-            // std::reverse_iterator and the like are made from an iterator or a pointer.
-            for (int d = 0; d < 8; ++d)
-                if (ty.is(of, CxxIs::Iterator)) of = CxxTypes::element_of(of);
-                else if (of->kind == TypeKind::Ptr) of = of->base;
-            if (of && !CxxTypes::is_const(of) && ty.borrows(of) && k->writes && !named_views(e->args()[i]))
+            const Type* of = ty.elements(t);
+            if (!CxxTypes::is_const(of) && ty.borrows(of) && k->writes && !named_views(e->args()[i]))
                 report(e->args()[i]->loc, 118, "the function could store a view in the container this refers to, where nothing here would see it: pass the container variable itself, or a span of const");
         }
     }
@@ -731,7 +737,7 @@ struct CxxRules {
             if (obj && obj->is(CxxIs::Shared) && i > first && k && k->borrows && (c.ctor || c.does(CxxAct::Resets)))
                 return report(e->args()[i]->loc, 109, "a std::shared_ptr's deleter or allocator that holds a reference, view or iterator can outlive what it points to: hold values");
             const StructDef* sd = closure(e->args()[i], f->ty->params[i]);
-            const Func* op = pt->is_struct() && pt->sd ? call_operator(pt->sd) : nullptr;
+            const Func* op = pt->is_struct() && pt->sd ? ty.call_operator(pt->sd) : nullptr;
             const SrcLoc at = e->args()[i]->loc;
             if (wraps && k && !k->is(CxxIs::Function)) {
                 if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
@@ -756,12 +762,12 @@ struct CxxRules {
             }
             if (!sd && (!c.std || (k && k->std))) continue;
             op = ty.called(e->args()[i], f->ty->params[i]);
-            // One that is called through the function pointer it converts to.
-            if (pt->is_struct() && pt->sd && !pt->sd->is_closure)
-                for (const Func* m : pt->sd->methods)
-                    if (const Type* p = CxxTypes::bare(m->ty->base); interner().name(m->method).starts_with("operator ") && p->kind == TypeKind::Ptr && p->base->kind == TypeKind::Func) through_pointer(p->base, at);
+            if (const Type* sig = k && !k->std ? ty.wrapped(pt) : nullptr) through_pointer(sig, at);
+            if (sd && c.std && !c.ctor && !c.method && !c.does(CxxAct::Each)
+                && ty.generic_writes(sd, std::ranges::any_of(f->ty->params, [&](const Type* q) { q = CxxTypes::element_of(CxxTypes::pointee(q)); return q && ty.type_writes(q); })))
+                report(at, 31, "std::" + c.member + " may call this with one element as both arguments, and it can write through one of them: take const references");
             if (!op) continue;
-            if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure))
+            if (!c.std && !c.system && !c.unsafe && k && k->closure && k->borrows && !(c.method && obj && obj->closure) && !(c.facts && c.facts->noescape >> min(i - first, usize(63)) & 1))
                 report(at, 215, "a lambda that captures by reference may be kept past the end of this function: capture by value, or loop here");
             if (c.std && !c.unsafe && sd && k && k->closure && k->borrows && !c.does(CxxAct::UsesOnce))
                 report(at, 215, "std::" + c.member + " may keep this lambda, and nothing follows what it refers to: capture by value, or write a loop");
@@ -922,6 +928,7 @@ struct CxxRules {
             cxx_each(s->init, [&](const Expr* x) {
                 if (!b && x->kind == ExprKind::Call && x->fn && x->fn->cls && !x->args().empty() && (ty.callee(x->fn).member == cxx_range_begin || ty.callee(x->fn).member == cxx_range_end) && !diag_line_in_system_header(x->fn->loc.line)) b = x;
             });
+            if (b && !b->fn->const_method && !ty.callee(b->fn).system && !ty.callee(b->fn).std && !ty.range_access(b->fn)) report(b->loc, 4, "this begin() or end() changes the object that the loop goes over: annotate it __unsafe if it frees no element, or have it return only that of a member");
             // An iterator that checks its own bounds stops a loop that runs from one container into another.
             if (const Type* it = b ? CxxTypes::result(b->fn, ty.callee(b->fn)) : nullptr; it && (it->kind == TypeKind::Ptr || ty.is(it, CxxIs::Unchecked) || !it->is_struct()))
                 cxx_unit.ranges.push_back({b->loc, CxxTypes::bare(b->fn->cls)->sd});
@@ -958,6 +965,7 @@ struct CxxRules {
         const Type* r = ty.callee(fn).sret > 0 ? fn->ty->params[0]->base : fn->ty->base;
         const CxxClass* in = fn->cls ? ty.cls(CxxTypes::bare(fn->cls)) : nullptr;
         if ((in && in->unsafe) || !facts) return;
+        points_elsewhere(facts, nullptr);
         const CxxClass* k = ty.cls(r);
         if (fn->is_ctor) {
             if (in && in->view && !in->std && !in->closure) say(fn->loc, 205, "this constructor says what the view borrows, so it has to be checked: remove __unsafe from it");
@@ -1073,6 +1081,10 @@ struct CxxRules {
             if (const Type* pt = fn->ty->params[i]; (pt->kind == TypeKind::Struct || pt->copy_in) && !(ty.cls(CxxTypes::pointee(pt)) && ty.cls(CxxTypes::pointee(pt))->view)
                 && std::ranges::any_of(facts->stores, [&](auto& x) { return i - fn->hidden < facts->params.size() && x.second == facts->params[i - fn->hidden]; }))
                 report(ty.param_loc(fn, facts, i - fn->hidden), 176, "this parameter is a copy the caller never sees, so nothing is stored for the caller: take it by reference");
+        points_elsewhere(facts, body);
+    }
+    // A caller's view that the function may give a new value. In an __unsafe function (no body here) nothing says which.
+    void points_elsewhere(const CxxFnFacts* facts, const Stmt* body) {
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) {
             const Type* pt = fn->ty->params[i];
             // What it may be pointed at is written.
@@ -1083,9 +1095,9 @@ struct CxxRules {
             if (!((t->kind == TypeKind::Ptr && t->base->kind != TypeKind::Func) || ty.borrows(t)) || (k && (k->closure || k->unsafe || k->name.starts_with("std::pmr::")))) continue;
             // A span or string_view, or a container of them, checks its bounds however it is changed, and the body is checked for what it stores.
             auto checked = [&](const Type* v) { return ty.is(v, CxxIs::Span, CxxIs::TextView); };
-            if (!pt->rref && (checked(t) || (k && k->std && k->owner && checked(CxxTypes::element_of(t))))) continue;
-            if (pt->rref && fn->inst_of && !passes_on(body, i)) continue;
-            report(ty.param_loc(fn, facts, i - fn->hidden), 22,
+            if (body && !pt->rref && (checked(t) || (k && k->std && k->owner && checked(CxxTypes::element_of(t))))) continue;
+            if (body && pt->rref && fn->inst_of && !passes_on(body, i)) continue;
+            say(ty.param_loc(fn, facts, i - fn->hidden), 22,
                    "through this parameter the function could make the caller's view point at something shorter-lived: return the new view");
         }
     }

@@ -12,32 +12,10 @@ replay/cases/protobuf-move-extension/good.cpp the loop says != size() only, whic
 replay/cases/tensorflow-gif-color-map/good.cpp
 replay/cases/tensorflow-switch-output/bad.cpp an element of a container is not known to be non-null: write if (p) at the use
 replay/cases/terminal-alt-buffer/good.cpp an element of a container is not known to be non-null: write if (p) at the use
-spike/bad/b147-range-for-cow-begin.cpp
-spike/bad/b193-generic-comparator-writable-views.cpp
-spike/bad/b207-heap-comparator-writes-one-reads-other.cpp
-spike/bad/b208-remove-if-writable-views.cpp
-spike/bad/b64-copy-onto-self.cpp
-spike/bad/b67-sink-variable.cpp
 spike/bad/bounds-not-proven.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/bounds-proven-deque.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
 spike/bad/bounds-proven-stack.cpp asks for -fsafe-c-bounds=proven, which --strict does not have for C++
-spike/bad/callback-alias-04-inherited-conversion-writes-elements.cpp
-spike/bad/callback-alias-07-heap-temporary.cpp
-spike/bad/callback-alias-08-heap-deduced.cpp
-spike/bad/container-arg-13-count-if.cpp
-spike/bad/coro-iterator-of-temporary-generator.cpp
-spike/bad/expected-arrow-after-unexpected.cpp
-spike/bad/fwdref-14-unsafe-callee.cpp
-spike/bad/merge-11-pair-of-views.cpp
-spike/bad/r13-enum-switch-falls-out.cpp
-spike/bad/r14-sink-ss03.cpp
-spike/bad/r14-sink-ss05.cpp
-spike/bad/trusted-232-cb-t-span-iter.cpp
-spike/bad/trusted-291-r6-h227-member-cb-generic-lambda.cpp
-spike/bad/trusted-319-r7-vec_range_ctor_short.cpp
-spike/bad/trusted-400-r9-l10-uptr-base-from-ternary.cpp
-spike/bad/trusted-r6-scalar-build.cpp
-spike/bad/view-this-06-lambda_this.cpp
+spike/bad/trusted-r6-scalar-build.cpp the program is correct, as its first lines say: an int given by value is no borrow. Safe C++ refuses it since it dropped an exemption, and --strict accepts it
 spike/good/algo-callback-find-if-byval.cpp a lambda that takes each element by value: write const auto &e
 spike/good/capture-by-push.cpp
 spike/good/const-unique-ptr-star.cpp an element of a container is not known to be non-null: write if (p) at the use
@@ -46,12 +24,10 @@ spike/good/g10-virtual.cpp an element of a container is not known to be non-null
 spike/good/g50-list-pop.cpp
 spike/good/g70-insert-clamped-next.cpp
 spike/good/g72-jthread-containers.cpp
-spike/good/g79-named-lambda-algorithm.cpp
 spike/good/io-args-span.cpp
 spike/good/io-roundtrip.cpp a pointer and a count: write o << v
 spike/good/io-wc.cpp
 spike/good/lp-entry.cpp
-spike/good/lp-swap.cpp
 spike/good/pair-view-halves.cpp
 spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
 spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for

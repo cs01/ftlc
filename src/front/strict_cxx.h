@@ -6,6 +6,7 @@
     bool strict_cxx_unused();
     void strict_cxx_function(Func* f, Stmt* body);
     // Whether statements the front end puts before this function's body say what its variables refer to; it is then checked with them.
+    bool strict_cxx_library() const;
     bool strict_cxx_prologue() const { return fn_->is_ctor || (fn_->cls && generic_lambdas_.contains(fn_->cls->sd)); }
     void strict_cxx_dump(const Func* f, const Stmt* body) const;
     friend struct Ftl::CxxTypes;

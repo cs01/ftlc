@@ -236,6 +236,7 @@ struct CxxTokens {
             CxxFnFacts& f = fn(name);
             if (a == Ann::Nullable) f.nullable_params |= u64{2} << min(p, 62);
             if (n == "lifetimebound") f.bound |= u64{2} << min(p, 62);
+            if (n == "noescape") f.noescape |= u64{1} << min(p, 63);
             if (n == "lifetime_capture_by_this") f.stores.push_back({p, u32(S_this)});
             if (n == "lifetime_capture_by")
                 for (usize k = 1; k < r.args.size(); ++k)
