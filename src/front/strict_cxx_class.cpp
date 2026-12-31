@@ -128,8 +128,8 @@ struct CxxClassRules : CxxWritten {
         const auto& t = p.toks_;
         for (usize k = b; k < e; ++k) {
             if (t[k].kind != Tok::Ident) continue;
-            const bool mine = k > b + 1 && t[k - 1].kind == Tok::Arrow && t[k - 2].kind == Tok::Ident && t[k - 2].sym == S_this;
-            if (!mine && (hidden.contains(t[k].sym) || t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow || t[k - 1].kind == Tok::ColonColon || t[k + 1].kind == Tok::ColonColon)) continue;
+            if (t[k].sym == S_this) return report(t[k].loc(), 156, "'this' is used in a member initializer, where the object is not built yet: name the member, or use a parameter");
+            if (hidden.contains(t[k].sym) || t[k - 1].kind == Tok::Dot || t[k - 1].kind == Tok::Arrow || t[k - 1].kind == Tok::ColonColon || t[k + 1].kind == Tok::ColonColon) continue;
             for (usize b = base; b < sd->bases.size(); ++b)
                 if (const Type* of = sd->bases[b].ty; of && of->sd && cxx_has(of->sd, [&](const StructDef* in) { return has_field(in, t[k].sym); }))
                     return report(t[k].loc(), 156, "'" + String(interner().name(t[k].sym)) + "' is built after this, so it holds nothing yet: use a parameter");
