@@ -109,7 +109,7 @@ ctype n a:toupper,tolower,is
 numpunct o
 ios_base o b:register_callback,iword,pword,sync_with_stdio a:flags,precision,setf,width
 failure w
-basic_ios o b:rdbuf,tie,set_rdbuf,init,move,swap a:eof,fail,good,bad,fill,imbue,clear,rdstate
+basic_ios o b:rdbuf,tie,set_rdbuf,init,move,swap a:eof,fail,good,bad,fill,imbue,clear,rdstate,flags,precision,setf,unsetf,width
 basic_istream o b:swap a:read,get,peek
 basic_ostream o b:swap a:write,flush,put
 basic_streambuf n
@@ -341,7 +341,7 @@ static constexpr struct { CxxAct act; StringView of; } cxx_acts[] = {
     {CxxAct::Middle, "rotate rotate_copy nth_element partial_sort inplace_merge"},
     {CxxAct::SwapsAt, "iter_swap iter_move"},
     {CxxAct::At, ".at"},
-    {CxxAct::Ends, ".front .back"},
+    {CxxAct::Ends, ".front .back stack.top priority_queue.top"},
     {CxxAct::Data, ".data"},
     {CxxAct::Size, ".size .length size ssize"},
     {CxxAct::Empty, ".empty"},
@@ -634,7 +634,7 @@ bool cxx_builtin_known(StringView cls, StringView member) {
     if (std::ranges::contains(reads_only, member)) return true;
     // Comparisons and arithmetic of two values. 'range | view' is no arithmetic, and nothing says what a view keeps.
     if ((cls.empty() || cls == "chrono" || cls == "filesystem") && member.starts_with("operator") && member != "operator|") return true;
-    if (cls.empty() && member.starts_with("__ranges_")) return cxx_lib_function_listed(member.substr(9));
+    if (cls.empty() && member.starts_with("__ranges_") && cxx_lib_function_listed(member = member.substr(9))) return true;
     if (cls.contains("iter") && !cls.contains("insert") && member.starts_with("operator")) return true;
     if (cls.contains("iter") && member == "base") return true;
     // A conversion to the type inside.
@@ -695,7 +695,7 @@ vec_assign_il nr
 vec_push_slot o>
 vec_grow o>
 vecx_slot o.p>
-vecx_finish or
+vecx_finish rr
 vec_regrow o
 vec_reserve o
 vec_set_capacity o

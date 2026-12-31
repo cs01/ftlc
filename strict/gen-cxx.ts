@@ -452,7 +452,10 @@ class Gen {
       capture: `return [b9 = ${e}] { sink(b9); };`, captureref: bad ? `return [&o] { sink(o); };` : `return [n9 = 1] { sink(n9); };`, box: `auto a9 = ${e}; return Box<decltype(a9)>{a9};`,
     });
     if (e === "o" && this.r.chance(0.3) && !t.make.endsWith("{")) return this.place(ps, `${pre} { ${t.make} sink(${t.use}); } ${body}`, "auto");
-    return this.place(ps, `${pre} ${body}`, "auto");
+    const text = this.place(ps, `${pre} ${body}`, "auto");
+    // A lambda returning a borrow of what it captured by reference, which is still there after the call, is correct.
+    if (by && this.tags.includes("place=lambda")) this.bad = false;
+    return text;
   }
 
   // ---- The function the steps are in
@@ -676,7 +679,7 @@ const mistakes: [RegExp, RegExp][] = [
   [/std::unique_ptr<\w+> o(?:\{| = )[^;]*std::make_unique<\w+>\(\d+\)\}?; struct A \{[^}]*\}; A a\{std::move\(o\)\}; sink\(a\.f\); o = [^;]*; auto &rf = o;/, /initializing non-null member 'f'/], // or made after the move
   [/std::as_const\(\*o\)/, /a writable reference to a number shared/], // as_const gives a const one
   // A pair of a view and then a number is refused, and one of a number and then a view is accepted.
-  [/std::(make_)?pair\(std::string_view\([^;]*, \d+\)/, /holds a borrow inside a class that doesn't declare|a temporary of a class that holds a borrow/],
+  [/std::(make_)?pair\(std::string_view\([^;]*, \d+\)/, /holds a borrow inside a class that doesn't declare|returning a class that holds a reference|a temporary of a class that holds a borrow/],
   [/struct C \{ void f\(.*sink\((d->d|\*[\w.]+)\)/, /a writable reference to a number shared/], // sink() takes a const reference
 ];
 // Two ways to write a program make Safe C++ lose track: make_unique's or make_shared's result in braces is taken to be empty at times,

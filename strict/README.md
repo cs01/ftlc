@@ -215,11 +215,11 @@ Safe C also has larger collections of whole programs. Both compilers judge each 
 | | Same verdict | Accepted, should be refused | Refused, should be accepted |
 |---|---:|---:|---:|
 | C, 1,940 programs | 1,922 | 5, each with a reason | 13, each with a reason |
-| C++, 3,351 programs | 3,303 | 4, each with a reason | 44, of which 25 with a reason |
+| C++, 3,351 programs | 3,316 | 1, a correct program | 34, each with a reason |
 
 The C row is with `--strict-bounds=runtime`, where an index that isn't proven in bounds is accepted.
 
-json11, ported to Safe C++, compiles with no errors. libhydrogen2, littlefs and md4c, ported to Safe C, do too, but only with
+json11 and argparse, ported to Safe C++, compile with no errors. libhydrogen2, littlefs and md4c, ported to Safe C, do too, but only with
 `--strict-bounds=runtime`: they rely on Safe C's run-time bounds checks, which FTLC doesn't have for C yet.
 
 This is a prototype. It has had holes that these numbers didn't show, and probably has more.

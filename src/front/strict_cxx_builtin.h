@@ -177,8 +177,8 @@
         const Var* v = iterator_in(e, &any);
         if (!any && itself && e->kind == ExprKind::Var && library_iterator(e->var->ty)) any = true, v = var_of(e);
         if (!any || (v && loop_temps.contains(v))) return;
-        if (!v && !moved)
-            if (const Spot at_start = spot(e); at_start.kind == 'b' && holds_element(at_start.of)) return;
+        if ((!v || v->is_temp) && !moved)
+            if (const Spot at_start = spot(v ? position : e); at_start.kind == 'b' && holds_element(at_start.of)) return;
         const Type* t = CxxTypes::pointee(v ? v->ty : e->ty);
         if (ty.unchecked_iterator(t)) return report(at, CxxTypes::no_bounds);
         if (!v || moved || !st.in_range.contains(v)) report(at, 145, "nothing checks that this iterator is not at the end: compare it with end() just before, or use a range-for loop or an index");
@@ -318,55 +318,24 @@
     // ---- Iterators given to the library, which does not check them either
 
     struct Spot {
-        char kind = '?'; // b: begin() of a container, e: its end(), v: a variable at an element
+        char kind = '?'; // b: begin() of a container, e: its end(), v: a variable at an element, c: std::ranges::next with end() as its bound
         CxxLoans of;
-        const Expr *on = nullptr, *made = nullptr; // the container as written, and what makes the temporaries in it
+        const Var* on = nullptr; // the container, when a variable or a reference names it
     };
-    // Whether two expressions name one object: the same variables, fields and library accessors, with the same numbers.
-    bool same_object(const Expr* a, const Expr* in_a, const Expr* b, const Expr* in_b) {
-        const auto open = [&](const Expr*& e, const Expr*& in) {
-            for (const Expr* x; e;)
-                if (e->kind == ExprKind::Cast && e->a) e = e->a;
-                else if (e->kind == ExprKind::Comma) in = e->a, e = e->b;
-                else if (e->kind == ExprKind::Var && e->var->is_temp && (x = maker(in, e->var))) e = x;
-                else return;
-        };
-        open(a, in_a), open(b, in_b);
-        if (!a || !b) return a == b;
-        if (a->kind != b->kind || a->ival != b->ival) return false;
-        if (a->kind == ExprKind::Var) return !a->var->is_temp && a->var == b->var;
-        if (a->kind == ExprKind::Int) return true;
-        if (a->kind == ExprKind::Call) {
-            if (!a->fn || a->fn != b->fn || !ty.callee(a->fn, a).std || a->args().size() != b->args().size()) return false;
-            for (usize i = 0; i < a->args().size(); ++i)
-                if (!same_object(a->args()[i], in_a, b->args()[i], in_b)) return false;
-            return true;
-        }
-        return (a->kind == ExprKind::AddrOf || a->kind == ExprKind::Deref || a->kind == ExprKind::Member || a->kind == ExprKind::Add || a->kind == ExprKind::Mul)
-            && same_object(a->a, in_a, b->a, in_b) && (!a->b || !b->b ? a->b == b->b : same_object(a->b, in_a, b->b, in_b));
+    static const Var* named(const Expr* e) {
+        for (e = strip(e); e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref;) e = strip(e->a);
+        return e->kind == ExprKind::Var && !e->var->is_temp ? e->var : nullptr;
     }
-    // What makes the temporary t in e.
-    const Expr* maker(const Expr* e, const Var* t) {
-        if (!e) return nullptr;
-        if (e->kind == ExprKind::Assign && e->a->kind == ExprKind::Var && e->a->var == t) return e->b;
-        if (e->kind == ExprKind::Call && e->fn)
-            for (const Expr* x : e->args())
-                if (const Expr* o = strip(x); o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && o->a->var == t) return e;
-        if (const Expr* x = maker(e->a, t)) return x;
-        return maker(e->b, t);
-    }
-    Spot spot(const Expr* e, const Expr* made = nullptr) {
+    UnorderedMap<const Var*, const Expr*> made_by; // what gave each temporary its value
+    Spot spot(const Expr* e) {
         e = strip(e);
-        if (e->kind == ExprKind::Comma) {
-            // What the first part leaves in a temporary is asked for in the second.
-            const Spot s = quietly([&] { return value(e->a), spot(e->b, e->a); });
-            return s.kind == '?' && made ? spot(e->b, made) : s;
-        }
-        if (e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref || (e->kind == ExprKind::Member && !e->ival)) return spot(e->a, made);
+        // What the first part leaves in a temporary is asked for in the second.
+        if (e->kind == ExprKind::Comma) return quietly([&] { return value(e->a), spot(e->b); });
+        if (e->kind == ExprKind::AddrOf || e->kind == ExprKind::Deref || (e->kind == ExprKind::Member && !e->ival)) return spot(e->a);
         if (e->kind == ExprKind::Var) {
             if (e->var->is_temp) {
-                const Expr* x = maker(made, e->var);
-                return x ? spot(x, made) : Spot{};
+                const auto it = made_by.find(e->var);
+                return it != made_by.end() ? spot(it->second) : Spot{};
             }
             const Var* v = var_of(e);
             if (auto it = st.held.find(v); st.in_range.contains(v) && it != st.held.end()) {
@@ -379,61 +348,58 @@
         }
         if (e->kind != ExprKind::Call || !e->fn) return {};
         const CxxCallee& c = ty.callee(e->fn, e);
-        const usize self = usize(max(c.sret, 0));
-        if (!c.std || e->args().size() <= self) return {};
-        if ((c.ctor && e->args().size() > self + 1) || c.does(CxxAct::Wraps, CxxAct::Same)) return spot(e->args()[self + c.ctor]);
+        const usize self = usize(max(c.sret, 0)), n = e->args().size();
+        if (!c.std || n <= self) return {};
+        if (c.does(CxxAct::Walks) && n == self + 3)
+            if (const Spot from = spot(e->args()[self]); one_range(from, spot(e->args()[self + 2]))) return {'c', from.of, from.on};
+        if ((c.ctor && n > self + 1) || c.does(CxxAct::Wraps, CxxAct::Same)) return spot(e->args()[self + c.ctor]);
         // begin() + i, where i has been compared with the size.
-        if (c.op == CxxOp::Plus && e->args().size() == self + 2) {
+        if (c.op == CxxOp::Plus && n == self + 2) {
             const Spot from = spot(e->args()[self]);
             CxxPlace of;
             return from.kind == 'b' && container_at(from.of, &of) && inside(term(e->args()[self + 1]), of, false) ? Spot{'v', from.of} : Spot{};
         }
         const char k = c.does(CxxAct::First) ? 'b' : c.does(CxxAct::Last) ? 'e' : '?';
         if (k == '?') return {};
-        return {k, value_quiet(e->args()[self]).loans, e->args()[self], made};
+        return {k, value_quiet(e->args()[self]).loans, named(e->args()[self])};
     }
-    bool one_container(const Spot& a, const Spot& b) {
-        return a.of.size() == 1 && b.of.size() == 1 && a.of[0].loan.place == b.of[0].loan.place
-            && (one_object(a.of[0].loan.place) || (a.on && b.on && same_object(a.on, a.made, b.on, b.made)));
-    }
-    // Whether a place names one object: g[0] and g[1] are both 'an element of g', and *p is one object.
+    bool one_container(const Spot& a, const Spot& b) { return a.of.size() == 1 && b.of.size() == 1 && a.of[0].loan.place == b.of[0].loan.place && ((a.on && a.on == b.on) || one_object(a.of[0].loan.place)); }
+    // Whether a place is one object. g[0] and g[1] are both 'an element of g', and only a smart pointer has a single one.
     bool one_object(const CxxPlace& x) {
         const Type* t = CxxTypes::pointee(x.root->ty);
-        for (usize i = 0; i < x.path.size(); ++i) {
-            const CxxClass* k = ty.cls(t);
-            if (x.path[i] == CxxPlace::target) continue;
-            if (CxxPlace::any_elem(x.path[i])) {
-                if (!smart(k)) return false;
-                t = CxxTypes::element_of(CxxTypes::bare(t));
-            } else {
-                const CxxClass* of = nullptr;
-                const Field* m = k && t->sd ? ty.field_at(CxxTypes::bare(t)->sd, x.path[i], &of) : nullptr;
-                if (!m) return false;
-                t = CxxTypes::pointee(m->ty);
-            }
+        for (u32 s : x.path) {
+            if (s == CxxPlace::target) continue;
+            const CxxClass *k = ty.cls(t), *of = nullptr;
+            const Field* m = k && !CxxPlace::any_elem(s) ? ty.field_at(CxxTypes::bare(t)->sd, s, &of) : nullptr;
+            if (!m && !(CxxPlace::any_elem(s) && smart(k))) return false;
+            t = m ? CxxTypes::pointee(m->ty) : CxxTypes::element_of(CxxTypes::bare(t));
         }
         return true;
     }
+    // From a place in a container to its end.
+    bool one_range(const Spot& a, const Spot& b) { return (a.kind == 'b' || a.kind == 'v') && b.kind == 'e' && one_container(a, b); }
+    static constexpr CxxSays long_enough = {140, "nothing checks that the container this iterator starts in is long enough: use std::back_inserter, or a loop"};
     // Iterators given to a function that may loop from one to the next: an end belongs to the container of the one before it.
     void iterator_pairs(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
         for (usize i = first, last = n; i < n; ++i) {
-            if (!library_iterator(CxxTypes::pointee(f->ty->params[i]))) continue;
+            if (const Type* t = CxxTypes::pointee(f->ty->params[i]); !library_iterator(t) && !(c.std && iterator(t))) continue;
             const Spot y = spot(e->args()[i]);
             if (last < n && y.kind == 'e' && !one_container(spot(e->args()[last]), y))
                 return report(e->args()[last]->loc, 3, "a loop from one of these iterators to the other could run off the end, and nothing shows they are of one container: pass the whole container");
+            if (c.std && !c.method && !c.ctor && c.op == CxxOp::None && !c.does(CxxAct::Walks, CxxAct::SwapsAt, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves) && y.kind == 'b' && !(i + 1 < n && spot(e->args()[i + 1]).kind == 'e')) return report(e->args()[i]->loc, long_enough);
             last = i;
         }
     }
     void library_iterators(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
-        if (!c.std && !c.system) return iterator_pairs(site);
-        if (!ty.built_in_call(f)) return;
+        if (!ty.built_in_call(f)) return iterator_pairs(site);
         // They may be compared and assigned.
         if (!c.ctor && !c.dtor && c.op != CxxOp::Equal && c.op != CxxOp::Unequal && !c.op_assign)
             for (usize i = self; i < n; ++i)
                 if (bool any = false; ty.unchecked_iterator(f->ty->params[i]) && !loop_temps.contains(iterator_in(e->args()[i], &any))) return report(e->args()[i]->loc, CxxTypes::no_bounds);
         if (c.op != CxxOp::None) return;
+        if (c.does(CxxAct::Walks) && n == first + 3 && spot(e->args()[first + 2]).kind == 'e') return iterator_pairs(site);
         // These read no element. A range moved to somewhere else is not std::move of one object.
         if (c.does(CxxAct::Walks, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves, CxxAct::Address, CxxAct::Swaps) && n - first < (c.does(CxxAct::Moves) ? 2u : 3u)) return;
         if (c.method && library_iterator(f->cls)) return; // an iterator made from another
@@ -459,20 +425,21 @@
                     if (y.kind == '?' || !one_container(x, y)) return report(e->args()[last]->loc, 133, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
                     y = spot(e->args()[++last]);
                 }
-                if (text || (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
+                if (text || !one_range(x, y))
                     return report(at, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
                 i = last;
                 continue;
             }
             if (position) {
-                const Spot here{'b', value_quiet(e->args()[self]).loans, e->args()[self]};
+                const Spot here{'b', value_quiet(e->args()[self]).loans, named(e->args()[self])};
                 const bool adds = c.does(CxxAct::Inserts);
-                const bool ok = !text && one_container(x, here) && (adds ? x.kind == 'b' || x.kind == 'e' : x.kind == 'v' || (x.kind == 'b' && holds_element(here.of)));
+                const bool ok = !text && one_container(x, here) && (adds ? x.kind == 'b' || x.kind == 'e' || x.kind == 'c' : x.kind == 'v' || (x.kind == 'b' && holds_element(here.of)));
                 if (!ok) return report(at, 133, adds ? "nothing checks that this position is inside the container: insert at begin() or end()" : "nothing checks that there is an element at this position: compare the iterator with end() first, or use std::erase");
                 continue;
             }
             // An algorithm that writes over the range it reads, one element at a time.
             if (x.kind == 'b' && i >= first + 2 && c.does(CxxAct::StoresResult) && iter(i - 2) && one_container(x, spot(e->args()[i - 2])) && spot(e->args()[i - 2]).kind == 'b') continue;
+            if (x.kind == 'b' && i >= first + 2) return report(at, long_enough);
             if (x.kind != 'v' && !(c.does(CxxAct::SwapsAt) && x.kind == 'b' && holds_element(x.of))) report(at, 133, "nothing checks that this position is inside the container: compare it with end() first, or use a loop");
         }
     }
@@ -565,6 +532,7 @@
         if (e->kind == ExprKind::Str) return !count || (strip(count)->kind == ExprKind::Int && strip(count)->ival < max(e->ty->count, i64(1)));
         if (e->kind == ExprKind::Add) return false;
         if (cxx_string_data(e)) return true;
+        if (e->kind == ExprKind::Cond) return sized_text(e->b, count) && sized_text(e->third(), count);
         return e->kind != ExprKind::Var || e->var->is_temp;
     }
     void no_rule(SrcLoc at, const String& what) { report(at, 28, "--strict has no rule for " + what + " yet: use another way to write this"); }
@@ -601,7 +569,7 @@
             if (const CxxClass* k = ty.cls(t); k && k->view) cxx_add(with, value_quiet(x).loans), cxx_add(with, content(CxxLoans(with)));
             for (const CxxHeld& a : self)
                 for (const CxxHeld& b : with)
-                    if (!a.loan.place.root->is_temp && (copied ? read_late(b.loan.place, a.loan.place) : overlaps(a.loan.place, b.loan.place))) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
+                    if (!a.loan.place.root->is_temp && !takes_part(ty.cls(CxxTypes::pointee(c.obj->ty)), x->xvalue, a.loan.place, b.loan.place) && (copied ? read_late(b.loan.place, a.loan.place) : overlaps(a.loan.place, b.loan.place))) return report(x->loc, 1, "this argument is part of what the call changes, or may be: copy it to a variable first");
         }
     }
 
@@ -638,7 +606,7 @@
         if (c.does(CxxAct::AssignsRange) && args.size() >= 3) {
             converted_elements(CxxTypes::pointee(e->fn->ty->params[0]), CxxTypes::pointee(e->fn->ty->params.back()), e->loc);
             if (ty.unchecked_iterator(e->fn->ty->params.back())) report(e->loc, 144, "nothing checks that these two iterators belong to one container: add the elements in a loop");
-            if (const Spot x = spot(args[args.size() - 2]), y = spot(args.back()); (x.kind != 'b' && x.kind != 'v') || y.kind != 'e' || !one_container(x, y))
+            if (!one_range(spot(args[args.size() - 2]), spot(args.back())))
                 report(args[args.size() - 2]->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
         }
         Vec<CxxLoans> a(args.size());

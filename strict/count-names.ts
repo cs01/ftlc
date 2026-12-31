@@ -18,6 +18,6 @@ for (const f of ["rules.cpp", "flow.cpp", "builtin.h", "proven.h", "class.cpp", 
   }
   console.log(`${f}: ${n}`), all += n;
 }
-const most = 63;
+const most = 62;
 console.log(`library names in rule code: ${all}, at most ${most}`);
 process.exit(all > most || !known.has("vector") ? 1 : 0);

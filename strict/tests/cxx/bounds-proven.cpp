@@ -2,7 +2,9 @@
 // Every line Safe C++ 0.5.32 refuses is refused here; some it can prove are not proven yet ('not proven').
 #include <array>
 #include <deque>
+#include <queue>
 #include <span>
+#include <stack>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -137,3 +139,10 @@ __bounds_proven int c12(V &v) { if ((v.empty())) return 0; return v.back(); } //
 __bounds_proven int c13(V &v) { if (v.empty() == true) return 0; return v.back(); } // refused
 __bounds_proven int c14(V &v) { if (v.empty() || v[0] == 1) return 0; return v.back(); } // refused
 __bounds_proven int c15(V &v) { return v.empty() ? 0 : v.back(); } // accepted
+// Written out as the attribute the macro stands for, and a container with one way in.
+[[clang::annotate("safec_bounds_proven")]] int w1(const V &v, size_t i) { return v[i]; } // refused
+__attribute__((annotate("safec_bounds_proven"))) static int w2(const V &v, size_t i) { return v[i]; } // refused
+[[clang::annotate("safec_bounds_proven")]] int w3(const V &v, size_t i) { return i < v.size() ? v[i] : 0; } // accepted
+__bounds_proven int w4(const std::stack<int> &s) { return s.top(); } // refused
+__bounds_proven int w5(const std::queue<int> &s) { return s.front(); } // refused
+[[clang::annotate("safec_unsafe")]] int w6(int *p) { return p[1]; } // accepted

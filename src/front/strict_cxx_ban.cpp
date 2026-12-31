@@ -600,17 +600,13 @@ struct CxxTokens {
         while (ok && o > from && (t[o].kind == Tok::KwConst || t[o].kind == Tok::KwChar || t[o].kind == Tok::KwAuto)) --o;
         ok = ok && t[o].kind == Tok::LParen && t[o - 1].kind == Tok::KwIf;
         // Not in the other branch.
-        if (ok) {
-            usize then = e + 2;
-            if (kind(then) == Tok::LBrace) then = close(then);
-            else while (kind(then) != Tok::Semi && kind(then) != Tok::Eof) ++then;
-            if (kind(then + 1) == Tok::KwElse) {
-                usize last = then + 2;
-                if (kind(last) == Tok::LBrace) last = close(last);
-                else while (kind(last) != Tok::Semi && kind(last) != Tok::Eof) ++last;
-                for (usize k = then + 2; k < last; ++k) ok &= !(t[k].kind == Tok::Ident && t[k].sym == var);
-            }
-        }
+        const auto statement = [&](usize k) {
+            if (kind(k) == Tok::LBrace) return close(k);
+            while (kind(k) != Tok::Semi && kind(k) != Tok::Eof) ++k;
+            return k;
+        };
+        if (const usize then = ok ? statement(e + 2) : 0; ok && kind(then + 1) == Tok::KwElse)
+            ok = std::none_of(t.begin() + isize(then), t.begin() + isize(statement(then + 2)), [&](const Token& x) { return x.kind == Tok::Ident && x.sym == var; });
         if (!ok) refuse(i, 154, "the variable may not be there, and a later setenv can free its text: name it in a condition, 'if (const char *v = std::getenv(...))', and use it only there");
     }
     // std::ranges::f(...) is an object whose operator() runs, so the call itself names nothing.
