@@ -207,3 +207,21 @@ From section 9.1 of ZedPL's language-debugging-checklist: 68 small programs that
 and `--strict`. Found in `--strict`: C memory from malloc, unset struct fields and unset arrays keep old bytes (Safe C zeroes them),
 run-time bounds mode builds without the checks, and a declaration skipped by a switch counts as set. Next: a deeper round for Safe C
 and one for Milo.
+
+## Run-time checks: a separate project (2026-12-30)
+
+`--strict` is about static checks. Run-time checks are for the FTLC team to decide on; this is what is there today.
+
+The option is `-fhardened`, and `--strict` turns it on for C++. Measured on arm64 Linux, one mistake each:
+
+| Stopped by `-fhardened` | Goes on, or ends in a segmentation fault |
+|---|---|
+| `[]` of vector, string, string_view, span, array, deque, bitset | `*` of an empty `unique_ptr` or `expected` |
+| `front` and `back` of an empty vector or list, `top` of an empty priority_queue | `pop_back` of an empty vector |
+| `*` of an empty optional | `erase(end())`, `*end()`, `begin()` of an empty map, an iterator moved too far |
+| `remove_prefix` past the end | `std::sort` with a comparison that is no ordering |
+| | `[]` of a plain array or of `unique_ptr<T[]>` |
+
+libc++'s hardening (https://libcxx.llvm.org/Hardening.html) is a good model. Its fast mode has two groups of checks, both constant time:
+valid-element-access and valid-input-range. The first covers most of the right column; iterators need bounded iterators, which change the
+ABI. For C, `--strict-bounds=runtime` only turns the static bounds rule down, so ports can be compared with Safe C in that mode.
