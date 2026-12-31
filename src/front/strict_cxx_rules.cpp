@@ -107,6 +107,25 @@ void Parser::strict_cxx_aggregate(const Expr* obj, SrcLoc loc) {
         cxx_error(loc, 66, "this builds a class that holds a borrow, or an __unsafe one, without a constructor, which is what says what it borrows: give the class a constructor");
 }
 
+// The class's own code, and a lambda in it.
+bool Parser::strict_cxx_own_code(const StructDef* sd) const {
+    for (const StructDef* at = fn_->cls ? fn_->cls->sd : nullptr; at; at = at->is_closure && at->outer ? at->outer->sd : nullptr)
+        if (at == sd) return true;
+    return false;
+}
+
+// A friend of an owner class may use it as its private base, and change what the class keeps there.
+void Parser::strict_cxx_to_base(const StructDef* from, const StructDef* to, SrcLoc loc) {
+    if (!fn_ || in_pattern_ || unevaluated() || from == to || !strict_refuses(loc)) return;
+    const auto by = std::ranges::find_if(from->bases, [&](const BaseSpec& b) { return b.ty && b.ty->sd && (b.ty->sd == to || derives_from(b.ty->sd, to)); });
+    if (by == from->bases.end() || !CxxTypes::own_base(from, *by) || strict_cxx_own_code(from)) return;
+    if (CxxTypes types{*this, {}, {}}; !types.cls(from).owner) return;
+    // Others get there only through a member that the class gives out with 'using'.
+    AccessClasses friends;
+    access_classes(fn_, friends);
+    if (std::ranges::contains(friends, from)) cxx_error(loc, 87, "this uses an owner class as its private base, whose fields could then change without the class knowing: add a method to the class");
+}
+
 // 'a.v' where v is a borrow: callers know what a view class's methods return, not what its fields hold.
 void Parser::strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc) {
     if (!fn_ || in_pattern_ || unevaluated() || (obj->kind == ExprKind::Deref && obj->a->kind == ExprKind::Var && interner().name(obj->a->var->name) == "this") || !strict_refuses(loc)) return;
@@ -117,6 +136,7 @@ void Parser::strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc) {
         return nullptr;
     };
     const StructDef* in = obj->ty->sd ? holder(obj->ty->sd) : nullptr;
+    if (in) strict_cxx_to_base(obj->ty->sd, in, loc);
     if (!in || !in->user_class) return;
     const auto judge = [&] {
         CxxTypes types{*this, {}, {}};
@@ -129,10 +149,7 @@ void Parser::strict_cxx_member(const Expr* obj, const Field* f, SrcLoc loc) {
     if (auto it = known.find(f->name); f->name && it != known.end()) closed = it->second;
     else if (closed = judge(); in->complete && f->name) known[f->name] = closed;
     if (!closed) return;
-    // The class's own code may, and so may a lambda in it.
-    for (const StructDef* at = fn_->cls ? fn_->cls->sd : nullptr; at; at = at->is_closure && at->outer ? at->outer->sd : nullptr)
-        if (at == in) return;
-    cxx_error(loc, 95, "this reads what a view class borrows from outside the class, where nothing ties it to what it came from: add a method that returns it, or annotate the field [[clang::lifetime(name)]]");
+    if (!strict_cxx_own_code(in)) cxx_error(loc, 95, "this reads what a view class borrows from outside the class, where nothing ties it to what it came from: add a method that returns it, or annotate the field [[clang::lifetime(name)]]");
 }
 
 // 'std::function<std::string_view()>', where the type is written: nothing says which argument or capture the result came from.

@@ -84,6 +84,11 @@ struct CxxTypes {
     static const Type* pointee(const Type* t) { return t->kind == TypeKind::Ref || t->kind == TypeKind::Ptr ? bare(t->base) : bare(t); }
     static bool is_const(const Type* t) { return t->cv & Type::cv_const; }
 
+    // Defined in a system header.
+    bool in_library(const StructDef* sd) const { return sd->def_pos && sd->def_pos < p.toks_.size() && diag_line_in_system_header(p.toks_[sd->def_pos].line); }
+    // A base that an owner of a library keeps its representation in: checked code cannot name it.
+    static bool own_base(const StructDef* sd, const BaseSpec& b) { return !b.is_public && (b.access == 2 || sd->is_final); }
+
     const CxxClass& cls(const StructDef* sd) {
         auto [it, made] = classes.try_emplace(sd);
         if (!made) return it->second;
@@ -121,11 +126,13 @@ struct CxxTypes {
             arg_const |= is_const(a) || (a->kind == TypeKind::Ptr && !writes(a));
         });
         if (arg_const && c.view) c.writes = false;
+        const bool library = in_library(sd);
         if (!c.std && !c.owner)
             for (const Field& f : sd->fields) {
                 if (const CxxClass* k = f.ty->kind == TypeKind::Ref ? nullptr : cls(f.ty)) c.plain &= k->plain;
                 c.writes |= writes(f.ty);
-                if (f.ty->kind != TypeKind::Ptr || c.closure) c.borrows |= borrows(f.ty);
+                // Where checked code holds a raw pointer, that is refused.
+                if (f.ty->kind != TypeKind::Ptr || c.closure || library) c.borrows |= borrows(f.ty);
             }
         // An __unsafe class may keep any pointer it is given, and its destructor may write through it.
         if (c.unsafe && !c.std && !c.owner && !c.plain)
@@ -137,8 +144,7 @@ struct CxxTypes {
         for (const BaseSpec& b : sd->bases)
             if (!c.std && b.ty && b.ty->sd) {
                 const CxxClass& bc = cls(b.ty->sd);
-                // An owner may keep its representation in a base that checked code cannot name.
-                if (c.owner && !b.is_public && (b.access == 2 || sd->is_final)) continue;
+                if (c.owner && own_base(sd, b)) continue;
                 c.borrows |= bc.borrows, c.writes |= bc.writes, c.owner |= bc.owner && bc.std;
             }
         if (strict_dump) std::printf("class %s std=%d view=%d borrows=%d owner=%d lib=%d\n", c.name.c_str(), c.std, c.view, c.borrows, c.owner, bool(c.lib));
@@ -167,7 +173,7 @@ struct CxxTypes {
         t = pointee(t);
         const CxxClass* k = cls(t);
         // A class written here that holds a borrow and does not say so.
-        if (k && !k->std && k->borrows && !k->closure && !k->owner && !k->unsafe && t->sd->def_pos >= p.user_start_ && !diag_line_in_system_header(p.toks_[t->sd->def_pos].line) && !view_class(t->sd)
+        if (k && !k->std && k->borrows && !k->closure && !k->owner && !k->unsafe && t->sd->def_pos >= p.user_start_ && !in_library(t->sd) && !view_class(t->sd)
             && !(k->facts && !k->facts->field_lifetime.empty()) && !cxx_unit.coroutine_types.contains(k->name)) return false;
         if (!k || !k->std || !k->borrows || k->view || k->closure || depth > 64 || (k->lib && k->lib->kind == 'n') || k->is(CxxIs::NoViews)) return true;
         if (t->sd->fields.empty() && t->sd->bases.empty()) return true;
