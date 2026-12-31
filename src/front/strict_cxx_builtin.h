@@ -253,14 +253,7 @@
         return e->args()[0];
     }
     CxxLoans sized_object(const Expr* o) { return CxxTypes::bare(o->ty)->is_struct() ? borrow_quiet(o) : value_quiet(o).loans; }
-    CxxLoans borrow_quiet(const Expr* o) {
-        const bool was = reported_off;
-        const CxxState keep = st;
-        reported_off = true;
-        CxxLoans l = borrow(o, o->loc);
-        reported_off = was, st = keep;
-        return l;
-    }
+    CxxLoans borrow_quiet(const Expr* o) { return quietly([&] { return borrow(o, o->loc); }); }
     void counted(const Expr* x, CxxState& f) {
         const auto one = [&](const Expr* o, CxxState& in) {
             if (const CxxLoans l = sized_object(o); l.size() == 1) in.some[l[0].loan.place] = true;
@@ -280,12 +273,9 @@
         const Expr* c = strip(r);
         const bool known = c->kind == ExprKind::Int && c->ival >= 0, positive = known && c->ival > 0;
         const bool natural = known || (r->ty->is_unsigned() && r->ty->size == 8 && strip(r)->ty->is_unsigned());
-        if (known && !c->ival && (k == ExprKind::Eq || k == ExprKind::Ne)) return one(o, k == ExprKind::Eq ? f : st);
-        if (positive && k == ExprKind::Eq) return one(o, st);
-        if (natural && k == ExprKind::Gt) return one(o, st);
-        if (positive && k == ExprKind::Ge) return one(o, st);
-        if (natural && k == ExprKind::Le) return one(o, f);
-        if (positive && k == ExprKind::Lt) return one(o, f);
+        const bool zero = known && !positive;
+        if ((natural && k == ExprKind::Gt) || (positive && (k == ExprKind::Eq || k == ExprKind::Ge)) || (zero && k == ExprKind::Ne)) return one(o, st);
+        if ((natural && k == ExprKind::Le) || (positive && k == ExprKind::Lt) || (zero && k == ExprKind::Eq)) return one(o, f);
     }
     bool holds_element(const CxxLoans& l) {
         return !l.empty() && std::ranges::all_of(l, [&](const CxxHeld& h) { return st.some.contains(h.loan.place); });
@@ -369,8 +359,8 @@
         const Type* t = CxxTypes::pointee(x.root->ty);
         for (u32 s : x.path) {
             if (s == CxxPlace::target) continue;
-            const CxxClass *k = ty.cls(t), *of = nullptr;
-            const Field* m = k && !CxxPlace::any_elem(s) ? ty.field_at(CxxTypes::bare(t)->sd, s, &of) : nullptr;
+            const CxxClass* k = ty.cls(t);
+            const CxxFieldAt m = k && !CxxPlace::any_elem(s) ? ty.field_at(CxxTypes::bare(t)->sd, s) : CxxFieldAt{};
             if (!m && !(CxxPlace::any_elem(s) && smart(k))) return false;
             t = m ? CxxTypes::pointee(m->ty) : CxxTypes::element_of(CxxTypes::bare(t));
         }
@@ -515,9 +505,7 @@
         const Type* pt = x.f->ty->params[i];
         const CxxClass* k = ty.cls(CxxTypes::pointee(pt));
         if (!k || !k->owner || k->borrows || pt->kind != TypeKind::Ref) return;
-        bool views = false;
-        CxxTypes::each_bound(x.c.on ? x.c.on : CxxTypes::bare(x.f->cls)->sd, [&](const Type* t) { views |= ty.borrows(t); });
-        if (views) cxx_add(x.inner[i], stepped(x.direct[i]));
+        if (CxxTypes::any_bound(x.c.on ? x.c.on : CxxTypes::bare(x.f->cls)->sd, [&](const Type* t) { return ty.borrows(t); })) cxx_add(x.inner[i], stepped(x.direct[i]));
     }
 
     // ---- Calls of the runtime

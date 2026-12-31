@@ -37,8 +37,6 @@ struct CxxDump {
         out += kind_name(e->kind);
         if (e->moved) out += "!moved";
         if (e->xvalue) out += "!x";
-        if (e->kind == ExprKind::Member)
-            out += e->fn ? String("") : String("");
         if (e->kind == ExprKind::Member) out += "+" + std::to_string(e->ival);
         if (e->kind == ExprKind::Cast || e->kind == ExprKind::Deref) out += "<" + Types::display(e->ty) + ">";
         if (e->kind == ExprKind::Call && e->fn) out += " " + Types::signature(e->fn);
@@ -151,7 +149,7 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     // A library may declare a function that the program defines.
     const bool defined_here = diag_line_in_system_header(f->loc.line) && !types.built_in_call(f) && cxx_unit.sites.contains(CxxUnit::key(body->loc)) && !diag_line_in_system_header(body->loc.line);
     if ((me.system && !defined_here) || in_runtime() || f->implicit || f->defaulted) return;
-    CxxRules rules{*this, f, types, {}, f->loc};
+    CxxRules rules{{true, f->loc}, *this, f, types};
     rules.said_later(body);
     // An __unsafe class's functions are checked unless they are __unsafe themselves.
     if (me.facts ? me.facts->unsafe : me.unsafe && !f->cls) return rules.unsafe_signature();
@@ -161,7 +159,7 @@ void Parser::strict_cxx_function(Func* f, Stmt* body) {
     rules.captured_views();
     UnorderedSet<u64> told;
     CxxClassRules{*this, types, told}.method(f, body);
-    CxxArena{*this, f, types}.run(body);
+    CxxArena{{false}, *this, f, types}.run(body);
     CxxFlow{*this, f, types}.run(body, pos_ ? toks_[pos_ - 1].loc() : f->loc);
 }
 

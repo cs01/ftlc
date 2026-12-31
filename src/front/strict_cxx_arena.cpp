@@ -12,7 +12,7 @@
 namespace Ftl {
 
 //@names-reported (compared)
-struct CxxArena {
+struct CxxArena : CxxWritten {
     Parser& p;
     const Func* fn;
     CxxTypes& ty;
@@ -35,20 +35,8 @@ struct CxxArena {
     };
     Vec<Release> releases;
     usize step = 0;
-    SrcLoc now{};
     const Var* ret = nullptr;
-    UnorderedSet<u64> told;
 
-    void report(SrcLoc at, const CxxSays& s) { report(at, s.code, s.text); }
-    void report(SrcLoc at, int code, const String& text) {
-        if (!cxx_unit.sites.contains(CxxUnit::key(at))) at = now;
-        if (!cxx_unit.sites.contains(CxxUnit::key(at)) || cxx_unit.in_unsafe(at) || diag_line_in_system_header(at.line) || !told.insert(CxxUnit::key(at)).second) return;
-        cxx_error(at, code, text);
-    }
-    static const Expr* strip(const Expr* e) {
-        while ((e->kind == ExprKind::Cast && e->a) || (e->kind == ExprKind::Comma && e->b)) e = e->kind == ExprKind::Cast ? e->a : e->b;
-        return e;
-    }
     bool resource(const Type* t) {
         if (t->kind == TypeKind::Ref) t = CxxTypes::bare(t->base);
         return ty.is(CxxTypes::pointee(t), CxxIs::Resource);
@@ -63,12 +51,11 @@ struct CxxArena {
     }
     bool bound(const Var* v) const {
         const CxxFnFacts* f = cxx_unit.fn(fn->loc);
-        for (usize i = fn->hidden; f && i < fn->params.size(); ++i)
-            if (fn->params[i] == v) return f->bound >> min(i - fn->hidden + 1, usize(63)) & 1;
-        return false;
+        const usize i = CxxTypes::param_index(fn, v);
+        return f && i >= fn->hidden && i < fn->params.size() && f->bound >> min(i - fn->hidden + 1, usize(63)) & 1;
     }
     bool param(const Var* v) const { return std::ranges::contains(fn->params, v); }
-    SrcLoc param_loc(const Var* v) const { return ty.param_loc(fn, cxx_unit.fn(fn->loc), usize(std::ranges::find(fn->params, v) - fn->params.begin()) - usize(fn->hidden)); }
+    SrcLoc param_loc(const Var* v) const { return ty.param_loc(fn, cxx_unit.fn(fn->loc), CxxTypes::param_index(fn, v) - usize(fn->hidden)); }
     Origin of(const Expr* e) {
         e = strip(e);
         Origin o;
@@ -124,9 +111,10 @@ struct CxxArena {
 
     static constexpr CxxSays held_text = {26, "this holds a container that is on an arena, and nothing says so: use the std::pmr container, which gives its elements its own memory resource, or put copies in"};
     static constexpr CxxSays member_text = {214, "a std::pmr member is taken to be on the default memory resource, and this one may be on an arena: copy the elements into it"};
-    void held(const Var* into) {
+    // Where 'into' is declared, or else at 'here'.
+    void held(const Var* into, SrcLoc here, const CxxSays& says = held_text) {
         const auto at = declared.find(into);
-        report(at != declared.end() && !into->is_temp ? at->second : now, held_text);
+        report(at != declared.end() && !into->is_temp ? at->second : here, says);
     }
     bool in_aggregate(const Expr* e) {
         for (e = strip(e); e; e = e->a ? strip(e->a) : nullptr)
@@ -151,15 +139,13 @@ struct CxxArena {
         if (const auto it = slot.find(d ? d : root(dest)); it != slot.end() && it->second) {
             if (container(it->second->ty)) {
                 if (!made.contains(it->second)) made[it->second] = std::move(o);
-            } else if (!o.on.empty()) held(it->second);
+            } else if (!o.on.empty()) held(it->second, now);
             return;
         }
         if (d) made[d] = std::move(o);
         // A container of the library made of another one.
         else if (const Var* r = root(dest); r && container(r->ty) && !in_aggregate(dest)) add(made[r], o);
-        else if (!o.on.empty()) {
-            report(loc, member_text);
-        }
+        else if (!o.on.empty()) report(loc, member_text);
     }
     // A variable, or what a reference parameter names.
     static bool whole_object(const Expr* e) {
@@ -209,8 +195,7 @@ struct CxxArena {
             const Origin o = of(e->args()[i]);
             if (o.on.empty() || (on && whole_object(e->args()[self]))) continue;
             const Var* into = own && c.std ? root(e->args()[self]) : nullptr;
-            const auto at = declared.find(into);
-            report(at != declared.end() && !into->is_temp ? at->second : e->loc, into ? held_text : CxxSays{214, "a std::pmr parameter taken by value is on the default memory resource, and this one may be on an arena: pass a copy"});
+            held(into, e->loc, into ? held_text : CxxSays{214, "a std::pmr parameter taken by value is on the default memory resource, and this one may be on an arena: pass a copy"});
         }
         if (c.sret) {
             Origin o;
@@ -250,7 +235,7 @@ struct CxxArena {
             }
             // An element is made aside, then put in the place the library gives for it.
             if (a->kind == ExprKind::Deref && container(e->a->ty) && !of(e->b).on.empty())
-                if (auto it = slot.find(root(a)); it != slot.end() && it->second && !container(it->second->ty)) held(it->second);
+                if (auto it = slot.find(root(a)); it != slot.end() && it->second && !container(it->second->ty)) held(it->second, now);
             if (a->kind == ExprKind::Var && (a->var->is_temp || declared.contains(a->var))) {
                 if (Origin o = of(e->b); !o.plain()) made[a->var] = std::move(o);
             }
