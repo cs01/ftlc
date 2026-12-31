@@ -966,6 +966,19 @@ struct CxxRules {
         if (scalars && r->kind != TypeKind::Struct && CxxTypes::is_const(r->base)) return;
         say(fn->loc, 23, "this returns a borrow and callers go by its declaration, which does not say of what: annotate the parameter it comes from (or this) [[clang::lifetimebound]]");
     }
+    // Callers went by the first declaration, so what only the definition says comes too late.
+    void said_later(const Stmt* body) {
+        const usize open = cxx_token(p.toks_, p.user_start_, body->loc);
+        if (!open || (fn->cls && fn->cls->sd->is_closure)) return;
+        const CxxFnFacts *first = cxx_unit.fn(fn->loc), *last = cxx_unit.fn(body->loc);
+        const u64 end = CxxUnit::key(p.toks_[p.closer(open)].loc());
+        const auto unsafe = std::ranges::find_if(cxx_unit.unsafe, [&](auto& x) { return x.second == end; });
+        if (unsafe != cxx_unit.unsafe.end() && !(first && first->unsafe))
+            say({u32(unsafe->first >> 32), u32(unsafe->first)}, 160, "callers were checked against a declaration without __unsafe: write it on the first declaration");
+        for (usize i = 1; last && last != first && i <= last->params.size(); ++i)
+            if (last->borrows_from(i) && !(first && first->borrows_from(i)))
+                say(last->param_locs[i - 1], 162, "callers went by an earlier declaration, which does not say that the result borrows from this: write the same [[clang::lifetimebound]] on every declaration");
+    }
     // As report, inside __unsafe too.
     void say(SrcLoc at, int code, const String& text) {
         if (cxx_unit.sites.contains(CxxUnit::key(at)) && !diag_line_in_system_header(at.line) && reported.insert(at.line).second) cxx_error(at, code, text);
