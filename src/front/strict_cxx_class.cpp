@@ -157,16 +157,14 @@ struct CxxClassRules {
                     set.insert(last);
                     usize own = 0;
                     while (own < sd->fields.size() && sd->fields[own].name != last) ++own;
-                    {
-                        usize base = 0;
-                        if (own < sd->fields.size()) base = sd->bases.size();
-                        else if (own = 0; last != sd->name)
-                            while (base < sd->bases.size() && !(sd->bases[base].ty && sd->bases[base].ty->sd && sd->bases[base].ty->sd->name == last)) ++base;
-                        UnorderedSet<u32> params;
-                        for (const Var* v : m->params)
-                            if (v) params.insert(v->name);
-                        unbuilt(sd, own, base, i + 1, p.closer(i), params);
-                    }
+                    usize base = 0;
+                    if (own < sd->fields.size()) base = sd->bases.size();
+                    else if (own = 0; last != sd->name)
+                        while (base < sd->bases.size() && !(sd->bases[base].ty && sd->bases[base].ty->sd && sd->bases[base].ty->sd->name == last)) ++base;
+                    UnorderedSet<u32> params;
+                    for (const Var* v : m->params)
+                        if (v) params.insert(v->name);
+                    unbuilt(sd, own, base, i + 1, p.closer(i), params);
                     i = p.closer(i) + 1;
                     while (i < t.size() && t[i].kind == Tok::Ellipsis) ++i;
                     if (i >= t.size() || t[i].kind != Tok::Comma) break;
@@ -274,22 +272,21 @@ struct CxxClassRules {
             if (k.unsafe && of && !of->unsafe) say(at, 200, "as an object of its base class, this one would no longer be known to borrow, and the base's own code could change what its __unsafe code relies on: hold it as a member");
             if (of && of->is(CxxIs::Traits)) say(at, 185, "the library would trust this class for lengths and memory: use the standard one");
             if (b.ty && b.ty->sd && ty.monitor(b.ty->sd)) say(at, 182, "a class derived from one with a mutex could reach what the mutex guards without the lock: hold it as a member");
-            if (const CxxClass* q = b.ty ? ty.cls(b.ty) : nullptr; q && q->is(CxxIs::Resource)) say(at, 211, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
+            if (of && of->is(CxxIs::Resource)) say(at, 211, "a container on a memory resource written here would run code nothing follows: use std::pmr::monotonic_buffer_resource or a pool resource as it is");
             if (const String bad = b.ty && !k.unsafe ? ty.unlisted(b.ty) : String(); !bad.empty()) say(at, 28, "'" + bad + "' is not on the list of library classes known to be safe: use another class");
         }
     }
 
     // ---- Methods of a class with a mutex
 
-    // 'std::lock_guard g(mu_);' first: more arguments could leave the mutex unlocked.
     // Where the body's opening brace is. The front end puts a body in blocks of its own.
     usize opening(const Stmt* body) {
         usize i = cxx_token(p.toks_, p.user_start_, body->loc);
         return i && i < p.toks_.size() && p.toks_[i].kind == Tok::LBrace ? i : 0;
     }
+    // 'std::lock_guard g(mu_);' first: more arguments could leave the mutex unlocked.
     bool locks_first(const Func* f, const Stmt* body) {
-        const Stmt* s = body;
-        while (s && s->kind == StmtKind::Block) s = s->list().empty() ? nullptr : s->list()[0];
+        const Stmt* s = CxxFlow::first_of(body);
         if (!s || s->kind != StmtKind::Decl || !s->var) return false;
         if (!ty.is(s->var->ty, CxxIs::Lock)) return false;
         const auto& t = p.toks_;
@@ -340,11 +337,9 @@ struct CxxClassRules {
         if (f->is_static || f->method == S_dtor) return;
         const bool locked = instance && locks_first(f, body);
         const Var* self = f->hidden ? f->params[usize(f->hidden) - 1] : nullptr;
-        bool names = false;
-        std::function<void(const Stmt*)> in_stmt;
-        std::function<void(const Expr*)> in = [&](const Expr* e) {
-            if (!e) return;
-            if (e->kind == ExprKind::Var && e->var == self) names = true;
+        int names = 0; // where the object is used, other than to call a method of the class on it
+        cxx_each(body, [&](const Expr* e) {
+            names += e->kind == ExprKind::Var && e->var == self;
             if (e->kind == ExprKind::Member && e->a && CxxTypes::pointee(e->a->ty)->is_struct() && CxxTypes::pointee(e->a->ty)->sd == sd)
                 if (const Expr* o = bare_expr(e->a); !(o && o->kind == ExprKind::Var && o->var == self)) say(e->loc, 38, "this reads what a mutex guards through another name, and nothing shows that object's mutex is the one held: use the field of this object");
             if (e->kind == ExprKind::Call && e->fn && e->fn->cls && !e->fn->is_static && !e->args().empty()) {
@@ -352,21 +347,10 @@ struct CxxClassRules {
                 const Expr* o = at < e->args().size() ? bare_expr(e->args()[at]) : nullptr;
                 if (o && o->kind == ExprKind::Var && o->var == self && e->fn->cls->sd == sd) {
                     if (locked) say(e->loc, 166, "this method locks the mutex this one already holds, and waits for ever: move the shared work into a function outside the class");
-                    for (usize i = 0; i < e->args().size(); ++i)
-                        if (i != at) in(e->args()[i]);
-                    return;
+                    --names;
                 }
             }
-            in(e->a), in(e->b), in(e->third());
-            for (const Expr* x : e->args()) in(x);
-            if (e->body_stmt()) in_stmt(e->body_stmt());
-        };
-        in_stmt = [&](const Stmt* s) {
-            if (!s) return;
-            in(s->expr), in(s->step_expr()), in_stmt(s->init), in_stmt(s->body), in_stmt(s->else_stmt());
-            for (const Stmt* x : s->list()) in_stmt(x);
-        };
-        in_stmt(body);
+        });
         if (instance && !locked && names) say(f->loc, 169, "another thread may be in this object: make 'std::lock_guard lock(mu_);' the first statement");
     }
 };
