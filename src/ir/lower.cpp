@@ -2884,8 +2884,12 @@ class Lowerer {
     // Arithmetic that starts at null and leaves it: a check of the address it gives would see one that is not null.
     [[gnu::noinline]] void ub_null_base(Inst* base, Inst* r, SrcLoc loc, const Type* t) {
         if (base->is_const() || base->op == Op::Alloca) return;
-        ub_check(emit(Op::And, Ty::I32, {emit(Op::Eq, Ty::I32, {base, iconst(0, ptr_ty)}), emit(Op::Ne, Ty::I32, {r, iconst(0, ptr_ty)})}),
-                 UbNullMember, loc, t->base, nullptr, nullptr);
+        // The base alone first: the optimizer knows it to be good after one access, and then all of this is gone.
+        Block* ok = ub_cold(emit(Op::Eq, Ty::I32, {base, iconst(0, ptr_ty)}));
+        ub_check(emit(Op::Ne, Ty::I32, {r, iconst(0, ptr_ty)}), UbNullMember, loc, t->base, nullptr, nullptr);
+        cur_->cold = true;
+        br(ok);
+        set_block(ok);
     }
     void ub_null(Inst* p, u32 kind, SrcLoc loc, const Type* t) {
         if (p->is_const()) return;

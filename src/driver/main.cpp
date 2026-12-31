@@ -3246,10 +3246,6 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     // Safe C++ leaves an index it does not prove to the library's run-time check, so the built-in library has to make one.
     if (Ftl::strict_cxx) Ftl::lex_options.hardened = true;
     Ftl::strict_safe = opt.strict && !cxx, Ftl::strict_dump = opt.strict_dump;
-    // No run-time check of an index is made for C yet, so a program built in this mode would have none at all.
-    if (Ftl::strict_safe && opt.strict_bounds_runtime && !opt.syntax_only)
-        Ftl::fatal("'--strict-bounds=runtime' makes no run-time checks in C yet, so it only works with '-fsyntax-only': build with "
-                   "'--strict' alone, which proves every index");
     Ftl::strict_check_only = opt.strict && opt.syntax_only;
     Ftl::strict_rules = opt.strict && !opt.strict_dump && !cxx;
     Ftl::strict_bounds_runtime = opt.strict_bounds_runtime;
@@ -3510,8 +3506,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (diag_errors()) diag_finish();
     }
 
-    // Memory that starts as zero has null in the places the rules call nonnull, and a field far into a struct at null is
-    // someone else's memory. Only now: the parser marks a tree it makes for a sanitizer, and the rules read that tree.
+    // strict_null.cpp believes a field that is declared nonnull, and new memory has null there: a field far into a struct at
+    // null would be someone else's memory. This is the one check the rules leave to the program.
+    // Only now: the parser marks a tree it makes for a sanitizer, and the rules read that tree.
     if (strict_safe) {
         sanitize.trap |= !sanitize.checks;
         sanitize.checks |= SanNull, sanitize.abort |= SanNull;
