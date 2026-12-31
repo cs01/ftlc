@@ -644,29 +644,6 @@ struct CxxRules {
         return false;
     }
 
-    // Which container an iterator argument comes from, and whether it is its begin (b) or its end (e).
-    Pair<const Var*, char> origin(const Expr* e) {
-        Pair<const Var*, char> r{nullptr, '?'};
-        std::function<void(const Expr*)> in = [&](const Expr* x) {
-            if (!x || r.first) return;
-            if (x->kind == ExprKind::Call && x->fn) {
-                const CxxCallee& c = ty.callee(x->fn, x);
-                const char k = c.does(CxxAct::First) ? 'b' : c.does(CxxAct::Last) ? 'e' : '?';
-                if (k != '?' && x->args().size() > usize(max(c.sret, 0))) {
-                    const Expr* o = strip(x->args()[usize(max(c.sret, 0))]);
-                    for (;;)
-                        if (o->a && (o->kind == ExprKind::AddrOf || o->kind == ExprKind::Member || o->kind == ExprKind::Deref || o->kind == ExprKind::Cast)) o = o->a;
-                        else if (o->kind == ExprKind::Call && o->fn && ty.is(o->fn->cls, CxxIs::Smart) && ty.callee(o->fn, o).op == CxxOp::Arrow) o = strip(o->args()[0]);
-                        else break;
-                    if (o->kind == ExprKind::Var) r = {o->var, k};
-                    return;
-                }
-            }
-            in(x->a), in(x->b);
-        };
-        in(e);
-        return r;
-    }
     void iterators(const Expr* e, const Func* f, const CxxCallee& c, usize first, usize n) {
         auto iter = [&](usize i) { return iterator(f->ty->params[i]); };
         // As std::ranges::advance(it, bound) can: 'it' is changed, and the call has another position to give it.
@@ -674,26 +651,9 @@ struct CxxRules {
             for (usize i = first + 1; i < n; ++i)
                 if (iter(i)) return report(e->args()[first]->loc, 34, "this iterator could be left in another container, which may die first: advance it by a number, or assign the bound to it");
         if (c.op != CxxOp::None || c.does(CxxAct::Walks, CxxAct::SwapsAt, CxxAct::Wraps, CxxAct::AppendsTo, CxxAct::Moves)) return;
-        const bool followed = ty.built_in_call(f); // the flow knows which container each is of
-        for (usize i = first; i < n; ++i) {
-            if (!iter(i)) continue;
-            if (builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n) && !places_text(e, f, c, first, n))
+        for (usize i = first; i < n; ++i)
+            if (iter(i) && builds(f, c, ty.cls(f->cls ? CxxTypes::bare(f->cls) : f->ty->base), first, n) && !places_text(e, f, c, first, n))
                 return report(e->args()[i]->loc, 32, "an iterator is handed to a constructor nothing here sees, which may keep it: build the value first");
-            if (followed) continue;
-            const auto x = origin(e->args()[i]);
-            if (i + 1 < n && iter(i + 1)) {
-                const auto y = origin(e->args()[i + 1]);
-                // A position between the two, as std::rotate takes.
-                const auto z = i + 2 < n && iter(i + 2) ? origin(e->args()[i + 2]) : Pair<const Var*, char>{nullptr, '?'};
-                const bool middle = y.second == 'b' && z.second == 'e' && x.first && x.first == y.first && y.first == z.first;
-                if ((x.second == 'b' && y.second == 'e' && x.first != y.first) || x.second == 'e' || (x.second == 'b' && y.second == 'b' && !c.method && !middle))
-                    return report(e->loc, 132, "nothing checks that these two iterators are the start and end of one container: pass the whole container");
-                if (x.second == 'b' && y.second == 'e') ++i;
-                continue;
-            }
-            if (x.second == 'b' && i >= first + 2 && c.does(CxxAct::StoresResult) && iter(i - 2) && origin(e->args()[i - 2]) == x) continue; // written over the range it was read from
-            if (!c.method && !c.ctor && x.second == 'b') return report(e->args()[i]->loc, 140, "nothing checks that the container this iterator starts in is long enough: use std::back_inserter, or a loop");
-        }
     }
 
     // A container variable or a parameter, given as a span: the flow walk follows a container of views only through its own variable.

@@ -391,8 +391,7 @@
     }
     void library_iterators(const CxxSite& site) {
         const auto& [e, f, c, obj, self, first, n, replaces, a, direct, inner] = site;
-        if (!c.std && !c.system) return iterator_pairs(site);
-        if (!ty.built_in_call(f)) return;
+        if (!ty.built_in_call(f)) return iterator_pairs(site);
         // They may be compared and assigned.
         if (!c.ctor && !c.dtor && c.op != CxxOp::Equal && c.op != CxxOp::Unequal && !c.op_assign)
             for (usize i = self; i < n; ++i)
