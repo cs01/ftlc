@@ -942,11 +942,18 @@ struct CxxLoan {
 
 enum class CxxEnd : u8 { Live, Changed, Scope, Temporary, Moved, Handler, Call };
 
+// The call that changes an object, and the argument the object was. No function: not a call's doing.
+struct CxxChanger {
+    const Func* f = nullptr;
+    u32 param = 0;
+    bool object = false, library = false; // the object its method is called on; a function of the library
+};
 struct CxxHeld {
     CxxLoan loan;
     CxxEnd end = CxxEnd::Live;
     SrcLoc why{};
     SrcLoc site{}; // the call that made the view
+    CxxChanger by{};
     u32 lifetime = 0; // which of its class's lifetime parameters it is held under, if one is known
     bool operator==(const CxxHeld& o) const { return loan == o.loan && end == o.end && lifetime == o.lifetime; }
 };
@@ -1119,8 +1126,8 @@ struct CxxFlow {
     };
     UnorderedSet<u64> lent_at; // where the parameters are that borrow
     SrcLoc written(SrcLoc at) const { return cxx_unit.sites.contains(CxxUnit::key(at)) ? at : now; } // code the front end made has no place of its own
-    void report(const CxxLoan& l, int code, const String& text, InitList<Also> also = {}) { report(l.at, code, text, also, &l); }
-    void report(SrcLoc at, int code, const String& text, InitList<Also> also = {}, const CxxLoan* borrowed = nullptr) {
+    void report(const CxxLoan& l, int code, const String& text, InitList<Also> also = {}, const String& help = {}) { report(l.at, code, text, also, &l, help); }
+    void report(SrcLoc at, int code, const String& text, InitList<Also> also = {}, const CxxLoan* borrowed = nullptr, const String& help = {}) {
         at = written(at);
         // The caller made a parameter's borrow, so the error is where it is borrowed again, or used.
         const SrcLoc borrow = at;
@@ -1132,6 +1139,7 @@ struct CxxFlow {
         };
         if (borrowed) show({borrow, "given to the function here"}), p.strict_cxx_told_.insert(CxxUnit::key(at));
         for (const Also& x : also) show(x);
+        if (!help.empty()) diag_help("{}", help);
         cxx_error(at, code, text);
     }
     static String name(const Var* v) { return by_capture(v) ? String("what this lambda captured") : v && v->name && !v->is_temp ? "'" + String(interner().name(v->name)) + "'" : String("a temporary"); }
@@ -1160,9 +1168,46 @@ struct CxxFlow {
                 case CxxEnd::Call: report(h.loan, 215, "this argument is copied for the call, and what was lent from the copy is still used after it: pass a reference to an object that lives longer", {used}); break;
                 case CxxEnd::Moved: report(h.loan, 4, "this borrows " + what + ", which is moved before the borrow is last used: take the borrow after the move", {{h.why, "moved here"}, used}); break;
                 case CxxEnd::Handler: report(h.loan, 215, "this borrow is taken inside a try block, and the handler may run after what it points to is gone: take it again in the handler", {used}); break;
-                default: report(h.loan, 4, "this borrows from " + what + ", which is changed before the borrow is last used: take the borrow after the change, or copy the value", {{h.why, "changed here"}, used});
+                default: changed(h, what, used);
             }
         }
+    }
+    CxxChanger changer; // of the call whose changes are being made
+    // Says what changes the object, or may, and how to say that it does not where a function of the program may not need to.
+    void changed(const CxxHeld& h, const String& what, const Also& used) {
+        const Func* f = h.by.library ? nullptr : h.by.f;
+        const CxxClass* on = f && f->cls ? ty.cls(f->cls) : nullptr;
+        String change = " changes", why, help, other = "take the borrow after the change, or copy the value";
+        if (on && on->closure) {
+            change = " can change", why = ": this lambda may change it";
+        } else if (f && f->name) {
+            const String name = "'" + String(interner().name(f->name)) + "'";
+            const Type* to = CxxTypes::pointee(f->ty->params[h.by.param]);
+            const CxxClass* k = to ? ty.cls(to) : nullptr;
+            change = " can change";
+            if (h.by.object) {
+                why = ": " + name + " is not a const method", help = "declare " + name + " const if it changes nothing, ";
+            } else if (!ty.param_writes(f, h.by.param)) {
+                // Const stops at the reference or pointer that a view holds.
+                why = ": " + name + " is given a view of it that can write";
+            } else {
+                why = ": it is passed to " + name + " by non-const " + (f->ty->params[h.by.param]->kind == TypeKind::Ref ? "reference" : "pointer");
+                if (to && !(k && k->view)) help = "if " + name + " only reads it, take 'const " + display(to) + (f->ty->params[h.by.param]->kind == TypeKind::Ref ? "&'" : "*'") + "; ";
+                // The elements are in one block of memory, which a span covers.
+                if (const Type* e = k && !k->view && k->is(CxxIs::Counted) ? CxxTypes::element_of(to) : nullptr; e && e != to) help += "if it only changes elements, take 'std::span<" + display(e) + ">'; ";
+            }
+        } else if (const String name = called_at(h.why); !name.empty()) {
+            why = ": '" + name + "' may move or free what it holds";
+        }
+        report(h.loan, 4, what + change + " before this borrow of it is last used" + why, {{h.why, f ? "may change it here" : "changed here"}, used}, help.empty() ? other : help + "or " + other);
+    }
+    // The name before the arguments of the call that is at a place: the front end calls some of the library by itself, and then only the text has it.
+    String called_at(SrcLoc at) const {
+        const auto& t = p.toks_;
+        usize k = cxx_token(t, p.user_start_, at);
+        if (!k) return {};
+        if (t[k].kind == Tok::Dot || t[k].kind == Tok::Arrow) k += 2;
+        return k < t.size() && t[k].kind == Tok::LParen && t[k - 1].kind == Tok::Ident ? String(interner().name(t[k - 1].sym)) : String();
     }
     // The '}' that ends the life of a variable.
     SrcLoc end_of(const Var* v) const {
@@ -1183,7 +1228,7 @@ struct CxxFlow {
             if (via.read && v == via.read) continue;
             bool any = false;
             for (CxxHeld& h : l)
-                if (h.end == CxxEnd::Live && which(h.loan) && !via.spares(v, h.loan.place, changed)) h.end = how, h.why = at, h.loan.place = unplaced(h.loan.place), any = true;
+                if (h.end == CxxEnd::Live && which(h.loan) && !via.spares(v, h.loan.place, changed)) h.end = how, h.why = at, h.by = changer, h.loan.place = unplaced(h.loan.place), any = true;
             if (any) cxx_once(l);
         }
     }
@@ -1918,6 +1963,7 @@ struct CxxFlow {
             const Type* pt = f->ty->params[i];
             const bool me = c.method && i == self;
             const CxxClass* k = x.cls(ty, i);
+            changer = {f, u32(i), me, c.std || c.system};
             if (k && k->closure) {
                 runs_lambda(x, i);
                 continue;
@@ -1955,6 +2001,7 @@ struct CxxFlow {
                         st.sizes.drop_around(h.loan.place);
                     }
         }
+        changer = {};
     }
     // Whether a function of the program may write through what argument i borrows. A method may when it is const too:
     // that covers the object, not what its references are to.

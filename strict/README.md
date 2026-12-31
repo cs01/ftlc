@@ -86,7 +86,7 @@ int grow(std::vector<int> &v) {
 ```
 
 ```
-error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
+error: 'v' changes before this borrow of it is last used: 'push_back' may move or free what it holds [SCX0004]
   3 │ int grow(std::vector<int> &v) {
     │                            - given to the function here
   4 │     int &first = v[0];
@@ -95,6 +95,7 @@ error: this borrows from 'v', which is changed before the borrow is last used: t
     │      - changed here
   6 │     return first;
     │            ----- used here
+    help: take the borrow after the change, or copy the value
 ```
 
 Accepted, with the reference taken after the vector grows:

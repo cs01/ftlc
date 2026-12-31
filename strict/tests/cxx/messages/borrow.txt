@@ -1,44 +1,75 @@
-strict/tests/cxx/messages/borrow.cpp:8:14: error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
-  8 │     int& b = v[0];
+strict/tests/cxx/messages/borrow.cpp:9:14: error: 'v' changes before this borrow of it is last used: 'push_back' may move or free what it holds [SCX0004]
+  9 │     int& b = v[0];
     │              ^
-  9 │     v.push_back(2);
+ 10 │     v.push_back(2);
     │      - changed here
- 10 │     sink(b);
+ 11 │     sink(b);
     │          - used here
+    help: take the borrow after the change, or copy the value
 
-strict/tests/cxx/messages/borrow.cpp:13:14: error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
- 12 │ void given(std::vector<int>& v) {
+strict/tests/cxx/messages/borrow.cpp:14:14: error: 'v' changes before this borrow of it is last used: 'push_back' may move or free what it holds [SCX0004]
+ 13 │ void given(std::vector<int>& v) {
     │                              - given to the function here
- 13 │     int& b = v[0];
+ 14 │     int& b = v[0];
     │              ^
- 14 │     v.push_back(2);
+ 15 │     v.push_back(2);
     │      - changed here
- 15 │     sink(b);
+ 16 │     sink(b);
     │          - used here
+    help: take the borrow after the change, or copy the value
 
-strict/tests/cxx/messages/borrow.cpp:18:18: error: this borrows from 'v', which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
- 17 │ void loop(std::vector<int>& v) {
+strict/tests/cxx/messages/borrow.cpp:19:18: error: 'v' changes before this borrow of it is last used: 'push_back' may move or free what it holds [SCX0004]
+ 18 │ void loop(std::vector<int>& v) {
     │                             - given to the function here
- 18 │     for (int x : v) {
+ 19 │     for (int x : v) {
     │     ---          ^
     │     used here
- 19 │         v.push_back(x);
+ 20 │         v.push_back(x);
     │          - changed here
+    help: take the borrow after the change, or copy the value
 
-strict/tests/cxx/messages/borrow.cpp:26:13: error: 's' is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value [SCX0215]
- 26 │         w = s;
+strict/tests/cxx/messages/borrow.cpp:27:13: error: 's' is destroyed while this borrow of it is still used: declare it before what borrows it, or copy the value [SCX0215]
+ 27 │         w = s;
     │             ^
- 27 │     }
+ 28 │     }
     │     - destroyed here
- 28 │     sink(int(w.size()));
+ 29 │     sink(int(w.size()));
     │              - used here
 
-strict/tests/cxx/messages/borrow.cpp:33:18: error: this borrows from what this lambda captured, which is changed before the borrow is last used: take the borrow after the change, or copy the value [SCX0004]
- 33 │         int& b = v[0];
+strict/tests/cxx/messages/borrow.cpp:34:18: error: what this lambda captured changes before this borrow of it is last used: 'push_back' may move or free what it holds [SCX0004]
+ 34 │         int& b = v[0];
     │                  ^
- 34 │         v.push_back(2);
+ 35 │         v.push_back(2);
     │          - changed here
- 35 │         sink(b);
+ 36 │         sink(b);
     │              - used here
+    help: take the borrow after the change, or copy the value
 
-5 errors
+strict/tests/cxx/messages/borrow.cpp:44:14: error: 'v' can change before this borrow of it is last used: it is passed to 'add' by non-const reference [SCX0004]
+ 44 │     int& b = v[0];
+    │              ^
+ 45 │     add(v);
+    │        - may change it here
+ 46 │     sink(b);
+    │          - used here
+    help: if 'add' only reads it, take 'const std::vector<int>&'; if it only changes elements, take 'std::span<int>'; or take the borrow after the change, or copy the value
+
+strict/tests/cxx/messages/borrow.cpp:54:14: error: 'x' can change before this borrow of it is last used: 'Box::touch' is not a const method [SCX0004]
+ 54 │     int& b = x.v[0];
+    │              ^
+ 55 │     x.touch();
+    │      - may change it here
+ 56 │     sink(b);
+    │          - used here
+    help: declare 'Box::touch' const if it changes nothing, or take the borrow after the change, or copy the value
+
+strict/tests/cxx/messages/borrow.cpp:74:14: error: 'v' can change before this borrow of it is last used: 'grow' is given a view of it that can write [SCX0004]
+ 74 │     int& b = v[0];
+    │              ^
+ 75 │     grow(w);
+    │         - may change it here
+ 76 │     sink(b);
+    │          - used here
+    help: take the borrow after the change, or copy the value
+
+8 errors
