@@ -41,7 +41,7 @@ cxx:SemaCXX/safe-cxx-census-modeled.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-census-positions.cpp#use.cpp	1	25	0	0
 cxx:SemaCXX/safe-cxx-census-refused-builtins.cpp#use.cpp	1	21	0	1
 cxx:SemaCXX/safe-cxx-census-refused.cpp#objc.mm	1	0	0	1
-cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	0	0	0	0
+cxx:SemaCXX/safe-cxx-census-refused.cpp#omp.cpp	1	0	0	0
 cxx:SemaCXX/safe-cxx-census-refused.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#only-tasks.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-co-await.cpp#use.cpp	1	19	0	0
