@@ -395,6 +395,8 @@ struct Parser::BoundsBase : Prover {
         for (u32 j = 0; j < l.n; ++j)
             for (i64 a = l.t[j].k < 0 ? -l.t[j].k : l.t[j].k; a;) swap(k, a), a = a % k;
         if (contains_term(l, id(Known::Hold, i, which))) return unknown();
+        // A step that runs again needs its variable for the new value: what still shares the old one is not known any more.
+        if (const u32 old = made(Known::Hold, i, which)) unshare(old);
         const u32 v = name(Known::Hold, i, which, l.n == 1 && l.t[0].k == 1 && !l.c ? known[l.t[0].v].ty : nullptr);
         learn_equal(lin_var(v), divided(plus(l, -l.c), k));
         return plus(lin_var(v, k), l.c);
@@ -403,14 +405,31 @@ struct Parser::BoundsBase : Prover {
         v.n = held(v.n, i, Itself);
         if (v.p.known) v.p.off = held(v.p.off, i, Off2), v.p.cnt = held(v.p.cnt, i, Cnt2);
     }
-    void hold(Test& t, u32 i) {
-        t.a = held(t.a, i, SideA), t.b = held(t.b, i, SideB);
-        if (t.base) t.off = held(t.off, i, Byte);
+    void unshare(u32 v) {
+        const auto lose = [&](Lin& l) {
+            if (contains_term(l, v)) l = unknown();
+        };
+        for (auto& [i, x] : st->vals.all) lose(x.n), lose(x.p.off), lose(x.p.cnt);
+        for (auto& [i, x] : st->tests.all) lose(x.a), lose(x.b), lose(x.off);
     }
     // Something is about to be written: the values that wait for their use keep what they are.
     void hold_all() {
-        for (auto& [i, v] : st->vals.all) hold(v, i);
-        for (auto& [i, t] : st->tests.all) hold(t, i);
+        // Those that wait with the same value share the first one's copy: a copy for each would be a fact about every two of them.
+        Vec<Pair<Lin, Lin>> copies;
+        const auto one = [&](Lin& l, u32 i, u32 which) {
+            if (constant(l) || !l.ok) return;
+            if (auto c = std::ranges::find(copies, l, &Pair<Lin, Lin>::first); c != copies.end()) return void(l = c->second);
+            const Lin was = l;
+            if (l = held(l, i, which); !(l == was)) copies.push_back({was, l});
+        };
+        for (auto& [i, v] : st->vals.all) {
+            one(v.n, i, Itself);
+            if (v.p.known) one(v.p.off, i, Off2), one(v.p.cnt, i, Cnt2);
+        }
+        for (auto& [i, t] : st->tests.all) {
+            one(t.a, i, SideA), one(t.b, i, SideB);
+            if (t.base) one(t.off, i, Byte);
+        }
     }
 
     PtrInfo& info(u32 at) {

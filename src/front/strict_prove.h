@@ -633,8 +633,13 @@ struct Prover {
         Facts r;
         if (a.limits == b.limits && a.facts == b.facts && a.nonzero == b.nonzero) return r = a, spots(r), r;
         // Two limits that changed in opposite directions can say less of the difference than both sides did.
-        Vec<u32> up_a, up_b, down_a, down_b, look = a.touched;
-        look.insert(look.end(), b.touched.begin(), b.touched.end());
+        Vec<u32> up_a, up_b, down_a, down_b, look;
+        // A long run without a branch touches the same few over and over.
+        if (marks.size() < known.size()) marks.resize(known.size() * 2);
+        for (const Facts* x : {&a, &b})
+            for (u32 v : x->touched)
+                if (!exchange(marks[v], u8(1))) look.push_back(v);
+        for (u32 v : look) marks[v] = 0;
         for (usize i = 0, j = 0; i < a.limits.size() || j < b.limits.size();) {
             const Limit x = i < a.limits.size() ? a.limits[i] : Limit{UINT32_MAX}, y = j < b.limits.size() ? b.limits[j] : Limit{UINT32_MAX};
             if (x.v != y.v) {

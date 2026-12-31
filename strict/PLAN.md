@@ -123,6 +123,10 @@ built with -O1), in milliseconds:
   quarter of the time, and what cost most was work that grew with the square of the file: looking back through the
   whole file for an `__unsafe`, and taking the values of a large table one by one. Both are gone: 860 ms became 693,
   against 261 without `--strict`. A C++ file of 8,000 functions with one early `__unsafe` took 1,895 ms and takes 169.
+- `strict/grow.sh`, part of the gate, checks four large programs whose time once grew with the square or cube of their size.
+  Still growing faster than the program (time at 2N over time at N), and left alone because ordinary code is far below these sizes: 1,000 pointer
+  variables that all equal one parameter (0.7 s), a struct of 1,000 pointers each stored to (0.14 s), a list of 2,000 strings in one
+  expression (0.24 s), a condition of 400 parts (0.13 s).
 - What is left is spread out: about a fifth is memory calls. Next would be the ownership rules' state (`OwnTable`), the
   largest single cost in `md4c.c`, the slowest of those files.
 - With the flag off the cost should be zero, and it measures 0 to 5 ms on most files. Find out on a quiet machine whether that

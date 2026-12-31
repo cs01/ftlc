@@ -2968,6 +2968,8 @@ struct CxxFlow {
     void full(const Var* keep = nullptr) {
         given(0), moves.clear();
         end([&](const CxxLoan& l) { return l.place.root->is_temp && l.place.root != keep && !kept.contains(l.place.root); }, CxxEnd::Temporary, {});
+        // Every later copy of the state would carry what they borrow.
+        std::erase_if(st.held, [&](const auto& x) { return x.first != keep && !kept.contains(x.first) && of_one.contains(x.first); });
         for (CxxState* t : tries) t->join(st);
         drop_order();
     }
@@ -2990,6 +2992,23 @@ struct CxxFlow {
     Var call_copy{}; // stands for the copies of arguments made for a call
     Vec<std::unique_ptr<Var>> waiting; // arguments already evaluated, while the others are
     UnorderedSet<const Var*> kept; // temporaries a reference keeps alive
+    UnorderedSet<const Var*> of_one; // temporaries that only one statement names: the front end makes several of some expressions
+    void find_of_one(const Stmt* body) {
+        UnorderedMap<const Var*, const Stmt*> named;
+        cxx_each_stmt(body, [&](const Stmt* s) {
+            const auto in = [&](const Var* v, const Stmt* by) {
+                for (; v; v = v->alias)
+                    if (auto [it, first] = named.try_emplace(v, by); !first && it->second != by) it->second = nullptr;
+            };
+            if (s->kind == StmtKind::Decl) in(s->var, nullptr);
+            const auto each = [&](const Expr* e) {
+                if (e->kind == ExprKind::Var) in(e->var, s);
+            };
+            cxx_each(s->expr, each), cxx_each(s->step_expr(), each);
+        });
+        for (auto& [v, s] : named)
+            if (s && v->is_temp) of_one.insert(v);
+    }
 
     // The temporary a reference is bound to directly.
     static const Var* bound_temp(const Expr* e) {
@@ -3580,6 +3599,7 @@ struct CxxFlow {
         whole = body;
         cxx_gave_up = false;
         proving = asked_to_prove();
+        find_of_one(body);
         stmt(body);
         if (cxx_gave_up) cxx_error(fn->loc, 220, "this function is too complicated to check what it borrows; split it up");
         for (auto& [f, at] : checked)

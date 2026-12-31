@@ -328,6 +328,7 @@ struct OwnFlow {
         Vec<OwnV> out;
         for (const auto& [v, n] : s->n)
             if (n->k == OwnNode::Borrow && which(v)) out.push_back(v);
+        if (out.empty()) return;
         // What hangs off one that ends ends too: nothing could end it later.
         Vec<OwnV> more;
         for (const auto& [v, n] : s->n)
@@ -339,27 +340,32 @@ struct OwnFlow {
     void kill_descendants(OwnV of, const String& why) {
         kill_if([&](OwnV v) { return v != of && ancestor(*s, of, v); }, why);
     }
+    // v and what it was borrowed from, up to the root.
+    struct Line {
+        Vec<Pair<OwnV, const OwnNode*>> of; // without those that are the pointer they were loaded from
+        OwnV root = 0;
+    };
+    Line line(OwnV v) const {
+        Line l{{}, v};
+        for (usize i = 0; v && i <= s->n.size(); ++i) {
+            const OwnNode* n = node(l.root = v);
+            if (!(n && n->k == OwnNode::Borrow && n->same)) l.of.push_back({v, n});
+            v = n ? n->parent : 0;
+        }
+        return l;
+    }
     // x and v are in different fields of one struct, whose owners are separate trees.
-    bool disjoint(OwnV x, OwnV v) const {
-        auto path = [&](OwnV q) {
-            Vec<OwnV> out{q};
-            for (OwnV a : ancestors(*s, q)) out.push_back(a);
-            Vec<OwnV> keep;
-            for (OwnV a : out)
-                if (const OwnNode* n = node(a); !(n && n->k == OwnNode::Borrow && n->same)) keep.push_back(a);
-            return keep;
-        };
-        const Vec<OwnV> a = path(x), c = path(v);
-        for (usize i = 0; i < a.size(); ++i) {
-            usize j = 0;
-            while (j < c.size() && c[j] != a[i]) ++j;
-            if (j == c.size()) continue;
-            if (!i || !j) return false;
-            const OwnNode *m = node(a[i - 1]), *n = node(c[j - 1]);
+    static bool disjoint(const Line& x, const Line& v) {
+        for (usize i = 0; i < x.of.size(); ++i) {
+            const auto j = std::ranges::find(v.of, x.of[i].first, &Pair<OwnV, const OwnNode*>::first);
+            if (j == v.of.end()) continue;
+            if (!i || j == v.of.begin()) return false;
+            const OwnNode *m = x.of[i - 1].second, *n = (j - 1)->second;
             return m && n && m->field >= 0 && n->field >= 0 && m->field != n->field && m->record == n->record;
         }
         return false;
     }
+    bool disjoint(OwnV x, OwnV v) const { return disjoint(line(x), line(v)); }
     void mark_field(OwnV res) {
         if (!is(res, OwnOp::Field) || ins(res).field < 0 || !ins(res).sd || ins(res).sd->is_union) return;
         const OwnNode* n = node(res);
@@ -593,13 +599,16 @@ struct OwnFlow {
                         "'" + param_name(u32(ins(root).k)) + "' is the pool of an '_In_pool_of' parameter, so callers rely on its blocks "
                         "staying alive across this call, and this may free some; only allocate from it here");
         const Vec<OwnV> anc = ancestors(*s, v);
+        const Line to = line(v);
         kill_if(
             [&](OwnV x) {
                 if (keep_blocks && in_block(x)) return false;
                 // (A load of a pointer that goes on is that pointer.)
                 const OwnNode* q = node(x);
                 while (q && q->k == OwnNode::Borrow && q->same) x = q->parent, q = node(x);
-                return x != v && !contains(anc, x) && root_of(*s, x) == root && !disjoint(x, v);
+                if (x == v || contains(anc, x)) return false;
+                const Line l = line(x);
+                return l.root == root && !disjoint(l, to);
             },
             why);
     }

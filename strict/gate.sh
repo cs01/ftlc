@@ -29,6 +29,8 @@ for t in $runners; do
   echo "$t: $(tail -1 "$tmp/$t")"
   [ "$(cat "$tmp/$t.rc")" = 0 ] || { tail -5 "$tmp/$t"; bad=1; }
 done
+podman run --rm --network none -v "$PWD:/w:ro" ftlc-llvm bash /w/strict/grow.sh > "$tmp/grow" 2>&1 || bad=1
+tail -5 "$tmp/grow"
 bun strict/lib-notes.ts > "$tmp/notes" 2>&1 || bad=1
 tail -5 "$tmp/notes"
 bun strict/count-names.ts > "$tmp/names" 2>&1 || bad=1
