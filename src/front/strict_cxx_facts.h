@@ -56,6 +56,7 @@ struct CxxClassFacts {
 };
 
 struct CxxUnit {
+    UnorderedMap<const void*, UnorderedSet<u32>> empties; // for a lambda's class whose body has been walked, the names of the captures it may leave empty
     UnorderedMap<const void*, u64> returned; // for a function whose body has been walked, the arguments its result borrows from
     Vec<CxxFnFacts> fns;
     UnorderedMap<u64, u32> fn_at; // into fns, by the place of the name and of the token after the declarator
@@ -146,6 +147,7 @@ enum class CxxAct : u8 {
     Empties, Resets, Releases, // leaves it with nothing; with nothing or a new value; gives what it owned away
     Reaches,         // hands out what a smart pointer points to
     PointsAt,        // hands out a raw pointer to an object or a text, which is no position
+    Starts, // gives its arguments to threads
     Fails, // reads the error of an object that holds one instead of a value
     HasValue, MayBeEmpty, // says whether the object holds something; its result may hold nothing
     Terminated,      // its result is text that ends in a zero
@@ -211,6 +213,7 @@ enum class CxxIs : u8 {
     NullValue,     // stands for no value
     Lock, HandedOn, // a lock on a mutex; one that can be handed on
     TakesTurns,    // locks itself for each use
+    SharesReads,   // ... except that several may read at once
     Guard,         // holds the lock of what it hands out
     Mutex, Condition, Thread, Atomic,
     Stream, Allocator, Resource, Arena, // Arena: a memory resource that frees everything at once
