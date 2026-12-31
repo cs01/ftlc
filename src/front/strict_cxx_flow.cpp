@@ -1553,14 +1553,14 @@ struct CxxFlow {
             for (const CxxHeld& h : direct[i]) change(h.loan.place, e->loc);
         for (const CxxHeld& h : a[i].loans) use(held(h.loan.place.root));
         for (usize j = first; c.std && j < n; ++j) {
-            // The next element is read after the lambda has run.
-            for (const CxxHeld& h : a[j].loans) use(held(h.loan.place.root));
             CxxLoans read = inner[j];
             if (j != i) cxx_add(read, a[j].loans);
             for (const CxxHeld& r : read)
                 for (const CxxHeld& y : inner[i])
                     if (y.loan.writes && !k_scalar(y.loan.place) && (j == i || !std::ranges::contains(a[j].loans, r) ? r.loan.place.held_by(y.loan.place) : r.loan.place.within(y.loan.place)))
                         report(e->args()[i]->loc, 73, "this lambda can change " + name(r.loan.place.root) + ", which the algorithm is still reading: collect the changes and make them after the call");
+            // The next element is read after the lambda has run.
+            for (const CxxHeld& h : a[j].loans) use(held(h.loan.place.root));
         }
     }
     // What the library calls with the elements can change them.

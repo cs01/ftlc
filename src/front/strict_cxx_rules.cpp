@@ -494,23 +494,29 @@ struct CxxRules {
             if (CxxTypes::bare(CxxTypes::pointee(f->ty->params[i])) == CxxTypes::bare(made)) return nullptr;
         return left_empty(made);
     }
-    // Where the front end puts a thrown object.
-    void thrown(const Expr* e) {
-        if (e->kind != ExprKind::Cast || e->ty->kind != TypeKind::Ptr || !ty.borrows(e->ty->base)) return;
+    // Where the front end puts a thrown object, or a std::function's callable that is too large for its storage.
+    void on_heap(const Expr* e) {
+        if (e->kind != ExprKind::Cast || e->ty->kind != TypeKind::Ptr) return;
         const Expr* a = strip(e->a);
         if (a->kind == ExprKind::Add) a = strip(a->a);
-        if (a->kind == ExprKind::Call && a->fn && a->fn->name && interner().name(a->fn->name) == "__ftl_alloc_exc")
-            report(e->loc, 83, "what is thrown borrows something, which may be destroyed before the exception is caught: throw the value itself");
+        if (a->kind != ExprKind::Call || !a->fn || !a->fn->name || !cxx_reserved(interner().name(a->fn->name))) return;
+        if (interner().name(a->fn->name) != "__ftl_alloc_exc") {
+            if (CxxTypes::bare(e->ty->base)->is_struct()) kept_target(e->ty->base, e->loc);
+        } else if (ty.borrows(e->ty->base)) report(e->loc, 83, "what is thrown borrows something, which may be destroyed before the exception is caught: throw the value itself");
     }
     // The built-in std::function has no constructor call to look at: the callable is written straight into its storage.
     void stored_callable(const Expr* e) {
         const Expr* to = strip(e->a);
         if (to->kind != ExprKind::Deref || to->a->kind != ExprKind::Cast || !CxxTypes::bare(to->ty)->is_struct() || CxxTypes::pointee(strip(to->a)->ty) == CxxTypes::bare(to->ty)) return;
-        const CxxClass* k = ty.cls(to->ty);
-        const Func* op = call_operator(CxxTypes::bare(to->ty)->sd);
+        kept_target(to->ty, e->loc);
+    }
+
+    void kept_target(const Type* t, SrcLoc at) {
+        const CxxClass* k = ty.cls(t);
+        const Func* op = call_operator(CxxTypes::bare(t)->sd);
         if (!k || !op || k->is(CxxIs::Function)) return;
-        if (k->borrows) report(e->loc, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
-        else if (mutates_shared(op, to->ty)) report(e->loc, 137, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
+        if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
+        else if (mutates_shared(op, t)) report(at, 188, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
     }
     // A string literal, or no pointer at all.
     static bool literal(const Expr* a) {
@@ -650,7 +656,7 @@ struct CxxRules {
             if (wraps && k && !k->is(CxxIs::Function)) {
                 if (k->borrows) report(at, 109, "a std::function that holds a reference, view or iterator can outlive what it points to: capture by value");
                 else if (op && mutates_shared(op, pt))
-                    report(at, 137, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
+                    report(at, 188, "code that shares a std::function as const could change this target's state: make the call operator const, or keep the state outside");
                 continue;
             }
             const bool folds = c.does(CxxAct::Folds);
@@ -802,7 +808,7 @@ struct CxxRules {
                         report(z->loc, 123, "the pointer '" + c.member + "' returns may point one past the last element: use a method that returns a reference, or an index");
                 break;
             case ExprKind::Cast:
-                thrown(e);
+                on_heap(e);
                 if (e->a && e->a->kind == ExprKind::Float && e->ty->is_integer() && e->ty->kind != TypeKind::Bool && !(std::abs(e->a->fval) < std::ldexp(1.0, int(e->ty->size) * 8 - !e->ty->is_unsigned())))
                     report(e->loc, 226, "this value does not fit the integer type, which is undefined: use a value in range");
                 break;
