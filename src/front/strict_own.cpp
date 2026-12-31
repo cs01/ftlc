@@ -201,6 +201,8 @@ void OwnFlow::meet(OwnState& old, const OwnState& o, u32 to, bool& changed) {
         q = node(old, node(old, k)->parent);
         if (q && q->k == OwnNode::Dead) put(old, k, dead(q->why)), changed = true;
     }
+    for (const auto& [a, g] : o.arrays)
+        if (auto it = old.arrays.find(a); it == old.arrays.end() || it->second < g) old.arrays[a] = g, changed = true;
     // Fields: only what every path says is empty. (A variable of one path keeps what that path knows.)
     if (was.f.shares(o.f)) return;
     for (const auto& [k, x] : o.f) {
@@ -219,7 +221,13 @@ void OwnFlow::slot(u32 v) {
     if (r.pool_struct(ty.t))
         return fail(SafeC::PoolContents,
                     "a struct with '_In_pool' fields lives only in a pool's memory; allocate it with the pool's allocator and keep the pointer");
-    if (const Var_* x = var(v); x && x->owned && lost(v, "when its block ends")) return;
+    // It is declared again, so what it was the last time round ended.
+    if (const Var_* x = var(v)) {
+        if (x->owned && lost(v, "when its block ends")) return;
+        if (lost_elements(v, "when its block ends")) return;
+        if (!x->pointer && s->f.find(v) != s->f.end() && lost_field(v, "when its block ends")) return;
+    }
+    s->arrays.erase(v);
     // A struct variable starts empty: its pointers are set before they are read.
     if (const StructDef* sd = OwnRules::rec(ty.t); sd && !leaves(sd).empty()) {
         s->f[v] = {};
@@ -521,6 +529,7 @@ void OwnFlow::load(u32 res) {
                         "'_Take' moves an owner out of an '_Owned' field; an '_In_pool' field holds a borrow, which ends with its pool: set it to null");
         mutate(bs, "'_Take'" + here());
         if (failed) return;
+        taken_from(bs, at);
         dependents_nulled(take_store(res), at, "'_Take' emptied");
         if (failed) return;
         OwnNode n = plain(OwnNode::Own);
@@ -609,6 +618,9 @@ void OwnFlow::store(u32 op) {
             if (r.has_owners(t) && !ptr) {
                 if (!is(v, OwnOp::Const) || !constant_ok(ins(v), t.t)) return fail(SafeC::CopiesOwner,
                                                                                    "this copies a struct that owns memory; fill it field by field");
+                const StringView when = "when it is given another value";
+                if (lost_elements(a, when) || lost_field(a, when)) return;
+                s->arrays.erase(a);
                 kill_descendants(a, "it was overwritten" + here());
                 set_fields(a, {}, true);
             }
@@ -763,15 +775,18 @@ void OwnFlow::store(u32 op) {
         s->f[pl.root].set(pl.path, null);
     }
     if (forgets_maker(v, declared_type(d), "the place it is stored in")) return;
+    const OwnNode* given = owner_node(v);
+    const bool full = !null && (!given || holds(*given));
     take_owner(v, "stored");
     if (failed) return;
     if (owner_out_value(d)) edit(ins(d).in[0], [](OwnNode& n) { n.untested = false; });
     if (!base(d, "write", bs)) return;
     if (!bs) return fail(SafeC::NoOwnershipRule, "an owner is stored in static data, which --strict has no rule for");
-    // What an array holds is not followed to the end of the function, as a struct's fields are.
-    if (const Var_* to = var(root_of(*s, bs)); !null && to && to->name.empty() && to->ty.t->kind == TypeKind::Array)
-        return fail(SafeC::None, "this fills an array that has no name with memory it owns, so nothing can free it; declare a variable");
     mutate(bs, "a store" + here());
+    if (const OwnV a = full ? owner_array(*s, bs, d) : 0) {
+        const auto it = s->arrays.find(a);
+        s->arrays[a] = it == s->arrays.end() || it->second == OwnGiven::Taken ? OwnGiven::Once : OwnGiven::Often;
+    }
 }
 
 // ---- Calls
@@ -843,6 +858,8 @@ void OwnFlow::call(u32 res) {
             if (OwnRules::ptr(pt) && (OwnRules::to_const(pt) || OwnRules::owned(pt))) continue;
             const OwnVal* v = val(a);
             if (v && (v->k == OwnVal::Owner || v->k == OwnVal::Null || v->k == OwnVal::Static)) continue;
+            // (What a parameter 'int *' is given owns nothing, so the call takes nothing out of the array it is in.)
+            if (v && v->of && node(v->of) && (r.has_owners(pointee(bare(a))) || (OwnRules::ptr(pt) && r.change_frees(OwnRules::to(pt))))) taken_from(v->of, a);
             const Place pl = place_of(a);
             if (pl && pt && OwnRules::kind(pt) == OwnKind::Empties) {
                 emptied.push_back(pl);
@@ -1409,21 +1426,12 @@ void OwnFlow::ret(u32 op) {
         }
         if (failed) return;
     }
+    for (const auto& [a, g] : s->arrays)
+        if (lost_elements(a, "before the function returns")) return;
     // Struct variables end here: their owning fields hold nothing. An '_Empties' parameter is left that way too.
     for (const auto& [k, x] : vars) {
-        if (!x.v || x.name.empty()) {
-            // Nothing can free what a struct with no name owns: '(struct owner){0, malloc(4)}'.
-            if (!x.pointer && !x.param && OwnRules::rec(x.ty.t) && node(k) && full_field(k, {}))
-                return fail(SafeC::None,
-                            "this function fills a struct that has no name with memory it owns, so nothing can free it; declare a variable");
-            continue;
-        }
-        const bool empties = x.param && OwnRules::kind(x.ty) == OwnKind::Empties;
-        if (x.pointer ? !empties : x.param) continue;
-        if ((!x.pointer && !OwnRules::rec(x.ty.t)) || !node(k)) continue;
-        if (const auto full = full_field(k, {}))
-            return fail(SafeC::MayLeak, path_name(k, *full) + " may still own memory when the function returns; "
-                        + (empties ? "an '_Empties' parameter is left empty" : "free it, or pass the struct to a function whose parameter is '_Empties'"));
+        if (x.pointer ? !x.param || OwnRules::kind(x.ty) != OwnKind::Empties : x.param || !OwnRules::rec(x.ty.t)) continue;
+        if (node(k) && lost_field(k, "when the function returns")) return;
     }
     leaks();
 }
@@ -1459,6 +1467,10 @@ void OwnFlow::rule(u32 at) {
     if (failed) return;
     switch (i.op) {
         case OwnOp::Slot: return slot(at);
+        case OwnOp::End:
+            // Checked on each path: past the end of a loop's body, a path that emptied it would hide one that did not.
+            if (!lost_elements(i.in[0], "when its block ends")) s->arrays.erase(i.in[0]);
+            return;
         case OwnOp::Cast: return cast(at);
         case OwnOp::Load: return load(at);
         case OwnOp::Store: return store(at);
@@ -1650,6 +1662,11 @@ void OwnFlow::test_edge(OwnState& e, const NullTest& t, bool null) {
         if (const OwnNode* x = node(e, t.at); x && x->k == OwnNode::Own) edit(e, t.at, [](OwnNode& y) { y.null = true; });
     } else if (const Place pl = place(t.at)) {
         e.f[pl.root].set(pl.path, true);
+    }
+    // 'a[0] = malloc(n); if (!a[0]) return;': the one owner the array was given is null here.
+    if (const OwnVal* x = !variable && OwnRules::owned(ins(t.at).ty) ? val(t.at) : nullptr; x && node(e, x->of)) {
+        const auto it = e.arrays.find(owner_array(e, x->of, t.at));
+        if (it != e.arrays.end() && it->second == OwnGiven::Once) e.arrays.erase(it->first);
     }
 }
 

@@ -122,9 +122,13 @@ private:
     }
     auto place(OwnV v) const { return std::ranges::lower_bound(all(), v, {}, &Pair<OwnV, T>::first); }
 };
+// What a local array of owners was given on some path here. Its elements are not told apart: a loop that frees each one
+// looks like one that frees some, so 'Taken' stands for both. Where paths meet, the larger.
+enum class OwnGiven : u8 { Once, Often, Taken };
 struct OwnState {
     OwnTable<Shared<const OwnNode>> n;
     OwnTable<OwnFields> f; // by struct variable, or by the pointer variable that reaches the struct
+    OwnTable<OwnGiven> arrays; // by variable
     Vec<const Var*> held;
     bool ended = false; // an error, or a call that does not come back: no path goes on from here
 };
@@ -215,6 +219,7 @@ struct OwnFlow {
     }
     String name_of(OwnV v) const {
         const Var_* x = var(v);
+        if (x && x->name.empty() && !x->pointer) return x->ty.t && x->ty.t->kind == TypeKind::Array ? "this unnamed array" : "this unnamed struct";
         return !x || x->name.empty() ? String("this pointer") : "'" + x->name + "'";
     }
     const OwnNode* node(OwnV v) const { return node(*s, v); }
@@ -413,6 +418,7 @@ struct OwnFlow {
         const bool ptr = x && x->pointer;
         if (path.empty() && ptr) return "'*" + out + "'";
         const StructDef* sd = record_under(root);
+        if (out.empty() && sd) out = "(unnamed struct" + (sd->name ? " " + String(interner().name(sd->name)) : String()) + ")";
         bool first = true;
         for (u32 i : path) {
             out += first && ptr ? "->" : ".";
@@ -467,6 +473,43 @@ struct OwnFlow {
         fail(SafeC::MayLeak, name_of(a) + (n->k == OwnNode::Dead ? " may still own memory " : " still owns memory ") + String(when)
              + (n->k == OwnNode::Dead ? ", since not every path frees it" : "") + "; free it first, or give it away"
              + (x && x->inferred ? " (it is an owner, since what it starts with is one)" : ""));
+        return true;
+    }
+    // The local variable whose array of owners the pointer 'at', which borrows from v, reaches: 0 for none. Fields of the
+    // variable outside its arrays are in 'f'.
+    OwnV owner_array(const OwnState& st, OwnV v, OwnV at) const {
+        const OwnV root = root_of(st, v);
+        const Var_* x = var(root);
+        if (!x || x->pointer || !has_owner_array(x->ty)) return 0;
+        return place_of(at).root != root || has_owner_array(pointee(bare(at))) ? root : 0;
+    }
+    bool has_owner_array(OwnT t) const {
+        if (t.t && t.t->kind == TypeKind::Array) return r.static_owns(t);
+        const StructDef* sd = OwnRules::rec(t.t);
+        if (!sd || !sd->complete || !r.mine(sd)) return false;
+        for (usize i = 0; i < sd->fields.size(); ++i)
+            if (has_owner_array(r.field(sd, i))) return true;
+        return false;
+    }
+    void taken_from(OwnV v, OwnV at) {
+        if (const OwnV a = owner_array(*s, v, at); s->arrays.find(a) != s->arrays.end()) s->arrays[a] = OwnGiven::Taken;
+    }
+    // An array ends that was given an owner, and nothing was taken out of it.
+    bool lost_elements(OwnV a, StringView when) {
+        const auto it = s->arrays.find(a);
+        if (it == s->arrays.end() || it->second == OwnGiven::Taken) return false;
+        fail(SafeC::MayLeak, name_of(a) + " was given memory to own, and nothing is taken out of it " + String(when)
+             + "; free each element (free(_Take(...))), or give it away");
+        return true;
+    }
+    bool lost_field(OwnV v, StringView when) {
+        const auto full = full_field(v, {});
+        if (!full) return false;
+        const Var_& x = *var(v);
+        fail(SafeC::MayLeak, path_name(v, *full) + " may still own memory " + String(when) + "; "
+             + (x.param ? "an '_Empties' parameter is left empty"
+                : !x.v || x.name.empty() ? "give the struct a name, so that the field can be freed"
+                         : "free it, or pass the struct to a function whose parameter is '_Empties'"));
         return true;
     }
     void leaks() {

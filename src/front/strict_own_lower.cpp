@@ -852,10 +852,17 @@ struct OwnLower {
                 for (const Var* v : in.locals_of(s)) start(v, scope_of[v]);
                 return;
             case EK::Return: return returns(i, s.node.stmt());
+            case EK::ScopeEnd: return ends(i);
             case EK::Decl:
-            case EK::ScopeEnd:
             case EK::TempEnd: return;
         }
+    }
+    void ends(u32 i) {
+        const Plugin::Block& at = in.blocks[cur == none ? 0 : cur];
+        for (u32 k = i + 1; k < at.first + at.count; ++k)
+            if (in.elements[k].kind == EK::Return) return;
+        for (const Var* v : in.locals_of(in.elements[i]))
+            if (auto it = slot_of.find(v); it != slot_of.end() && !v->ty->is_scalar()) emit(OwnOp::End, b.ins[it->second].loc, {}, {it->second});
     }
     void returns(u32 i, const Stmt* s) {
         const SrcLoc loc = s ? s->loc : b.end;

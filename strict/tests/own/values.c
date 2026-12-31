@@ -46,11 +46,11 @@ void good_fill(struct owner *s, int *_Owned _Nullable q) { // was refused
 
 // nothing could free what an array with no name owns
 void bad_unnamed(void) {
-    (void)(struct owner[1]){{0, malloc(4)}}; // refused
-}
+    (void)(struct owner[1]){{0, malloc(4)}};
+} // refused
 
-void bad_unnamed_arg(void) {
-    take((struct owner[1]){{0, malloc(4)}}); // refused
+void good_unnamed_arg(void) {
+    take((struct owner[1]){{0, malloc(4)}}); // 'take' may free it (was refused)
 }
 
 // a variable of a block that starts with a label ends with the block (was accepted)

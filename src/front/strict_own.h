@@ -54,6 +54,7 @@ struct OwnCallback {
 // A step of a lowered body. An operand is the index of the step that made it; 0 is none.
 enum class OwnOp : u8 {
     None, Slot, Load, Store, Field, Elem, Cast, Null, Const, Global, Fn, Arg, Choose, Phi, Num, Cmp, Not, Call, Diff, Copy, Atomic,
+    End, // the block of an array or a struct variable ends, or a jump leaves it. A return has none
     // The last step of its block. A jump has none.
     If, Switch, Ret,
 };
