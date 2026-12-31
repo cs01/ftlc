@@ -430,6 +430,9 @@ struct CxxRules {
         if (unique(obj) && (c.ctor || c.op_assign) && n > first)
             if (const Type* from = CxxTypes::pointee(f->ty->params[first]); unique(ty.cls(from)) && from->sd != CxxTypes::bare(f->cls)->sd)
                 if (const Type* base = CxxTypes::bare(CxxTypes::element_of(f, c)); base->is_struct() && !virtual_destructor(base->sd)) return report(e->loc, 141, "deleting through this base class would skip the rest of the object: make the base's destructor virtual");
+        if (obj && obj->is(CxxIs::Listing) && c.op != CxxOp::None && !c.op_assign)
+            if (const Expr* o = strip(e->args()[self]); o->kind == ExprKind::AddrOf && o->a->kind == ExprKind::Var && !o->a->var->is_temp && !interner().name(o->a->var->name).starts_with("__"))
+                return report(e->loc, 108, "copies of a directory iterator share one position, so a step moves them all: use a range-for loop over it");
         if (obj && obj->is(CxxIs::Shared, CxxIs::Weak) && (c.ctor || c.op_assign))
             for (usize i = first; i < n; ++i) forgets_owners(e->args()[i], CxxTypes::bare(f->cls), CxxTypes::pointee(f->ty->params[i]));
         const Type* made = CxxTypes::constructed(f, c);
@@ -1022,7 +1025,7 @@ struct CxxRules {
         const bool fresh = x->kind == ExprKind::Call && x->fn && ty.callee(x->fn, x).does(CxxAct::Makes);
         if (CxxTypes::is_const(kept) && !CxxTypes::is_const(given) && !fresh)
             report(e->loc, 112, "an owner that may change the object is left, and a thread given this one would read while it does: make it from std::make_shared directly");
-        else if (CxxTypes::bare(kept)->sd != CxxTypes::bare(given)->sd && !ty.sendable(given) && ty.sendable(kept))
+        else if (CxxTypes::bare(kept)->sd != CxxTypes::bare(given)->sd && !ty.may_be_derived(kept) && !ty.sendable(given) && ty.sendable(kept))
             report(e->loc, 33, "this type hides what the object shares with this thread: keep the derived type");
     }
     void lends_copies() {

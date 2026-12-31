@@ -461,7 +461,7 @@
         const CxxClass* made = c.ctor ? ty.cls(f->cls) : nullptr;
         for (usize i = first; i < n; ++i) {
             // A container or span made from a pointer, for as many elements as it is told.
-            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && ((i + 1 < n && f->ty->params[i + 1]->is_integer()) || !ends_in_zero(e->args()[i]))
+            if (made && made->is(CxxIs::PointerMade) && f->ty->params[i]->kind == TypeKind::Ptr && f->ty->params[i]->base->kind != TypeKind::Func && !iter(i) && ((i + 1 < n && f->ty->params[i + 1]->is_integer() && !f->ty->params[i + 1]->is_enum) || !ends_in_zero(e->args()[i]))
                 && !(i + 1 < n && main_arguments(e->args()[i], e->args()[i + 1])))
                 return report(e->args()[i]->loc, 30, "nothing checks how many elements there are at this raw pointer: use the container or array itself");
             if (!iter(i)) continue;
