@@ -191,6 +191,7 @@ struct StrictTables {
     };
     Vec<NullArg> null_args;
     UnorderedMap<const Func*, u64> takes_null; // by parameter, for the bodies checked so far
+    UnorderedSet<const Func*> never_null;       // no 'return' of the body gives null, among the bodies checked so far
     UnorderedMap<const Var*, const Expr*> array_params; // the length of a parameter written as an array
     u32 last_line = 0; // the end of the file being compiled: library code is parsed after it on demand
     const Func* last_func = nullptr;

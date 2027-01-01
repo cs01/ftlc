@@ -407,6 +407,12 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
             default: return v;
         }
     }
+    // A constant array of this file whose last element is zero is as good as a literal: nothing can write over that zero.
+    static bool constant_string(const Var* v) {
+        const Vec<u8>& bytes = v->data();
+        return v->global && v->is_const && !(v->cv & Var::obj_vol) && !v->ty->vol && !v->ty->base->vol && v->has_init && !v->undefined && v->ty->kind == TypeKind::Array && v->ty->base->size == 1
+               && !bytes.empty() && bytes.size() == usize(v->ty->size) && !bytes.back() && v->relocs().empty();
+    }
 
     Val address(const Expr* e, Val of) {
         const Expr* x = e->a;
@@ -420,6 +426,7 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
         v.p.sd = l.sd, v.p.field = l.field, v.p.type = l.type, v.p.level = l.level - 1; // an array's elements carry the annotations of its own type
         if (t->kind == TypeKind::Func) v.p.kind = Ptr::None;
         if (t->kind != TypeKind::Array) return v;
+        v.p.literal = x->kind == ExprKind::Var && constant_string(x->var);
         v.p.obj = 0;
         const StrictNote* n = nullptr;
         if (l.type)
@@ -1352,7 +1359,8 @@ struct Parser::StrictBounds : Parser::BoundsPairs {
     // What a call may have changed. This is Safe C's rule: the C library functions strict_libc.h names write nothing, or
     // only what their arguments point to; any other call, whatever it promises, and any call in '__unsafe' code writes anything.
     void called_out(const Call& c) {
-        const bool nothing = c.system && Libc::has(c.name, Libc::WritesNothing);
+        // A 'printf' becomes several calls, with its arguments read between them: the one that closes it stands for it.
+        const bool nothing = (c.system && Libc::has(c.name, Libc::WritesNothing)) || (c.fn && c.fn->runtime && Libc::Runtime::before_last(c.name));
         for (u32 q = 1; q < places.size(); ++q) {
             if (u32 v = nothing ? 0 : made(Known::Len, q, 0)) kill(v);
             // 'errno' may be what a pointer points to, and every call may write it.

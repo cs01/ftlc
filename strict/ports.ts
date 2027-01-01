@@ -7,6 +7,8 @@ const PROJECTS: [string, string, string[]][] = [
   ["littlefs-safe-c", "-std=c99 -I.", ["lfs.c", "lfs_util.c"]],
   ["md4c-safe", "-Isrc", ["src/md4c.c", "src/md4c-html.c", "src/entity.c"]],
   ["ref/libhydrogen2", "-I.", ["hydrogen.c"]],
+  // Its command line only, at the draft of its port (a checkout of its pull request 1916). It includes its types file itself, except under FTLC.
+  ["ref/manyan-safe-c", "-std=c11 -I. -include manyan-libc.h", ["manyan-cli.c"]],
   ["zstd-safe-c", "-Ilib -Ilib/common", [
     "lib/common/entropy_common.c", "lib/common/fse_decompress.c", "lib/common/pool.c", "lib/compress/huf_compress.c",
     "lib/compress/zstd_compress.c", "lib/decompress/huf_decompress.c", "lib/decompress/zstd_decompress.c",

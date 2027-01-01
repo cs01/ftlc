@@ -140,3 +140,36 @@ zstd-safe-c/lib/decompress/../common/zstd_trace.h:131 only-strict the header use
 zstd-safe-c/lib/decompress/../common/zstd_trace.h:142 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
 zstd-safe-c/lib/decompress/../common/zstd_trace.h:150 only-strict the header uses it only where the target is ELF, and Safe C's run is for macOS
 zstd-safe-c/lib/decompress/huf_decompress.c:304 only-strict asks a pointer for bounds it carries at run time, and a pointer of ours carries none
+ref/manyan-safe-c/manyan-cli.c:1559 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:1651 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:2422 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:2435 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:2484 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:2632 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:2662 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:2921 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:3827 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:3831 only-safe-c macOS headers declare it in their own way; the Linux release of Safe C does not refuse this line
+ref/manyan-safe-c/manyan-cli.c:292 only-strict a member set to null by {0}, which Safe C does not follow
+ref/manyan-safe-c/manyan-cli.c:1320 only-strict in __unsafe code, where Safe C takes the cast; stricter than it has to be, not traced
+ref/manyan-safe-c/manyan-cli.c:1452 only-strict in __unsafe code, where Safe C takes the cast; stricter than it has to be, not traced
+ref/manyan-safe-c/manyan-cli.c:1746 only-strict a member set to null by {0}, which Safe C does not follow
+ref/manyan-safe-c/manyan-cli.c:2317 only-strict Safe C gives this local thin bounds; --strict asks for the annotation
+ref/manyan-safe-c/manyan-cli.c:2800 only-strict a nullable result stored in the member of a struct that a call returns, which Safe C does not follow
+ref/manyan-safe-c/manyan-cli.c:2979 only-strict null printed with %s, which Safe C does not check
+ref/manyan-safe-c/manyan-cli.c:3360 only-strict null from a call in a braced initializer, which Safe C 0.5.32 does not check
+ref/manyan-safe-c/manyan-cli.c:3560 only-strict a call may have stored null through the address it was given
+ref/manyan-safe-c/manyan-cli.c:3608 only-strict in __unsafe code, where Safe C takes the cast; stricter than it has to be, not traced
+ref/manyan-safe-c/manyan-cli.c:3796 only-strict null from a call in a braced initializer, which Safe C 0.5.32 does not check
+ref/manyan-safe-c/manyan-cli.c:3871 only-strict in __unsafe code, where Safe C takes the cast; stricter than it has to be, not traced
+ref/manyan-safe-c/manyan-cli.c:3990 only-strict null from a call in a braced initializer, which Safe C 0.5.32 does not check
+ref/manyan-safe-c/manyan-cli.c:4092 only-strict null printed with %s, which Safe C does not check
+ref/manyan-safe-c/manyan-cli.c:4097 only-strict null printed with %s, which Safe C does not check
+ref/manyan-safe-c/manyan-cli.c:4271 only-strict null printed with %s, which Safe C does not check
+ref/manyan-safe-c/manyan-cli.c:4328 only-strict a member set to null by {0}, which Safe C does not follow
+ref/manyan-safe-c/manyan-cli.c:4357 only-strict Safe C gives this local thin bounds; --strict asks for the annotation
+ref/manyan-safe-c/manyan-cli.c:4481 only-strict null printed with %s, which Safe C does not check
+ref/manyan-safe-c/manyan-cli.c:4569 only-strict the library header is legacy and its callback has no bounds
+ref/manyan-safe-c/manyan-cli.c:4598 only-strict in __unsafe code, argv forged as a plain char **; stricter than it has to be
+ref/manyan-safe-c/manyan-cli.c:53 only-strict code for FTLC alone: a raw system call, which Safe C's run never sees
+ref/manyan-safe-c/manyan-cli.c:58 only-strict code for FTLC alone: a raw system call, which Safe C's run never sees

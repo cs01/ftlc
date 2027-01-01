@@ -2304,6 +2304,9 @@ Expr* Parser::printf_call(Vec<Expr*>& args, SrcLoc loc, usize fmt_at, bool to_fi
         if (k == fmt_at) continue;
         Expr* a = rvalue(args[k]);
         bool constant = a->kind == ExprKind::Int || a->kind == ExprKind::Float || a->kind == ExprKind::Str;
+        // A literal or a global array by name: its address is the same whenever it is read.
+        if (const Expr* of = a->kind == ExprKind::AddrOf ? a->a : nullptr; of && (of->kind == ExprKind::Str || (of->kind == ExprKind::Var && of->var->global && !of->var->tls && of->var->ty->kind == TypeKind::Array)))
+            constant = true;
         bool late = target_args_right_to_left ? k < first_effect : k >= last_effect;
         if ((is_pure(a) && (constant || (late && (!sink || k < fmt_at)))) || !value_temp(a->ty)) continue;
         Var* t = new_temp(a->ty, loc);

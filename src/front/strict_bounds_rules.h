@@ -152,7 +152,7 @@ struct Parser::BoundsRules : Parser::BoundsBase {
                     flat(loc, SafeC::OutOfBounds,
                          "'{}' is '__indexable', which keeps no lower bound, so it can't move back; declare it '__bidi_indexable'", text(ptr));
                 if (const Expr* x = bare(ptr); x->kind == ExprKind::Var && one_element.contains(x->var))
-                    flat(loc, SafeC::OutOfBounds, "'{}' was given a pointer to one element, so it can't be moved or indexed past 0; "
+                    made_up(loc, SafeC::OutOfBounds, "'{}' was given a pointer to one element, so it can't be moved or indexed past 0; "
                               "declare the length where that pointer comes from", text(ptr));
                 if (index && constant(d) && st->live && ptr->kind == ExprKind::AddrOf && ptr->a->ty->kind == TypeKind::Array && ptr->a->ty->count > 0
                     && (d.c < 0 || d.c / u >= ptr->a->ty->count))
@@ -235,7 +235,9 @@ struct Parser::BoundsRules : Parser::BoundsBase {
         if (t->base->is_ptr() && t->base->base->size == 1 && (x.obj || x.type) && !site.library) {
             // A store through this pointer would put a string where none is expected, or lose that there is one.
             const Said have = x.obj ? said_place(x.obj) : said(x.type, x.level + 1, t->base), want = said(s.type, s.level + 1, t->base);
-            if (have.kind != Ptr::None && want.kind != Ptr::None && (have.kind == Ptr::Terminated) != (want.kind == Ptr::Terminated))
+            // '__unsafe' code may say that there is one, and a cast there may say anything.
+            const bool vouched = quiet && (want.kind == Ptr::Terminated || (src->kind == ExprKind::Cast && src->a->kind == ExprKind::Cast && src->a->spelled));
+            if (have.kind != Ptr::None && want.kind != Ptr::None && (have.kind == Ptr::Terminated) != (want.kind == Ptr::Terminated) && !vouched)
                 return flat(loc, SafeC::Terminator, "only one of '{}' and what it is given to says that the pointer inside is '__null_terminated'; "
                                  "declare both the same", text(src));
         }
@@ -418,7 +420,7 @@ struct Parser::BoundsRules : Parser::BoundsBase {
             return flat(loc, SafeC::LengthUnknown, "'{}' keeps bounds next to its pointer, and '{}' would store a pointer without them; "
                         "declare it with the annotation the parameter has", text(bare(a)->a), c.said);
         if (c.system && Libc::has(c.name, Libc::WantsEnd) && x.kind == Ptr::Wide && !x.literal)
-            return flat(loc, SafeC::UncheckedCall,
+            return made_up(loc, SafeC::UncheckedCall,
                         "'{}' reads until a terminator, and '{}' is a buffer that need not have one: use 'memcmp' to compare the start of a buffer", c.said, text(a));
         if (c.system && Libc::has(c.name, Libc::StopsAtEnd) && !other_end(x) && (string || x.ended)) return;
         if (s.kind == Ptr::Terminated && x.kind == Ptr::Wide && !x.literal) as_string(c, u32(i), x);

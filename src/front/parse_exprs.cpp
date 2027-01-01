@@ -1769,7 +1769,10 @@ Expr* Parser::unary_full() {
                     bool clit_const = type_name_const_ && !cxx();
                     Expr* lit = finish_compound_literal(t, initializer(), {loc, clit_const, clit_static});
                     // Not strict_cast: a cast around it would not be an lvalue.
-                    if (written) [[unlikely]] strict_.casts[lit] = written;
+                    if (written) [[unlikely]] {
+                        strict_.casts[lit] = written;
+                        if (lit->kind == ExprKind::Comma && lit->b->kind == ExprKind::Var) strict_.vars[lit->b->var] = const_cast<StrictDecl*>(written); // its elements say what they say
+                    }
                     return postfix(lit);
                 }
                 if (!cxx() && fn_ && t->is_ptr() && has_vla(t->base)) [[unlikely]] {

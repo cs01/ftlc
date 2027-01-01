@@ -124,6 +124,7 @@ struct NullFlow {
     bool quiet = false;     // in an '__unsafe' statement
     bool trial = false;     // no errors, only whether there would be one
     bool failed = false;
+    bool gives = false, gives_null = false; // has a 'return' with a pointer, and one that is not known to be nonnull
 
     // The initializer of a global, where there is no function.
     struct Static {
@@ -882,7 +883,7 @@ struct NullFlow {
         u8 n = declared(e);
         if (n == NonNull && !c.pointer && Libc::has(c.name, Libc::MayBeNull) && !wrote_nonnull(notes.result(fn))) n = MayBeNull;
         r.null = n == MayBeNull ? MayBeNull : NonNull;
-        r.assumed = !said_nonnull(e);
+        r.assumed = !said_nonnull(e) && (c.pointer || n == MayBeNull || !notes.tables().never_null.contains(fn));
         return r;
     }
 
@@ -1074,6 +1075,7 @@ struct NullFlow {
         }
         const Type* t = in.fn->ty->base;
         if (!t || !t->is_ptr()) return;
+        if (settled) gives = true, gives_null |= v.null != NonNull || v.assumed;
         const SrcLoc loc = e->loc.line ? e->loc : at;
         const StrictType* want = notes.result(in.fn);
         if (v.null == MayBeNull && written(want, 0) == NonNull)
@@ -1209,9 +1211,13 @@ struct NullFlow {
 };
 
 // What --strict runs on every body, in the form a plugin's 'analyze' has.
-static void null_analyze(const Plugin::FunctionIn& in, Plugin::Diags& out) {
+// An '__unsafe' body gets no errors, but it still says which parameters it tests and whether it returns null.
+static void null_analyze(const Plugin::FunctionIn& in, Plugin::Diags& out, bool trusted) {
     NullFlow n{in, *in.annotations, out};
-    if (!n.run()) out.error(Plugin::Node::pos(in.fn->loc), with_code("this function is too complicated to check for null pointers; split it up", SafeC::NoOwnershipRule));
+    n.trial = trusted;
+    const bool done = n.run();
+    if (done && n.gives && !n.gives_null) in.annotations->tables().never_null.insert(in.fn);
+    if (!done && !n.trial) out.error(Plugin::Node::pos(in.fn->loc), with_code("this function is too complicated to check for null pointers; split it up", SafeC::NoOwnershipRule));
     const Func* f = in.fn;
     const Vec<const Var*> tested = n.tested();
     u64 takes = 0;
@@ -1229,10 +1235,10 @@ static void null_analyze(const Plugin::FunctionIn& in, Plugin::Diags& out) {
 
 void Parser::strict_null_function(Func* f, Stmt* body, const FlowBuilder& graph) {
     // What the parser made of a statement with an error in it says nothing about the pointers.
-    if (strict_unsafe(f) || f->body_errors) return;
+    if (f->body_errors) return;
     Plugin::Annotations notes(*this);
     Plugin::Diags out;
-    null_analyze(graph.g.view(f, body, &notes), out);
+    null_analyze(graph.g.view(f, body, &notes), out, strict_unsafe(f));
     Plugin::report(nullptr, out.messages, f->loc);
 }
 

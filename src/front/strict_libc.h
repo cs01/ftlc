@@ -650,6 +650,8 @@ constexpr StringView sink_open = "__ftl_sink_open", sink_close = "__ftl_sink_clo
 constexpr StringView scan = "__ftl_scanf";                                                 // a scanf whose format says more than simple numbers
 constexpr bool puts(StringView n) { return n.starts_with("__ftl_put_"); }                   // one argument of a printf
 constexpr bool prints(StringView n) { return puts(n) || n.starts_with("__ftl_sink_"); }     // writes only to the buffer sink_open is given
+// What a printf runs before its last argument is read: opening the output, and writing one argument.
+constexpr bool before_last(StringView n) { return puts(n) || n == "__ftl_out_begin" || n == "__ftl_fprint_open" || n.starts_with(sink_open); }
 // One of the calls a 'printf' becomes, which all have its place in the source.
 constexpr bool printf_part(StringView n) { return prints(n) || n == "__ftl_out_begin" || n.starts_with("__ftl_fprint_"); }
 constexpr bool wide(StringView n) { return n.starts_with("__ftl_u128_"); }                  // arithmetic on 128-bit integers

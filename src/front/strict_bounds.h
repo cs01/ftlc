@@ -60,7 +60,7 @@ struct Ptr {
     int level = 0;
     Kind kind = None;
     bool known = false;    // off and cnt are
-    bool literal = false;  // a string literal
+    bool literal = false;  // a string literal, or a constant array that ends in zero
     bool no_length = false;
     bool counted = false;
     bool ended = false;    // a '__null_terminated' array
