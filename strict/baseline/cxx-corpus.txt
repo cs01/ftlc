@@ -17,7 +17,6 @@ spike/good/pair-view-halves.cpp a pair is one object, so each half borrows what 
 spike/good/re2ask02-nonconst-begin-end.cpp raw pointers as iterators: write a range-for
 spike/good/re2ask02-system-owner-loop.cpp raw pointers as iterators: write a range-for
 spike/good/std-result-cxx17.cpp it asserts that the language is older than C++20, and --strict reads all code as C++20 or later: leave out the static_assert
-spike/good/string-literal-element.cpp an optional result is used with no test: put it in a variable and test it, auto x = f(); if (x) x->size();
 spike/good/string-view-write.cpp a stream given a pointer and a count, which nothing compares with the memory there: write o << v
 spike/good/trusted-cb-find-if-byval.cpp the lambda takes each element by value, and a copy of an element could be kept: write const auto &e
 spike/good/trusted-owner-fields.cpp a unique_ptr field another member may have emptied is used with no test: declare it _Nullable and test it, if (it_) it_->next();

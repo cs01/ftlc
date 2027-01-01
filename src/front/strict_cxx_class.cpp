@@ -255,6 +255,13 @@ struct CxxClassRules : CxxWritten {
             for (usize i = 0; i <= m->ty->params.size() - m->hidden; ++i)
                 if ((a ? a : &none)->borrows_from(i) != (b ? b : &none)->borrows_from(i))
                     return report(m->loc, 163, "a call through the base class goes by its [[clang::lifetimebound]], and this method's differ: annotate the same parameters");
+            for (usize i = m->hidden; i < min(m->ty->params.size(), v->ty->params.size()); ++i) {
+                const Type* t = m->ty->params[i];
+                const bool takes = CxxTypes::takes_empty(m, i), given = CxxTypes::takes_empty(v, i);
+                // One that the method may write to is also what the caller has afterwards.
+                if (given != takes && (given || (t->kind == TypeKind::Ref && !t->copy_in && !t->rref && !CxxTypes::is_const(t->base))))
+                    return report(m->loc, 216, "a call through the base class goes by its _Nullable, and this method's differs: declare the same parameters _Nullable");
+            }
         }
         for (const BaseSpec& b : base->sd->bases) overrides(m, b.ty, depth + 1);
     }

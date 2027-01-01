@@ -33,3 +33,4 @@ basic_ios precision	allowed	nothing	Safe C++ lists it for ios_base, the class th
 basic_ios setf	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
 basic_ios unsetf	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
 basic_ios width	allowed	nothing	Safe C++ lists it for ios_base, the class that has it there
+list resize	invalidates	allowed	one that shortens the list frees elements; Safe C++ takes any method with no note that way too

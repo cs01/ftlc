@@ -86,14 +86,15 @@ cxx:SemaCXX/safe-cxx-library-roles.cpp	1	4	0	0
 cxx:SemaCXX/safe-cxx-main-args.cpp	1	2	0	0
 cxx:SemaCXX/safe-cxx-merge-points.cpp#coro.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-merge-points.cpp#use.cpp	1	12	0	0
-cxx:SemaCXX/safe-cxx-move-out-of-element.cpp#use.cpp	1	11	0	1
+cxx:SemaCXX/safe-cxx-move-out-of-element.cpp#use.cpp	1	11	0	0
 cxx:SemaCXX/safe-cxx-nonnull-members-ok.cpp	0	0	0	0
 cxx:SemaCXX/safe-cxx-nonnull-members.cpp	1	47	0	0
 cxx:SemaCXX/safe-cxx-nonnull-ref-params-ok.cpp	0	0	0	0
-cxx:SemaCXX/safe-cxx-nonnull-ref-params.cpp	1	19	0	0
+cxx:SemaCXX/safe-cxx-nonnull-ref-params.cpp	1	20	0	0
+cxx:SemaCXX/safe-cxx-null-args.cpp	1	24	1	1
 cxx:SemaCXX/safe-cxx-null-result.cpp	1	8	0	0
 cxx:SemaCXX/safe-cxx-nullability-errors.cpp	1	1	0	0
-cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	7	0	1
+cxx:SemaCXX/safe-cxx-optional-from-call.cpp#use.cpp	1	21	0	0
 cxx:SemaCXX/safe-cxx-optional-rvalue-element-assign.cpp#use.cpp	1	6	0	0
 cxx:SemaCXX/safe-cxx-other-compilers.cpp	1	1	0	0
 cxx:SemaCXX/safe-cxx-outparam-flow.cpp#use.cpp	1	8	0	1
@@ -233,6 +234,7 @@ frontend:Frontend/safe-c-ownership-after-errors.c#nullable.c	1	1	0	0
 frontend:Frontend/safe-c-ownership-after-errors.c#plain.c	1	1	0	0
 frontend:Frontend/safe-c-ownership-after-errors.c#race.c	1	3	0	0
 frontend:Frontend/safe-c-ownership-arguments.c	1	3	0	0
+frontend:Frontend/safe-c-ownership-array-leaks.c	1	8	0	0
 frontend:Frontend/safe-c-ownership-constant-branch.c	1	2	0	0
 frontend:Frontend/safe-c-ownership-disjoint.c	1	8	0	0
 frontend:Frontend/safe-c-ownership-fields.c	1	11	0	0
@@ -250,6 +252,7 @@ frontend:Frontend/safe-c-ownership-static-join.c	1	5	0	0
 frontend:Frontend/safe-c-ownership-struct-leaks.c	1	6	0	0
 frontend:Frontend/safe-c-ownership-tables.c	1	3	0	0
 frontend:Frontend/safe-c-ownership-unions.c	1	3	0	0
+frontend:Frontend/safe-c-ownership-unnamed-struct-leaks.c	1	5	0	0
 frontend:Frontend/safe-c-ownership-views.c#bodies.c	1	10	0	0
 frontend:Frontend/safe-c-ownership-views.c#decls.c	1	8	0	0
 frontend:Frontend/safe-c-ownership-wasm.c	1	1	0	0
@@ -400,7 +403,9 @@ sema:Sema/safe-c-memory-round10.c	1	5	0	0
 sema:Sema/safe-c-misc-ub.c	1	2	0	0
 sema:Sema/safe-c-null-conditions.c	1	15	0	0
 sema:Sema/safe-c-null-in-init-list.c	1	16	0	0
+sema:Sema/safe-c-null-initializer.c	1	9	0	0
 sema:Sema/safe-c-null-terminated-args.c	1	1	0	0
+sema:Sema/safe-c-null-tested-param.c	1	1	5	1
 sema:Sema/safe-c-nullability-array-element.c	1	18	0	0
 sema:Sema/safe-c-nullability-assign-facts.c	1	16	0	0
 sema:Sema/safe-c-nullability-comma.c	1	7	0	0
@@ -431,7 +436,7 @@ sema:Sema/safe-c-stack-escape.c	1	3	0	0
 sema:Sema/safe-c-static-bounds-accept.c	0	0	0	0
 sema:Sema/safe-c-static-bounds-h2-window.c	1	1	0	0
 sema:Sema/safe-c-static-bounds-reject.c	1	56	0	0
-sema:Sema/safe-c-static-bounds-stale.c	1	10	0	0
+sema:Sema/safe-c-static-bounds-stale.c	1	19	0	0
 sema:Sema/safe-c-string-literal-alias.c#a.c	1	1	0	0
 sema:Sema/safe-c-string-retained.c	1	9	0	0
 sema:Sema/safe-c-string-slice.c	1	2	0	0

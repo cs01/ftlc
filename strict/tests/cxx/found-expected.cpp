@@ -17,7 +17,7 @@ int e7(const E &e) { if (e) return e.error(); return 0; } // refused
 int e8() { E e = std::string("a"); fill(e); return e->size(); } // refused
 int e9() { E e = make(1); if (e) { fill(e); return e->size(); } return 0; } // refused
 int f1(const std::vector<E> &v) { return v[0]->size(); } // refused
-int f2(M &m) { if (!m.e) return 0; note(); return m.e->size(); } // refused
+int f2(M &m) { if (!m.e) return 0; note(); return m.e->size(); } // accepted: note() is not given m
 int k1(const E &e) { if (!e) return e.error(); return e->size(); } // accepted
 int k2(const E &e) { return e ? int(e->size()) : e.error(); } // accepted
 int k3(E e) { if (e.has_value()) return (*e).size(); return e.error(); } // accepted

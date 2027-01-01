@@ -615,12 +615,17 @@
             if (e->fn->ty->base->kind == TypeKind::Ref || ty.borrows(e->fn->ty->base) || std::ranges::any_of(e->fn->ty->params, carries))
                 report(e->loc, 152, "nothing says what the function behind this pointer keeps of a borrow, or gives back: pass values and numbers, or call the function by name");
         }
+        const auto unseen = [&](usize i, const CxxLoans& from) {
+            const Type* pt = c.does(CxxAct::ThroughPointer) && i < e->fn->ty->params.size() ? e->fn->ty->params[i] : nullptr;
+            if (pt && smart(ty.cls(CxxTypes::pointee(pt))) && fill_from(args[i], pt, from) >= Maybe) report(args[i]->loc, unseen_empty);
+        };
         if (rule.empty()) {
             bool plain = !CxxTypes::bare(e->ty)->is_struct() && !ty.borrows(e->ty);
             Waits all(*this);
-            for (const Expr* x : args) {
+            for (usize i = 0; i < args.size(); ++i) {
+                const Expr* x = args[i];
                 const CxxLoans l = value(x).loans;
-                use(l), all.add(l);
+                use(l), all.add(l), unseen(i, l);
                 plain &= strip(x)->kind == ExprKind::Str || (CxxTypes::bare(x->ty)->is_arith() && !cxx_address_word(strip(x)->ty)) || strip(x)->kind == ExprKind::Int || (!ty.borrows(x->ty) && !ty.borrows(strip(x)->ty) && !CxxTypes::bare(x->ty)->is_struct());
             }
             all.done(), thrown();
@@ -658,6 +663,7 @@
             referring = d != 'n' && d != 'f' && name.starts_with("__ftl_str");
             CxxValue v = d == 'n' || d == 'f' ? value_quiet(args[i]) : value(args[i]);
             a[i] = std::move(v.loans), via[i] = v.via;
+            unseen(i, a[i]);
             if (i < last) earlier.add(a[i]);
             if (d == 'n' || d == 'f') continue;
             use(a[i]);

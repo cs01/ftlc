@@ -45,7 +45,7 @@ namespace n_ok_check { int ok_check(){ U p=mk(); auto g=[&]{ p.reset(); }; g(); 
 namespace n_ok_exchange { int ok_exchange(){ U p=mk(); auto g=[&]{ return std::exchange(p,std::make_unique<int>(2)); }; auto q=g(); return *p+*q; } } // refused, stricter than Safe C++: nothing says the caller of the lambda left p with a value
 namespace n_ok_gencopy { int ok_gencopy(){ auto g=[s=mk()](auto) mutable { ++*s; return *s; }; g(1); return g(1); } } // accepted
 namespace n_ok_oneshot { int ok_oneshot(){ auto g=[s=mk()]{ return *s; }; return g(); } } // accepted
-namespace n_ok_optread { int ok_optread(){ std::optional<int> o=1; auto g=[&]{ return *o; }; return g()+*o; } } // accepted
+namespace n_ok_optread { int ok_optread(){ std::optional<int> o=1; auto g=[&]{ return *o; }; return g()+*o; } } // refused
 namespace n_ok_optset { int ok_optset(){ std::optional<int> o=1; auto g=[&]{ o=2; }; g(); return *o; } } // accepted
 namespace n_ok_read { int ok_read(){ U p=mk(); auto g=[&]{ return *p; }; return g()+*p; } } // accepted
 namespace n_ok_refill { int ok_refill(){ U p=mk(); auto g=[&]{ p=std::make_unique<int>(2); }; g(); return *p; } } // accepted

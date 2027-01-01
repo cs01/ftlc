@@ -25,11 +25,11 @@ int b2(O p) { const O &q = p; return *q; } // refused
 int b3(int n) { return *make(n); } // refused
 int b4(O p) { return *std::move(p); } // refused
 int b5(O a, O b, bool c) { return *(c ? a : b); } // refused
-int b6(const std::vector<O> &v) { return *v.at(0); } // accepted
+int b6(const std::vector<O> &v) { return *v.at(0); } // refused
 int b7(std::vector<O> &v) { int s = 0; for (auto &o : v) s += *o; return s; } // refused
 int b8(O p, const std::function<void(O &)> &g) { if (!p) return 0; g(p); return *p; } // refused
 int b9(const std::optional<std::string> &p) { return int(p->size()); } // refused
-struct S { O o; int k() const { return *o; } }; // accepted
+struct S { O o; int k() const { return *o; } }; // refused
 int c1(const std::optional<std::string> &p) { if (p) return int(p->size()); return 0; } // accepted
 int c2(O p) { if (!p.has_value()) return 0; return *p; } // accepted
 bool c3(const O &p) { return p && *p > 3; } // accepted
@@ -55,6 +55,6 @@ void e3(std::unique_ptr<int> &p, const std::function<void(std::unique_ptr<int> &
 struct V { std::unique_ptr<int> p = std::make_unique<int>(1); void go(const std::function<void(std::unique_ptr<int> &)> &g) { g(p); } }; // refused
 int e4(std::vector<O> &v) { auto o = v[0]; return *o; } // refused
 int e5(std::vector<O> &v) { auto &o = v[0]; return *o; } // refused
-int e6(std::vector<O> &v) { return v[0] ? *v[0] : 0; } // accepted
+int e6(std::vector<O> &v) { return v[0] ? *v[0] : 0; } // refused
 int e7(std::vector<O> &v) { auto &o = v[0]; if (!o) return 0; return *o; } // accepted
-int e8(const S &s) { O o = s.o; return *o; } // accepted
+int e8(const S &s) { O o = s.o; return *o; } // refused
