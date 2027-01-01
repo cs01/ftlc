@@ -1,14 +1,17 @@
-// What '__unsafe' code may say of a pointer, and what it may not lose without a cast.
+// What '__unsafe' answers for itself, and what it leaves to the code around it.
 #include <stddef.h>
-static int strings(const char *__null_terminated *at) { return **at; }
-static int plain(char **at) { return at[0] != NULL; }
-__unsafe static int a0(int *__single s) { int *p = s; return p[1]; }
-static int a1(int *__single s) { int *p = s; return p[1]; } // refused
-int a2(int *__single s) { __unsafe { int *p = s; p++; return *p; } }
-__unsafe static int a3(int *__single s) { return s[1]; } // refused
-int b0(const char *__null_terminated s) { __unsafe { char *__null_terminated t = (char *)s; return plain(&t); } } // refused
-int b1(const char *__null_terminated s) { __unsafe { char *__null_terminated t = (char *)s; return plain((void *)&t); } }
-int b2(const char *__single s) { __unsafe { const char *__single t = s; return strings(&t); } }
-int b3(const char *__single s) { const char *__single t = s; return strings(&t); } // refused
-int b4(const char *__null_terminated s) { __unsafe { const char *__single t = s; return t != NULL; } } // refused
-int c0(int *p) { return a0(p) + a1(p) + a3(p); }
+struct s { const struct s *_Unchecked _Nullable c; int *_Nullable _Static n; };
+int one(const struct s *p);
+int in(int *p);
+
+// A forged pointer is not null because the forge says so; a plain copy in '__unsafe' says nothing.
+int forged(struct s *s) { __unsafe { return one(__unsafe_forge_single(const struct s *, s->c)); } }
+int copied(struct s *s) { const struct s *q; __unsafe { q = s->c; } return one(q); } // refused
+int copied_field(struct s *s) { int *q; __unsafe { q = s->n; } return in(q); } // refused
+int after(struct s *_Nullable s) { __unsafe { one(s); } return one(s); } // refused
+struct s *returned(struct s *_Nullable s) { __unsafe { return s; } }
+
+// A count behind a pointer is the business of the function that has the body.
+int declared(const char *__counted_by(*n) s, int *n);
+int checked(const char *__counted_by(*n) s, int *n) { return *n > 0 ? s[0] : 0; } // refused
+__unsafe int trusted(const char *__counted_by(*n) s, int *n) { return s[0]; }
